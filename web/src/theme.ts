@@ -71,7 +71,11 @@ export function loadAppearance(): Appearance {
   try {
     const value: unknown = JSON.parse(localStorage.getItem(APPEARANCE_STORAGE_KEY) ?? '{}');
     if (!value || typeof value !== 'object') return { ...DEFAULT_APPEARANCE };
-    const preset = (key: 'lightPreset' | 'darkPreset', scheme: Theme) => THEME_PRESETS.some(item => item.id === Reflect.get(value, key) && item.scheme === scheme) ? String(Reflect.get(value, key)) : 'relay';
+    const preset = (key: 'lightPreset' | 'darkPreset', scheme: Theme) => {
+      const id = Reflect.get(value, key);
+      if (scheme === 'dark' && id === 'relay-wallpaper') return id;
+      return THEME_PRESETS.some(item => item.id === id && item.scheme === scheme) ? String(id) : 'relay';
+    };
     const font = (key: 'uiFont' | 'contentFont' | 'codeFont', choices: readonly { id: string }[]) => choices.some(item => item.id === Reflect.get(value, key)) ? String(Reflect.get(value, key)) : DEFAULT_APPEARANCE[key];
     const accent = Reflect.get(value, 'accent');
     return { lightPreset: preset('lightPreset', 'light'), darkPreset: preset('darkPreset', 'dark'), accent: typeof accent === 'string' && /^#[\da-f]{6}$/i.test(accent) ? accent : '', uiFont: font('uiFont', UI_FONTS), contentFont: font('contentFont', UI_FONTS), codeFont: font('codeFont', CODE_FONTS) };
@@ -107,7 +111,7 @@ function applyAppearance(theme: Theme, appearance: Appearance) {
   values['--font-content'] = (UI_FONTS.find(font => font.id === appearance.contentFont) ?? UI_FONTS[0]).family;
   values['--font-code'] = (CODE_FONTS.find(font => font.id === appearance.codeFont) ?? CODE_FONTS[0]).family;
   Object.entries(values).forEach(([name, value]) => root.style.setProperty(name, value));
-  root.dataset.wallpaper = theme === 'dark' && !preset ? 'on' : 'off';
+  root.dataset.wallpaper = theme === 'dark' && appearance.darkPreset === 'relay-wallpaper' ? 'on' : 'off';
   const fontIds = [...new Set([appearance.uiFont, appearance.contentFont, appearance.codeFont])].filter(id => !['system', 'system-mono', 'd2coding'].includes(id));
   root.dataset.fontStylesheets = JSON.stringify(fontIds.map(id => '/api/font/css/' + id));
   for (const id of fontIds) {
