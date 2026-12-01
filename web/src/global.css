@@ -93,7 +93,7 @@
   body, button, input, textarea, select { font-family: var(--font-sans); }
   code, pre { font-family: var(--font-code); user-select: text; -webkit-user-select: text; -webkit-touch-callout: default; }
   body { background: var(--canvas); color: var(--text); font-size: 1rem; -webkit-tap-highlight-color: transparent; }
-  input, textarea, [contenteditable="true"] { user-select: text; -webkit-user-select: text; -webkit-touch-callout: default; touch-action: pan-x pan-y; }
+  input, textarea, [contenteditable="true"] { caret-color: var(--text); user-select: text; -webkit-user-select: text; -webkit-touch-callout: default; touch-action: pan-x pan-y; }
   button, input, textarea, select { font-size: inherit; }
   button { cursor: pointer; }
   button:disabled { cursor: default; opacity: .4; }
