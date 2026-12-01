@@ -5,13 +5,17 @@ import re
 import sys
 from pathlib import Path
 
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import config
+
 
 def main() -> int:
     """Request a code directly from the local relay and optionally render its QR."""
-    connection = http.client.HTTPConnection("127.0.0.1", 8799, timeout=10)
+    connection = http.client.HTTPConnection("127.0.0.1", config.PORT, timeout=10)
     try:
-        token = (Path.home() / ".aside-relay/token").read_text().strip()
-        connection.request("POST", "/api/pair/start", headers={"Authorization": f"Bearer {token}"})
+        connection.request("POST", "/api/pair/start", headers={"Authorization": f"Bearer {config.BEARER}"})
         response = connection.getresponse()
         if response.status != 200:
             print(f"Pairing request failed (HTTP {response.status}).", file=sys.stderr)
