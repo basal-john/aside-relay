@@ -5,6 +5,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import os
 import re
 from collections import OrderedDict
 
@@ -105,6 +106,15 @@ def _preview(value: str, limit: int, fallback: str) -> str:
     return " ".join(_TOKEN_WORD.sub("", line).split())[:limit] or fallback
 
 
+def _cli_env() -> dict[str, str]:
+    """Append Node search directories to the bb child's inherited PATH."""
+    env = os.environ.copy()
+    extra = env.get("AR_BB_PATH_EXTRA", "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin")
+    paths = env.get("PATH", "").split(os.pathsep) + extra.split(os.pathsep)
+    env["PATH"] = os.pathsep.join(dict.fromkeys(path for path in paths if path))
+    return env
+
+
 async def send(title: str, body: str, *, prefix: str = "") -> str | None:
     """Return CLI JSON on success and isolate transport failures from the run."""
     if not config.BB_PUSH:
@@ -117,7 +127,7 @@ async def send(title: str, body: str, *, prefix: str = "") -> str | None:
             proc = await asyncio.create_subprocess_exec(
                 config.BB_BIN, "push-notifications", "send", f"--title={title}",
                 f"--body={body}", "--json", stdin=asyncio.subprocess.DEVNULL,
-                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL, env=_cli_env(),
             )
             output, _ = await proc.communicate()
             if proc.returncode:
