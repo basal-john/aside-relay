@@ -69,6 +69,7 @@ logging.getLogger("uvicorn.access").addFilter(_StripQuery())
 log = logging.getLogger(config.APP_NAME)
 
 STARTED_AT = time.time()
+_SUSPENSION_POLL_SEC = 2.0
 app = FastAPI(title=config.APP_NAME, docs_url=None, redoc_url=None)
 _http: httpx.AsyncClient | None = None
 push_notifications = web_push.WebPushStore(config.WEB_PUSH_DIR)
@@ -90,7 +91,11 @@ async def renew_login_cookie(request: Request, call_next):
     response = await call_next(request)
     if getattr(request.state, "renew_cookie", False):
         _set_login_cookie(response, secure=request.url.scheme == "https")
-        response.headers["Cache-Control"] = "private, no-store"
+        policy = ", ".join(response.headers.getlist("Cache-Control"))
+        response.headers["Cache-Control"] = (
+            re.sub(r"(^|,\s*)public(?=\s*(?:,|$))", r"\1private", policy, flags=re.IGNORECASE)
+            if policy else "private, no-store"
+        )
     return response
 
 
@@ -1065,7 +1070,8 @@ class Hub:
         sid = run.session_id
         if not sid:
             return
-        monitor = (asyncio.create_task(self._watch_suspension(sid, run))
+        tracker = bb_push.SuspensionTracker()
+        monitor = (asyncio.create_task(self._watch_suspension(sid, run, tracker))
                    if config.BB_PUSH and run.running else None)
         try:
             while run.running:
@@ -1085,24 +1091,27 @@ class Hub:
             payload["message"] = runner.safe_run_error(run.error or run.output)
         notifications = [push_ntfy(sid, run)]
         if not run.is_aborted:
-            notifications.append(self._push_answer(sid, run))
+            notifications.append(self._push_answer(sid, run, tracker))
         await asyncio.gather(self.broadcast(sid, payload), *notifications)
         log.info("run.done broadcast session=%s", sid)
 
-    async def _watch_suspension(self, session_id: str, run: "runner.Run") -> None:
+    async def _watch_suspension(self, session_id: str, run: "runner.Run",
+                                tracker: bb_push.SuspensionTracker) -> None:
         """Observe native suspensions even when the phone is closed and the CLI is still alive."""
         while run.running and not run.is_aborted:
             try:
                 session = await daemon.call("sessions.get", {"accountId": ACCOUNT_ID, "sessionId": session_id})
-                if run.running and not run.is_aborted and bb_push.waiting(session):
+                event_id = tracker.observe(session)
+                if event_id and run.running and not run.is_aborted:
                     self.bb_alerts.notify(session_id, run.stream_id, "Needs you",
-                                          session.get("title") or "Conversation", "Your input is needed.")
-                    return
+                                          session.get("title") or "Conversation", "Your input is needed.",
+                                          event_id=event_id)
             except Exception as exc:
                 log.debug("Suspension lookup unavailable (%s)", type(exc).__name__)
-            await asyncio.sleep(2)
+            await asyncio.sleep(_SUSPENSION_POLL_SEC)
 
-    async def _push_answer(self, session_id: str, run: "runner.Run") -> None:
+    async def _push_answer(self, session_id: str, run: "runner.Run",
+                           tracker: bb_push.SuspensionTracker) -> None:
         try:
             deadline = time.monotonic() + 2
             while not run.stream_complete and time.monotonic() < deadline:
@@ -1125,22 +1134,33 @@ class Hub:
                 except Exception:
                     log.warning("notification title unavailable session=%s", session_id, exc_info=True)
                 if config.BB_PUSH and not run.is_aborted:
-                    current = runner.get_run(session_id)
-                    is_current = current is None or current.stream_id == run.stream_id
-                    if is_current and bb_push.waiting(session):
-                        event, body = "Needs you", "Your input is needed."
-                    elif run.error or run.exit_code:
-                        event, body = "Failed", run.error or runner.safe_run_error(run.output)
-                    elif bb_push.has_draft(text or run.output):
-                        event, body = "Needs you", "A draft is ready for approval."
-                    else:
-                        event, body = "Done", text or run.output
-                    self.bb_alerts.notify(session_id, run.stream_id, event, title, body)
+                    try:
+                        self._notify_bb_completion(session_id, run, tracker, session, title, text)
+                    except Exception:
+                        log.warning("Could not prepare bb completion alert.", exc_info=True)
                 await push_notifications.complete(session_id, run.stream_id, text=text,
                                                   title=title,
                                                   has_error=bool(run.error or run.exit_code))
         except Exception:
             log.exception("Could not prepare response notification.")
+
+    def _notify_bb_completion(self, session_id: str, run: "runner.Run", tracker: bb_push.SuspensionTracker,
+                              session: dict, title: str, text: str) -> None:
+        """Correlate the last daemon observation and completed answer with this run."""
+        current = runner.get_run(session_id)
+        event_id = tracker.observe(session) if current is None or current.stream_id == run.stream_id else None
+        if event_id:
+            self.bb_alerts.notify(session_id, run.stream_id, "Needs you", title,
+                                  "Your input is needed.", event_id=event_id)
+        if run.error or run.exit_code:
+            if not event_id:
+                self.bb_alerts.notify(session_id, run.stream_id, "Failed", title,
+                                      run.error or runner.safe_run_error(run.output))
+        elif bb_push.has_draft(text or run.output):
+            self.bb_alerts.notify(session_id, run.stream_id, "Needs you", title,
+                                  "A draft is ready for approval.", event_id="draft")
+        elif not event_id:
+            self.bb_alerts.notify(session_id, run.stream_id, "Done", title, text or "Finished")
 
 
 async def push_ntfy(session_id: str, run: "runner.Run") -> None:
