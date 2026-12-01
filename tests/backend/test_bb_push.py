@@ -1,5 +1,6 @@
 """Lock-screen notification delivery and sliding login regression tests."""
 import asyncio
+import os
 import time
 from http.cookies import SimpleCookie
 from unittest.mock import AsyncMock, Mock, patch
@@ -233,6 +234,20 @@ class RunAlertTests(support.IsolatedBackendTest):
             await self.hub.watch_run(run)
             await self.hub.watch_run(run)
             self.assertEqual(self.spawn.await_count, 2)
+
+    async def test_sender_extends_only_the_child_path(self):
+        """Find Node under launchd and preserve path precedence with custom directories."""
+        defaults = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+        for parent, expected in (
+            ({}, defaults),
+            ({"PATH": ""}, defaults),
+            ({"PATH": "/bin:/opt/homebrew/bin:/bin"}, "/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin"),
+            ({"PATH": "/first:/bin", "AR_BB_PATH_EXTRA": "/custom:/bin:/custom"}, "/first:/bin:/custom"),
+        ):
+            with self.subTest(parent=parent), patch.dict(os.environ, {"HOME": "/example", **parent}, clear=True):
+                await bb_push.send("Title", "Body")
+                self.assertEqual(self.spawn.await_args.kwargs["env"], {**os.environ, "PATH": expected})
+                self.assertEqual(os.environ.get("PATH"), parent.get("PATH"))
 
     async def test_option_like_title_and_body_are_single_cli_arguments(self):
         """Text beginning with a dash stays attached to its named CLI option."""
