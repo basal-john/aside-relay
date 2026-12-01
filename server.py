@@ -44,6 +44,7 @@ import native_files
 import native_browser
 import native_queue
 import native_workspace
+import ota
 from daemon import ACCOUNT_ID, daemon
 from mcp_client import ReplError, mcp
 
@@ -115,6 +116,8 @@ async def require_auth(request: Request) -> None:
 
 
 Auth = Depends(require_auth)
+app.add_api_route("/install", ota.install, methods=["GET"], dependencies=[Auth], include_in_schema=False)
+app.include_router(ota.downloads)
 app.include_router(native_sessions.router, dependencies=[Auth])
 app.include_router(native_sessions.projects_router, dependencies=[Auth])
 app.include_router(native_files.router, dependencies=[Auth])
