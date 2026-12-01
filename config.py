@@ -84,6 +84,12 @@ SHOT_DIR = CACHE_DIR / "shots"
 FOLLOWUPS_FILE = Path(_env(
     "ASIDE_RELAY_FOLLOWUPS_FILE", str(HOME / ".aside-relay/followups.json")
 )).expanduser()
+BRIEF_SEEN_FILE = Path(_env(
+    "ASIDE_RELAY_BRIEF_SEEN_FILE", str(HOME / ".aside-relay/brief-seen.json")
+)).expanduser()
+BASAL_BRIEF_FILE = Path(_env(
+    "ASIDE_RELAY_BASAL_BRIEF_FILE", str(HOME / ".local/share/basal-brief/entries.jsonl")
+)).expanduser()
 for _d in (CACHE_DIR, MEDIA_DIR, SHOT_DIR):
     _d.mkdir(parents=True, exist_ok=True)
 

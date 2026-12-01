@@ -35,6 +35,7 @@ import daemondb
 import devices
 import fonts
 import followups
+import home_brief
 import uploads
 import runner
 import sessions
@@ -588,6 +589,56 @@ async def api_sessions(
     q: str | None = Query(None, description="제목·미리보기 전체 검색 (로드된 페이지가 아니라 전 구간)"),
 ):
     return await sessions.list_sessions(_http, limit=limit, cursor=cursor, q=q)
+
+
+async def _home_brief_payload() -> dict:
+    from datetime import datetime, timezone
+    page = await sessions.list_sessions(_http, limit=100, cursor=None, q=None)
+    session_items = page.get("items") if isinstance(page, dict) else []
+    try:
+        routines = await native_workspace.list_routines()
+    except Exception:
+        log.exception("home brief: routines unavailable")
+        routines = []
+    if isinstance(routines, dict):
+        routines = routines.get("routines") or routines.get("items") or []
+    today = datetime.now(timezone.utc).astimezone().date()
+    entries = home_brief.load_entries(config.BASAL_BRIEF_FILE, day=today)
+    seen = home_brief.load_seen(config.BRIEF_SEEN_FILE)
+    return home_brief.build_brief(
+        entries=entries,
+        sessions=session_items if isinstance(session_items, list) else [],
+        routines=routines if isinstance(routines, list) else [],
+        seen=seen,
+        day=today,
+    )
+
+
+@app.get("/api/home/brief", dependencies=[Auth])
+async def api_home_brief():
+    return await _home_brief_payload()
+
+
+@app.post("/api/home/brief/dismiss", dependencies=[Auth])
+async def api_home_brief_dismiss(request: Request):
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    if not isinstance(body, dict):
+        raise HTTPException(400, "expected a JSON object")
+    raw_ids = body.get("ids")
+    if raw_ids is None and body.get("id"):
+        raw_ids = [body.get("id")]
+    if not isinstance(raw_ids, list) or not raw_ids:
+        raise HTTPException(400, "ids required")
+    ids = [str(item).strip() for item in raw_ids if str(item).strip()]
+    if not ids:
+        raise HTTPException(400, "ids required")
+    seen = home_brief.load_seen(config.BRIEF_SEEN_FILE)
+    seen.update(ids)
+    home_brief.save_seen(config.BRIEF_SEEN_FILE, seen)
+    return await _home_brief_payload()
 
 
 @app.delete("/api/sessions/{session_id}", dependencies=[Auth])
