@@ -21,6 +21,7 @@ _SENSITIVE = re.compile(
     r"[/\\=]|[?#]\S|%[0-9a-f]{2}|\bwww\.|\b(?:set-cookie|cookie|bearer|authorization)\b|"
     r"(?:token|password|secret|api[-_ ]?key)[\"']?\s*:", re.IGNORECASE,
 )
+_TOKEN_WORD = re.compile(r"(?:[a-z0-9_-]{24,}|(?:ghp_|sk-|xox)[a-z0-9_-]+)", re.IGNORECASE | re.ASCII)
 
 
 def waiting(session: dict | None) -> bool:
@@ -33,6 +34,37 @@ def waiting(session: dict | None) -> bool:
     return isinstance(suspension, dict) and suspension.get("kind") in (
         "approval", "permission-approval", "action-confirmation", "ask-user-question",
     )
+
+
+class SuspensionTracker:
+    """Distinguish a run's new input requests from the session state it inherited."""
+
+    def __init__(self) -> None:
+        """Start without a baseline until the first successful daemon observation."""
+        self.observed = False
+        self.previous: str | None = None
+        self.event_id: str | None = None
+        self.sequence = 0
+
+    def observe(self, session: dict | None) -> str | None:
+        """Return a stable event key for a new suspension, including repeated polls."""
+        if not isinstance(session, dict) or not session:
+            return None
+        if waiting(session):
+            suspension = session.get("suspension")
+            identity = None
+            if isinstance(suspension, dict):
+                identity = suspension.get("id") or suspension.get("toolCallId")
+            pending = f"suspension:{identity}" if identity else self.previous or "anonymous"
+            if self.observed and pending != self.previous and self.previous != "anonymous":
+                self.sequence += 1
+                self.event_id = pending if pending != "anonymous" else f"transition:{self.sequence}"
+            self.previous = pending
+        else:
+            self.event_id = None
+            self.previous = None
+        self.observed = True
+        return self.event_id
 
 
 def has_draft(text: str) -> bool:
@@ -70,7 +102,7 @@ def _preview(value: str, limit: int, fallback: str) -> str:
     line = next(iter(value.strip().splitlines()), "").strip()
     if not line or (config.BEARER and config.BEARER in line) or _SENSITIVE.search(line):
         return fallback
-    return " ".join(line.split())[:limit]
+    return " ".join(_TOKEN_WORD.sub("", line).split())[:limit] or fallback
 
 
 async def send(title: str, body: str, *, prefix: str = "") -> str | None:
@@ -83,8 +115,8 @@ async def send(title: str, body: str, *, prefix: str = "") -> str | None:
         body = _preview(body, 180, "Open Aside Relay.")
         async with asyncio.timeout(_TIMEOUT):
             proc = await asyncio.create_subprocess_exec(
-                config.BB_BIN, "push-notifications", "send", "--title", title,
-                "--body", body, "--json", stdin=asyncio.subprocess.DEVNULL,
+                config.BB_BIN, "push-notifications", "send", f"--title={title}",
+                f"--body={body}", "--json", stdin=asyncio.subprocess.DEVNULL,
                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
             )
             output, _ = await proc.communicate()
@@ -108,17 +140,31 @@ class RunAlerts:
 
     def __init__(self) -> None:
         """Keep recent event receipts and strong references to in-flight sends."""
-        self._seen: OrderedDict[tuple[str, str, str], None] = OrderedDict()
+        self._can_retry: OrderedDict[tuple[str, str, str, str], bool] = OrderedDict()
+        self._pending: set[tuple[str, str, str, str]] = set()
         self._tasks: set[asyncio.Task] = set()
 
-    def notify(self, session_id: str, run_id: str, event: str, title: str, body: str) -> None:
+    def notify(self, session_id: str, run_id: str, event: str, title: str, body: str,
+               *, event_id: str = "") -> None:
         """Reserve the event before yielding and deliver outside the run watcher."""
-        key = (session_id, run_id, event)
-        if not config.BB_PUSH or key in self._seen:
+        key = (session_id, run_id, event, event_id)
+        if not config.BB_PUSH or key in self._pending or not self._can_retry.get(key, True):
             return
-        self._seen[key] = None
-        if len(self._seen) > 4096:
-            self._seen.popitem(last=False)
-        task = asyncio.create_task(send(title, body, prefix=event + ": "))
+        self._pending.add(key)
+        first_attempt = key not in self._can_retry
+
+        async def deliver() -> None:
+            """Release the first failed attempt for one later observation to retry."""
+            result = None
+            try:
+                result = await send(title, body, prefix=event + ": ")
+            finally:
+                self._pending.discard(key)
+                self._can_retry[key] = first_attempt and result is None
+                self._can_retry.move_to_end(key)
+                if len(self._can_retry) > 4096:
+                    self._can_retry.popitem(last=False)
+
+        task = asyncio.create_task(deliver())
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
