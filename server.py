@@ -27,6 +27,7 @@ import httpx
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse, Response
 
+import bb_push
 import browser
 import cfaccess
 import config
@@ -77,13 +78,20 @@ push_notifications = web_push.WebPushStore(config.WEB_PUSH_DIR)
 COOKIE = "ar_token"
 
 
-def _token_of(request: Request) -> str:
-    auth = request.headers.get("authorization", "")
-    if auth.lower().startswith("bearer "):
-        return auth[7:].strip()
-    # cookie fallback: <img>/WS cannot attach headers. Never a query string —
-    # tokens in URLs leak into access logs and Referer headers.
-    return request.cookies.get(COOKIE, "")
+def _set_login_cookie(response: Response, *, secure: bool) -> None:
+    """Issue or renew the same credential with a sliding six-month lifetime."""
+    response.set_cookie(COOKIE, config.BEARER, max_age=180 * 24 * 60 * 60,
+                        httponly=True, samesite="lax", secure=secure, path="/")
+
+
+@app.middleware("http")
+async def renew_login_cookie(request: Request, call_next):
+    """Apply renewal to the final response, including file and error responses."""
+    response = await call_next(request)
+    if getattr(request.state, "renew_cookie", False):
+        _set_login_cookie(response, secure=request.url.scheme == "https")
+        response.headers["Cache-Control"] = "private, no-store"
+    return response
 
 
 def _is_valid_token(token: str) -> bool:
@@ -93,8 +101,12 @@ def _is_valid_token(token: str) -> bool:
 async def require_auth(request: Request) -> None:
     if not config.BEARER:          # 토큰 미설정 = 로컬 개발 모드
         return
-    if not _is_valid_token(_token_of(request)):
+    auth = request.headers.get("authorization", "")
+    has_bearer = auth.lower().startswith("bearer ")
+    supplied = auth[7:].strip() if has_bearer else request.cookies.get(COOKIE, "")
+    if not _is_valid_token(supplied):
         raise HTTPException(status_code=401, detail="unauthorized")
+    request.state.renew_cookie = not has_bearer
 
 
 Auth = Depends(require_auth)
@@ -394,11 +406,8 @@ def _token_response(request: Request, via: str, email: str | None) -> JSONRespon
     if email:
         body["email"] = email
     r = JSONResponse(body, headers={"Cache-Control": "no-store"})
-    r.set_cookie(
-        COOKIE, config.BEARER,
-        max_age=60 * 60 * 24 * 30, httponly=True, samesite="lax",
-        secure=request.url.scheme == "https", path="/",
-    )
+    _set_login_cookie(r, secure=request.url.scheme == "https")
+    request.state.renew_cookie = False
     return r
 
 
@@ -917,6 +926,7 @@ class Hub:
     """세션별 tail 태스크를 소켓들이 공유한다."""
 
     def __init__(self) -> None:
+        self.bb_alerts = bb_push.RunAlerts()
         self.clients: set[WebSocket] = set()
         self._subs: dict[str, set[WebSocket]] = {}
         self._tasks: dict[str, asyncio.Task] = {}
@@ -1055,8 +1065,16 @@ class Hub:
         sid = run.session_id
         if not sid:
             return
-        while run.running:
-            await asyncio.sleep(0.4)
+        monitor = (asyncio.create_task(self._watch_suspension(sid, run))
+                   if config.BB_PUSH and run.running else None)
+        try:
+            while run.running:
+                await asyncio.sleep(0.4)
+        finally:
+            if monitor:
+                monitor.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await monitor
         await asyncio.sleep(config.JSONL_POLL_SEC * 3)
         sessions.invalidate_index()   # 목록 캐시(TTL 4s)를 기다리지 않고 즉시 반영
         payload = {
@@ -1070,6 +1088,19 @@ class Hub:
             notifications.append(self._push_answer(sid, run))
         await asyncio.gather(self.broadcast(sid, payload), *notifications)
         log.info("run.done broadcast session=%s", sid)
+
+    async def _watch_suspension(self, session_id: str, run: "runner.Run") -> None:
+        """Observe native suspensions even when the phone is closed and the CLI is still alive."""
+        while run.running and not run.is_aborted:
+            try:
+                session = await daemon.call("sessions.get", {"accountId": ACCOUNT_ID, "sessionId": session_id})
+                if run.running and not run.is_aborted and bb_push.waiting(session):
+                    self.bb_alerts.notify(session_id, run.stream_id, "Needs you",
+                                          session.get("title") or "Conversation", "Your input is needed.")
+                    return
+            except Exception as exc:
+                log.debug("Suspension lookup unavailable (%s)", type(exc).__name__)
+            await asyncio.sleep(2)
 
     async def _push_answer(self, session_id: str, run: "runner.Run") -> None:
         try:
@@ -1087,11 +1118,24 @@ class Hub:
                              and message["ts"] <= run.finished_at * 1000), "")
             if not run.is_aborted:
                 title = "New response"
+                session = {}
                 try:
                     session = await daemon.call("sessions.get", {"accountId": ACCOUNT_ID, "sessionId": session_id})
                     title = session.get("title") or title
                 except Exception:
                     log.warning("notification title unavailable session=%s", session_id, exc_info=True)
+                if config.BB_PUSH and not run.is_aborted:
+                    current = runner.get_run(session_id)
+                    is_current = current is None or current.stream_id == run.stream_id
+                    if is_current and bb_push.waiting(session):
+                        event, body = "Needs you", "Your input is needed."
+                    elif run.error or run.exit_code:
+                        event, body = "Failed", run.error or runner.safe_run_error(run.output)
+                    elif bb_push.has_draft(text or run.output):
+                        event, body = "Needs you", "A draft is ready for approval."
+                    else:
+                        event, body = "Done", text or run.output
+                    self.bb_alerts.notify(session_id, run.stream_id, event, title, body)
                 await push_notifications.complete(session_id, run.stream_id, text=text,
                                                   title=title,
                                                   has_error=bool(run.error or run.exit_code))
@@ -1336,6 +1380,7 @@ async def api_run_request(request_id: str):
 
 @app.websocket("/ws")
 async def ws_endpoint(ws: WebSocket):
+    headers = []
     if config.BEARER:
         header = ws.headers.get("authorization", "")
         has_bearer = header.lower().startswith("bearer ")
@@ -1351,7 +1396,11 @@ async def ws_endpoint(ws: WebSocket):
         if not _is_valid_token(supplied) or not is_origin_allowed:
             await ws.close(code=4401)
             return
-    await ws.accept()
+        if not has_bearer:
+            renewal = Response()
+            _set_login_cookie(renewal, secure=ws.url.scheme == "wss")
+            headers.append((b"set-cookie", renewal.headers["set-cookie"].encode("latin-1")))
+    await ws.accept(headers=headers)
     hub.clients.add(ws)
     hb = asyncio.create_task(_heartbeat(ws))
     try:

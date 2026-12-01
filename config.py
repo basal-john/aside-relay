@@ -97,6 +97,9 @@ RUN_SESSION_DETECT_SEC = 25.0
 JSONL_POLL_SEC = 0.35
 
 # --- notifications (optional) -----------------------------------------
+BB_BIN = os.path.abspath(os.path.expanduser(_env("AR_BB_BIN",
+    "/Applications/bb.app/Contents/Resources/app.asar.unpacked/node_modules/bb-app/host-daemon/dist/bb")))
+BB_PUSH = _env("AR_BB_PUSH", "1").strip().lower() not in ("0", "false", "off", "no", "")
 WEB_PUSH_DIR = Path(_env(
     "ASIDE_RELAY_WEB_PUSH_DIR", str(HOME / ".aside-relay/web-push")
 )).expanduser()
