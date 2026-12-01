@@ -32,6 +32,7 @@ import browser
 import cfaccess
 import config
 import daemondb
+import devices
 import fonts
 import followups
 import uploads
@@ -59,14 +60,16 @@ class _StripQuery(logging.Filter):
 
     def filter(self, record: logging.LogRecord) -> bool:
         args = record.args
-        if isinstance(args, tuple) and len(args) >= 3 and isinstance(args[1], str):
-            path = args[1].split("?", 1)
-            if len(path) == 2:
-                record.args = (args[0], path[0] + "?…", *args[2:])
+        if isinstance(args, tuple):
+            record.args = tuple(
+                arg.split("?", 1)[0] + "?…" if isinstance(arg, str) and arg.startswith("/") and "?" in arg else arg
+                for arg in args
+            )
         return True
 
 
-logging.getLogger("uvicorn.access").addFilter(_StripQuery())
+for logger_name in ("uvicorn.access", "uvicorn.error"):
+    logging.getLogger(logger_name).addFilter(_StripQuery())
 log = logging.getLogger(config.APP_NAME)
 
 STARTED_AT = time.time()
@@ -78,11 +81,12 @@ push_notifications = web_push.WebPushStore(config.WEB_PUSH_DIR)
 
 # ------------------------------------------------------------------ 인증
 COOKIE = "ar_token"
+device_store = devices.DeviceStore(config.DEVICES_FILE)
 
 
-def _set_login_cookie(response: Response, *, secure: bool) -> None:
+def _set_login_cookie(response: Response, token: str, *, secure: bool) -> None:
     """Issue or renew the same credential with a sliding six-month lifetime."""
-    response.set_cookie(COOKIE, config.BEARER, max_age=180 * 24 * 60 * 60,
+    response.set_cookie(COOKIE, token, max_age=180 * 24 * 60 * 60,
                         httponly=True, samesite="lax", secure=secure, path="/")
 
 
@@ -91,7 +95,7 @@ async def renew_login_cookie(request: Request, call_next):
     """Apply renewal to the final response, including file and error responses."""
     response = await call_next(request)
     if getattr(request.state, "renew_cookie", False):
-        _set_login_cookie(response, secure=request.url.scheme == "https")
+        _set_login_cookie(response, request.state.renew_cookie, secure=request.url.scheme == "https")
         policy = ", ".join(response.headers.getlist("Cache-Control"))
         response.headers["Cache-Control"] = (
             re.sub(r"(^|,\s*)public(?=\s*(?:,|$))", r"\1private", policy, flags=re.IGNORECASE)
@@ -100,19 +104,28 @@ async def renew_login_cookie(request: Request, call_next):
     return response
 
 
+def _master_token_matches(token: str) -> bool:
+    return bool(config.BEARER) and secrets.compare_digest(token.encode(), config.BEARER.encode())
+
+
 def _is_valid_token(token: str) -> bool:
-    return secrets.compare_digest(token.encode(), config.BEARER.encode())
+    return _master_token_matches(token) or device_store.authenticate(token)
 
 
-async def require_auth(request: Request) -> None:
-    if not config.BEARER:          # 토큰 미설정 = 로컬 개발 모드
-        return
-    auth = request.headers.get("authorization", "")
-    has_bearer = auth.lower().startswith("bearer ")
-    supplied = auth[7:].strip() if has_bearer else request.cookies.get(COOKIE, "")
-    if not _is_valid_token(supplied):
+def _header_token(connection: Request | WebSocket) -> str | None:
+    header = connection.headers.get("authorization", "")
+    return header[7:].strip() if header.lower().startswith("bearer ") else None
+
+
+async def require_auth(request: Request) -> str:
+    """Return the credential used so exchanges and renewals preserve its identity."""
+    header = _header_token(request)
+    supplied = request.cookies.get(COOKIE, "") if header is None else header
+    if config.BEARER and not _is_valid_token(supplied):
         raise HTTPException(status_code=401, detail="unauthorized")
-    request.state.renew_cookie = not has_bearer
+    if header is None:
+        request.state.renew_cookie = supplied
+    return supplied
 
 
 Auth = Depends(require_auth)
@@ -373,18 +386,55 @@ async def push_presence(payload: dict):
     return {"ok": True}
 
 
+@app.post("/api/pair/start")
+async def start_pairing(request: Request):
+    """Allow only an explicitly presented master bearer to issue a code."""
+    if not _master_token_matches(_header_token(request) or ""):
+        raise HTTPException(401, "unauthorized")
+    try:
+        result = device_store.start()
+    except devices.PairingLimit:
+        raise HTTPException(429, "Three pairing codes are already open.")
+    return JSONResponse(result, headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/pair/claim")
+async def claim_pairing(payload: dict):
+    """Exchange a single-use code for the only plaintext copy of a device token."""
+    code = payload.get("code")
+    name = payload.get("name")
+    try:
+        result = device_store.claim(code if isinstance(code, str) else "",
+                                    name.strip() if isinstance(name, str) else "")
+    except devices.PairingLimit:
+        raise HTTPException(429, "Pairing is temporarily locked.")
+    except devices.InvalidCode:
+        raise HTTPException(401, "Invalid or expired pairing code.")
+    except devices.InvalidDeviceName:
+        raise HTTPException(400, "Provide a device name of 1 to 128 characters.")
+    return JSONResponse(result, headers={"Cache-Control": "no-store"})
+
+
+@app.get("/api/devices", dependencies=[Auth])
+async def list_devices():
+    """List paired devices without credential material."""
+    return JSONResponse({"devices": device_store.list_devices()}, headers={"Cache-Control": "no-store"})
+
+
+@app.delete("/api/devices/{device_id}", dependencies=[Auth])
+async def revoke_device(device_id: str):
+    """Revoke one device while preserving every other credential."""
+    if not device_store.revoke(device_id):
+        raise HTTPException(404, "Unknown device.")
+    return Response(status_code=204)
+
+
 @app.get("/api/web-token")
 async def web_token(request: Request):
-    """웹 UI 부트스트랩: Access 를 통과한 브라우저에만 브리지 토큰을 내준다.
-
-    헤더 문자열을 믿지 않고 `cf-access-jwt-assertion` 을 Cloudflare 공개키로 서명 검증한다.
-    로컬(127.0.0.1)에서 직접 부르는 경우는 이미 이 맥 안이라 그대로 허용한다.
-    """
-    host = request.url.hostname or ""
-    client_host = request.client.host if request.client else ""
-    loopback_hosts = ("127.0.0.1", "localhost", "::1")
-    if host in loopback_hosts and client_host in loopback_hosts:
-        return _token_response(request, "loopback", None)
+    """Bootstrap from an existing credential or a verified Cloudflare Access identity."""
+    if _header_token(request) is not None or request.cookies.get(COOKIE):
+        token = await require_auth(request)
+        return _token_response(request, token, "bearer", None)
 
     assertion = request.headers.get("cf-access-jwt-assertion")
     if not assertion:
@@ -400,21 +450,21 @@ async def web_token(request: Request):
     if not email:
         raise HTTPException(403, "Access assertion rejected")
     log.info("web-token issued to %s", email)
-    return _token_response(request, "cf-access", email)
+    return _token_response(request, config.BEARER, "cf-access", email)
 
 
-@app.post("/api/auth", dependencies=[Auth])
-async def api_auth(request: Request):
+@app.post("/api/auth")
+async def api_auth(request: Request, token: str = Auth):
     """검증된 수동 bearer token 을 브라우저의 HttpOnly WebSocket 쿠키로 옮긴다."""
-    return _token_response(request, "bearer", None)
+    return _token_response(request, token, "bearer", None)
 
 
-def _token_response(request: Request, via: str, email: str | None) -> JSONResponse:
-    body = {"token": config.BEARER, "via": via}
+def _token_response(request: Request, token: str, via: str, email: str | None) -> JSONResponse:
+    body = {"token": token, "via": via}
     if email:
         body["email"] = email
     r = JSONResponse(body, headers={"Cache-Control": "no-store"})
-    _set_login_cookie(r, secure=request.url.scheme == "https")
+    _set_login_cookie(r, token, secure=request.url.scheme == "https")
     request.state.renew_cookie = False
     return r
 
@@ -1405,9 +1455,9 @@ async def api_run_request(request_id: str):
 async def ws_endpoint(ws: WebSocket):
     headers = []
     if config.BEARER:
-        header = ws.headers.get("authorization", "")
-        has_bearer = header.lower().startswith("bearer ")
-        supplied = header[7:].strip() if has_bearer else ws.cookies.get(COOKIE, "")
+        header = _header_token(ws)
+        has_bearer = header is not None
+        supplied = header if has_bearer else ws.cookies.get(COOKIE, "")
         origin = ws.headers.get("origin")
         host = ws.headers.get("host", "")
         is_origin_allowed = True
@@ -1416,12 +1466,12 @@ async def ws_endpoint(ws: WebSocket):
                 is_origin_allowed = urlsplit(origin).netloc.lower() == host.lower()
             except ValueError:
                 is_origin_allowed = False
-        if not _is_valid_token(supplied) or not is_origin_allowed:
+        if not is_origin_allowed or not _is_valid_token(supplied):
             await ws.close(code=4401)
             return
         if not has_bearer:
             renewal = Response()
-            _set_login_cookie(renewal, secure=ws.url.scheme == "wss")
+            _set_login_cookie(renewal, supplied, secure=ws.url.scheme == "wss")
             headers.append((b"set-cookie", renewal.headers["set-cookie"].encode("latin-1")))
     await ws.accept(headers=headers)
     hub.clients.add(ws)
@@ -1430,6 +1480,9 @@ async def ws_endpoint(ws: WebSocket):
         await ws.send_text(json.dumps({"op": "hello", "running": runner.running_ids()}))
         while True:
             raw = await ws.receive_text()
+            if config.BEARER and not _is_valid_token(supplied):
+                await ws.close(code=4401)
+                return
             try:
                 msg = json.loads(raw)
             except json.JSONDecodeError:
