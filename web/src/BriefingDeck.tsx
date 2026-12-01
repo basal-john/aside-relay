@@ -1,11 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
 import * as stylex from '@stylexjs/stylex';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
-import { ChevronRight, X } from 'lucide-react';
 import { tokens } from './tokens.stylex';
 import { Button } from './Button';
-import { Sheet } from './ui';
-import { ICON_STROKE } from './ui';
 
 export type BriefItem = {
   id: string;
@@ -24,11 +21,7 @@ export type BriefItem = {
 };
 
 type BriefPayload = {
-  day: string;
   focus: BriefItem | null;
-  items: BriefItem[];
-  counts: { needsYou: number; worthKnowing: number; movedToday: number; total: number };
-  generatedAt?: string;
 };
 
 type RequestFn = (path: string, init?: RequestInit) => Promise<Response>;
@@ -45,7 +38,6 @@ export function BriefingDeck({
   const shouldReduceMotion = useReducedMotion();
   const [brief, setBrief] = useState<BriefPayload>();
   const [isLoading, setLoading] = useState(true);
-  const [isLedgerOpen, setLedgerOpen] = useState(false);
   const [isDismissing, setDismissing] = useState(false);
 
   const load = useCallback(async () => {
@@ -63,14 +55,14 @@ export function BriefingDeck({
 
   useEffect(() => { void load(); }, [load]);
 
-  async function dismiss(ids: string[]) {
-    if (!ids.length || isDismissing) return;
+  async function dismiss(id: string) {
+    if (isDismissing) return;
     setDismissing(true);
     try {
       const response = await request('/api/home/brief/dismiss', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ids }),
+        body: JSON.stringify({ ids: [id] }),
       });
       if (!response.ok) throw new Error('dismiss failed');
       setBrief(await response.json() as BriefPayload);
@@ -96,62 +88,32 @@ export function BriefingDeck({
     </div>;
   }
 
-  if (!brief || brief.counts.total === 0) return null;
+  const focus = brief?.focus;
+  if (!focus) return null;
 
-  const focus = brief.focus;
-  const ledgerLabel = [
-    brief.counts.needsYou ? `${brief.counts.needsYou} waiting` : '',
-    brief.counts.worthKnowing ? `${brief.counts.worthKnowing} to know` : '',
-    brief.counts.movedToday ? `${brief.counts.movedToday} moved` : '',
-  ].filter(Boolean).join(' · ') || `${brief.counts.total} today`;
-
-  return <>
-    <div {...stylex.props(styles.wrap)}>
-      <AnimatePresence mode="wait" initial={false}>
-        {focus && <motion.article
-          key={focus.id}
-          {...stylex.props(styles.card)}
-          initial={shouldReduceMotion ? { opacity: 0 } : { opacity: 0, y: 8 }}
-          animate={{ opacity: 1, y: 0 }}
-          exit={shouldReduceMotion ? { opacity: 0 } : { opacity: 0, y: -6 }}
-          transition={{ duration: shouldReduceMotion ? .12 : .2 }}
-        >
-          <div {...stylex.props(styles.cardTop)}>
-            <span {...stylex.props(styles.kind, focus.kind === 'needs_you' && styles.kindNeeds, focus.kind === 'worth_knowing' && styles.kindKnow, focus.kind === 'moved_today' && styles.kindMoved)}>{focus.kindLabel}</span>
-            {focus.source && <span {...stylex.props(styles.source)}>{focus.source}</span>}
-          </div>
-          <h2 {...stylex.props(styles.title)}>{focus.title}</h2>
-          {focus.detail && <p {...stylex.props(styles.detail)}>{focus.detail}</p>}
-          <div {...stylex.props(styles.actions)}>
-            <Button variant="primary" disabled={isDismissing} onClick={() => runPrimary(focus)}>{focus.primaryLabel}</Button>
-            <Button disabled={isDismissing} onClick={() => { void dismiss([focus.id]); }}>Mark seen</Button>
-          </div>
-        </motion.article>}
-      </AnimatePresence>
-      <button type="button" {...stylex.props(styles.ledgerBar)} onClick={() => setLedgerOpen(true)}>
-        <span>Today's ledger</span>
-        <span {...stylex.props(styles.ledgerMeta)}>{ledgerLabel}<ChevronRight size={16} strokeWidth={ICON_STROKE} aria-hidden="true" /></span>
-      </button>
-    </div>
-    <AnimatePresence>{isLedgerOpen && <Sheet key="ledger" title="Today's ledger" onClose={() => setLedgerOpen(false)}>
-      <div {...stylex.props(styles.ledgerList)}>
-        {brief.items.map(item => <button key={item.id} type="button" {...stylex.props(styles.ledgerRow)} onClick={() => {
-          runPrimary(item);
-          setLedgerOpen(false);
-        }}>
-          <span {...stylex.props(styles.kind, item.kind === 'needs_you' && styles.kindNeeds, item.kind === 'worth_knowing' && styles.kindKnow, item.kind === 'moved_today' && styles.kindMoved)}>{item.kindLabel}</span>
-          <span {...stylex.props(styles.ledgerTitle)}>{item.title}</span>
-          <span {...stylex.props(styles.ledgerDetail)}>{item.detail}</span>
-        </button>)}
-      </div>
-      <div {...stylex.props(styles.ledgerFooter)}>
-        <Button disabled={isDismissing || !brief.items.length} onClick={() => {
-          void dismiss(brief.items.map(item => item.id)).then(() => setLedgerOpen(false));
-        }}>Mark all seen</Button>
-        <Button onClick={() => setLedgerOpen(false)}><X size={16} strokeWidth={ICON_STROKE} aria-hidden="true" /> Close</Button>
-      </div>
-    </Sheet>}</AnimatePresence>
-  </>;
+  return <div {...stylex.props(styles.wrap)}>
+    <AnimatePresence mode="wait" initial={false}>
+      <motion.article
+        key={focus.id}
+        {...stylex.props(styles.card)}
+        initial={shouldReduceMotion ? { opacity: 0 } : { opacity: 0, y: 8 }}
+        animate={{ opacity: 1, y: 0 }}
+        exit={shouldReduceMotion ? { opacity: 0 } : { opacity: 0, y: -6 }}
+        transition={{ duration: shouldReduceMotion ? .12 : .2 }}
+      >
+        <div {...stylex.props(styles.cardTop)}>
+          <span {...stylex.props(styles.kind, focus.kind === 'needs_you' && styles.kindNeeds, focus.kind === 'worth_knowing' && styles.kindKnow, focus.kind === 'moved_today' && styles.kindMoved)}>{focus.kindLabel}</span>
+          {focus.source && <span {...stylex.props(styles.source)}>{focus.source}</span>}
+        </div>
+        <h2 {...stylex.props(styles.title)}>{focus.title}</h2>
+        {focus.detail && <p {...stylex.props(styles.detail)}>{focus.detail}</p>}
+        <div {...stylex.props(styles.actions)}>
+          <Button variant="primary" disabled={isDismissing} onClick={() => runPrimary(focus)}>{focus.primaryLabel}</Button>
+          <Button disabled={isDismissing} onClick={() => { void dismiss(focus.id); }}>Mark seen</Button>
+        </div>
+      </motion.article>
+    </AnimatePresence>
+  </div>;
 }
 
 const styles = stylex.create({
@@ -167,11 +129,4 @@ const styles = stylex.create({
   title: { margin: 0, fontSize: '1.125rem', lineHeight: 1.35, letterSpacing: '-.2px', fontWeight: 700, color: tokens.text },
   detail: { margin: 0, color: tokens.muted, fontSize: '.875rem', lineHeight: 1.45 },
   actions: { display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 4 },
-  ledgerBar: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, minHeight: 44, padding: '0 14px', borderWidth: 1, borderStyle: 'solid', borderColor: 'var(--starter-border, var(--border))', borderRadius: 16, backgroundColor: 'var(--starter-bg, transparent)', backdropFilter: 'blur(18px) saturate(1.2)', WebkitBackdropFilter: 'blur(18px) saturate(1.2)', color: tokens.text, fontFamily: tokens.font, fontSize: '.875rem', fontWeight: 600 },
-  ledgerMeta: { display: 'inline-flex', alignItems: 'center', gap: 4, color: tokens.muted, fontWeight: 500 },
-  ledgerList: { display: 'flex', flexDirection: 'column', gap: 8, padding: '4px 0 12px' },
-  ledgerRow: { display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 6, width: '100%', padding: '12px 14px', borderWidth: 1, borderStyle: 'solid', borderColor: tokens.border, borderRadius: 16, backgroundColor: { default: 'transparent', ':hover': tokens.hover }, color: tokens.text, fontFamily: tokens.font, textAlign: 'left' },
-  ledgerTitle: { fontSize: '.9375rem', fontWeight: 650, lineHeight: 1.35 },
-  ledgerDetail: { color: tokens.muted, fontSize: '.8125rem', lineHeight: 1.4 },
-  ledgerFooter: { display: 'flex', gap: 8, justifyContent: 'flex-end', paddingTop: 8 },
 });
