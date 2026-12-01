@@ -57,7 +57,18 @@ const storeSessionSelection = (sessionId?: string) => {
   }
 }
 
-const getRouteSessionId = () => location.pathname.match(/^\/c\/([A-Za-z0-9_-]{1,64})\/?$/)?.[1]
+export type Panel = 'settings' | 'browser' | 'workspace' | 'files'
+export const panelsByPath: Record<string, Panel | undefined> = {
+  '/settings': 'settings', '/tabs': 'browser', '/workspace': 'workspace', '/files': 'files',
+}
+
+/** Resolves the conversation behind either a chat URL or an open panel. */
+export function getRouteSessionId(): string | undefined {
+  const path = location.pathname
+  const id: unknown = path.match(/^\/c\/([^/]+)\/?$/)?.[1] ??
+    (panelsByPath[path] ? history.state?.sessionId : undefined)
+  return typeof id === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(id) ? id : undefined
+}
 
 type PendingRequest = {
   prompt: string
@@ -623,7 +634,7 @@ export const useChat = (): UseChat => {
   const restoreRouteSession = useCallback(async (sessionPage?: Promise<void>) => {
     const routeSessionId = getRouteSessionId()
     if (routeSessionId) {
-      await openSession(routeSessionId, true)
+      await openSession(routeSessionId, false)
       return
     }
     await sessionPage
@@ -1623,11 +1634,12 @@ export const useChat = (): UseChat => {
   useEffect(() => {
     const handlePopState = () => {
       const routeSessionId = getRouteSessionId()
+      if (routeSessionId === sessionIdRef.current) return
       if (routeSessionId) {
-        void openSession(routeSessionId)
+        void openSession(routeSessionId, false)
         return
       }
-      if (location.pathname !== "/") return
+      if (location.pathname !== "/" && !panelsByPath[location.pathname]) return
       releaseQueueEdit()
       cancelPendingRequests()
       const previousSessionId = sessionIdRef.current

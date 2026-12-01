@@ -4,7 +4,8 @@ import type { VirtuosoHandle } from 'react-virtuoso';
 import * as stylex from '@stylexjs/stylex';
 import { ArrowDown, Check, ChevronDown, ChevronRight, CircleAlert, PanelLeft, SquarePen, WifiOff, X } from 'lucide-react';
 import { AnimatePresence, MotionConfig, motion, usePresence, useReducedMotion } from 'motion/react';
-import { useChat } from './chat';
+import { getRouteSessionId, panelsByPath, useChat, type Panel } from './chat';
+import { readComposerDraft, saveComposerDraft } from './composerDraft';
 import { isRecord } from './responses';
 import { usePushNotifications } from './notifications';
 import type { ChatSession, Toast, RunOptions } from './types';
@@ -89,8 +90,6 @@ function StarterCards({ onChoose }: { onChoose: (card: StarterCard) => void }) {
     </div>
   </div>;
 }
-type Panel = 'settings' | 'browser' | 'workspace' | 'files';
-const panelsByPath: Record<string, Panel | undefined> = { '/settings': 'settings', '/tabs': 'browser', '/workspace': 'workspace', '/files': 'files' };
 
 export function App() {
   const chat = useChat();
@@ -117,7 +116,20 @@ export function App() {
   const [clearConfirm, setClearConfirm] = useState(false);
   const [isClearing, setClearing] = useState(false);
   const [zoom, setZoom] = useState<string>();
-  const [draft, setDraft] = useState('');
+  const [draft, setDraft] = useState(() => readComposerDraft(chat.sessionId));
+  const draftBootRef = useRef({ sessionId: chat.sessionId, ready: false });
+  useLayoutEffect(() => {
+    if (!chat.isReady) return;
+    if (!draftBootRef.current.ready) {
+      draftBootRef.current.ready = true;
+      if (draftBootRef.current.sessionId !== chat.sessionId) {
+        setDraft('');
+        saveComposerDraft(chat.sessionId, '');
+        return;
+      }
+    }
+    saveComposerDraft(chat.sessionId, runOptions?.mode === 'incognito' ? '' : draft);
+  }, [chat.isReady, chat.sessionId, draft, runOptions?.mode]);
   const [starter, setStarter] = useState<Starter>();
   const [isOffline, setOffline] = useState(false);
   const isDisconnected = chat.isReady && !chat.isConnected && !chat.authError;
@@ -206,7 +218,17 @@ export function App() {
   }
   function newIncognitoChat() { newChat(); setRunOptions({ mode: 'incognito' }); }
   function openSession(id: string) { void chat.openSession(id); setRunOptions(undefined); setStarter(undefined); setDraft(''); setRevision(value => value + 1); setDrawer(false); setMenuSession(undefined); changeAtBottom(true); }
-  function openPanel(next: Panel, targetId?: string) { const sessionId = targetId ?? chat.sessionId; const path = next === 'browser' ? '/tabs' : next === 'files' && sessionId ? '/files?session=' + encodeURIComponent(sessionId) : '/' + next; setBrowserTarget(next === 'browser' ? targetId : undefined); if (next === 'files') setFilesSessionId(sessionId); setPanel(next); setDrawer(false); if (panel) history.replaceState({ panel: next }, '', path); else history.pushState({ panel: next }, '', path); }
+  function openPanel(next: Panel, targetId?: string) {
+    const sessionId = targetId ?? chat.sessionId;
+    const path = next === 'browser' ? '/tabs' : next === 'files' && sessionId ? '/files?session=' + encodeURIComponent(sessionId) : '/' + next;
+    const state = { panel: next, sessionId: chat.sessionId };
+    setBrowserTarget(next === 'browser' ? targetId : undefined);
+    if (next === 'files') setFilesSessionId(sessionId);
+    setPanel(next);
+    setDrawer(false);
+    if (panel) history.replaceState(state, '', path);
+    else history.pushState(state, '', path);
+  }
   function closePanel() { setPanel(undefined); setBrowserTarget(undefined); history.replaceState({}, '', chat.sessionId ? '/c/' + encodeURIComponent(chat.sessionId) : '/'); }
   function prefill(text: string) { setDraft(text); requestAnimationFrame(() => { const area = document.querySelector<HTMLTextAreaElement>('#draft'); area?.focus({ preventScroll: true }); area?.setSelectionRange(text.length, text.length); }); }
   function composeContext({ text }: { messageId: string; text: string }) { setDraft(current => `${text.split('\n').map(line => '> ' + line).join('\n')}\n\n${current}`); requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>('#draft')?.focus({ preventScroll: true })); }
@@ -299,9 +321,20 @@ export function App() {
     };
   }, [isDrawer]);
   useEffect(() => {
-    const onPop = () => { setPanel(panelsByPath[location.pathname]); setFilesSessionId(new URLSearchParams(location.search).get('session') ?? undefined); setDrawer(false); setMenuSession(undefined); setStarter(undefined); setDraft(''); setRevision(value => value + 1); changeAtBottom(true); };
+    const onPop = () => {
+      setPanel(panelsByPath[location.pathname]);
+      setFilesSessionId(new URLSearchParams(location.search).get('session') ?? undefined);
+      setDrawer(false);
+      setMenuSession(undefined);
+      if (getRouteSessionId() !== chat.sessionId) {
+        setStarter(undefined);
+        setDraft('');
+        setRevision(value => value + 1);
+      }
+      changeAtBottom(true);
+    };
     window.addEventListener('popstate', onPop); return () => window.removeEventListener('popstate', onPop);
-  }, []);
+  }, [chat.sessionId]);
   useEffect(() => {
     let hiddenAt = document.visibilityState === 'hidden' ? Date.now() : 0;
     const onVisibility = () => {
