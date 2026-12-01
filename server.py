@@ -94,8 +94,12 @@ def _set_login_cookie(response: Response, token: str, *, secure: bool) -> None:
 async def renew_login_cookie(request: Request, call_next):
     """Apply renewal to the final response, including file and error responses."""
     response = await call_next(request)
-    if getattr(request.state, "renew_cookie", False):
-        _set_login_cookie(response, request.state.renew_cookie, secure=request.url.scheme == "https")
+    token = getattr(request.state, "renew_cookie", None)
+    if (response.status_code == 401 and COOKIE in request.cookies) or (token and not _current_token(token)):
+        response.delete_cookie(COOKIE, path="/", httponly=True, secure=request.url.scheme == "https", samesite="lax")
+        response.headers["Cache-Control"] = "private, no-store"
+    elif token:
+        _set_login_cookie(response, token, secure=request.url.scheme == "https")
         policy = ", ".join(response.headers.getlist("Cache-Control"))
         response.headers["Cache-Control"] = (
             re.sub(r"(^|,\s*)public(?=\s*(?:,|$))", r"\1private", policy, flags=re.IGNORECASE)
@@ -108,8 +112,12 @@ def _master_token_matches(token: str) -> bool:
     return bool(config.BEARER) and secrets.compare_digest(token.encode(), config.BEARER.encode())
 
 
-def _is_valid_token(token: str) -> bool:
-    return _master_token_matches(token) or device_store.authenticate(token)
+def _current_token(token: str) -> bool:
+    return _master_token_matches(token) or device_store.device_id(devices.token_digest(token)) is not None
+
+
+async def _is_valid_token(token: str) -> bool:
+    return _master_token_matches(token) or await device_store.authenticate(devices.token_digest(token))
 
 
 def _header_token(connection: Request | WebSocket) -> str | None:
@@ -121,7 +129,7 @@ async def require_auth(request: Request) -> str:
     """Return the credential used so exchanges and renewals preserve its identity."""
     header = _header_token(request)
     supplied = request.cookies.get(COOKIE, "") if header is None else header
-    if config.BEARER and not _is_valid_token(supplied):
+    if config.BEARER and not await _is_valid_token(supplied):
         raise HTTPException(status_code=401, detail="unauthorized")
     if header is None:
         request.state.renew_cookie = supplied
@@ -392,7 +400,7 @@ async def start_pairing(request: Request):
     if not _master_token_matches(_header_token(request) or ""):
         raise HTTPException(401, "unauthorized")
     try:
-        result = device_store.start()
+        result = await asyncio.to_thread(device_store.start)
     except devices.PairingLimit:
         raise HTTPException(429, "Three pairing codes are already open.")
     return JSONResponse(result, headers={"Cache-Control": "no-store"})
@@ -404,12 +412,14 @@ async def claim_pairing(payload: dict):
     code = payload.get("code")
     name = payload.get("name")
     try:
-        result = device_store.claim(code if isinstance(code, str) else "",
-                                    name.strip() if isinstance(name, str) else "")
+        result = await asyncio.to_thread(device_store.claim, code if isinstance(code, str) else "",
+                                         name.strip() if isinstance(name, str) else "")
     except devices.PairingLimit:
         raise HTTPException(429, "Pairing is temporarily locked.")
     except devices.InvalidCode:
         raise HTTPException(401, "Invalid or expired pairing code.")
+    except OSError:
+        raise HTTPException(503, "Device registry unavailable.")
     except devices.InvalidDeviceName:
         raise HTTPException(400, "Provide a device name of 1 to 128 characters.")
     return JSONResponse(result, headers={"Cache-Control": "no-store"})
@@ -421,18 +431,22 @@ async def list_devices():
     return JSONResponse({"devices": device_store.list_devices()}, headers={"Cache-Control": "no-store"})
 
 
-@app.delete("/api/devices/{device_id}", dependencies=[Auth])
-async def revoke_device(device_id: str):
-    """Revoke one device while preserving every other credential."""
-    if not device_store.revoke(device_id):
+@app.delete("/api/devices/{device_id}")
+async def revoke_device(device_id: str, token: str = Auth):
+    """Allow owners to revoke any device and paired devices to revoke themselves."""
+    if not _master_token_matches(token) and device_store.device_id(devices.token_digest(token)) != device_id:
+        raise HTTPException(403, "Devices can revoke only themselves.")
+    digest = await asyncio.to_thread(device_store.revoke, device_id)
+    if digest is None:
         raise HTTPException(404, "Unknown device.")
+    await asyncio.gather(*(hub.close_revoked(ws) for ws, key in list(hub.socket_digests.items()) if key == digest))
     return Response(status_code=204)
 
 
 @app.get("/api/web-token")
 async def web_token(request: Request):
     """Bootstrap from an existing credential or a verified Cloudflare Access identity."""
-    if _header_token(request) is not None or request.cookies.get(COOKIE):
+    if _header_token(request) is not None or _current_token(request.cookies.get(COOKIE, "")):
         token = await require_auth(request)
         return _token_response(request, token, "bearer", None)
 
@@ -464,8 +478,7 @@ def _token_response(request: Request, token: str, via: str, email: str | None) -
     if email:
         body["email"] = email
     r = JSONResponse(body, headers={"Cache-Control": "no-store"})
-    _set_login_cookie(r, token, secure=request.url.scheme == "https")
-    request.state.renew_cookie = False
+    request.state.renew_cookie = token
     return r
 
 
@@ -986,11 +999,20 @@ class Hub:
     def __init__(self) -> None:
         self.bb_alerts = bb_push.RunAlerts()
         self.clients: set[WebSocket] = set()
+        self.socket_digests: dict[WebSocket, str] = {}
         self._subs: dict[str, set[WebSocket]] = {}
         self._tasks: dict[str, asyncio.Task] = {}
         self._subscription_locks: dict[str, asyncio.Lock] = {}
         self._stream_tasks: dict[str, asyncio.Task] = {}
         self._committed_assistants: dict[str, list[tuple[object, object]]] = {}
+
+    async def close_revoked(self, ws: WebSocket) -> None:
+        """Stop all outbound subscriptions before closing a revoked connection."""
+        if self.socket_digests.pop(ws, None) is not None:
+            self.clients.discard(ws)
+            self.unsubscribe(ws)
+            with contextlib.suppress(WebSocketDisconnect, RuntimeError, OSError):
+                await ws.close(code=4401)
 
     async def subscribe(self, ws: WebSocket, session_id: str, from_seq: int, from_offset: int) -> None:
         is_dead = False
@@ -1466,7 +1488,7 @@ async def ws_endpoint(ws: WebSocket):
                 is_origin_allowed = urlsplit(origin).netloc.lower() == host.lower()
             except ValueError:
                 is_origin_allowed = False
-        if not is_origin_allowed or not _is_valid_token(supplied):
+        if not is_origin_allowed or not await _is_valid_token(supplied):
             await ws.close(code=4401)
             return
         if not has_bearer:
@@ -1474,14 +1496,19 @@ async def ws_endpoint(ws: WebSocket):
             _set_login_cookie(renewal, supplied, secure=ws.url.scheme == "wss")
             headers.append((b"set-cookie", renewal.headers["set-cookie"].encode("latin-1")))
     await ws.accept(headers=headers)
+    if config.BEARER:
+        hub.socket_digests[ws] = devices.token_digest(supplied)
+        if not _current_token(supplied):
+            await hub.close_revoked(ws)
+            return
     hub.clients.add(ws)
     hb = asyncio.create_task(_heartbeat(ws))
     try:
         await ws.send_text(json.dumps({"op": "hello", "running": runner.running_ids()}))
         while True:
             raw = await ws.receive_text()
-            if config.BEARER and not _is_valid_token(supplied):
-                await ws.close(code=4401)
+            if config.BEARER and not _current_token(supplied):
+                await hub.close_revoked(ws)
                 return
             try:
                 msg = json.loads(raw)
@@ -1504,6 +1531,7 @@ async def ws_endpoint(ws: WebSocket):
         log.exception("ws error")
     finally:
         hb.cancel()
+        hub.socket_digests.pop(ws, None)
         hub.clients.discard(ws)
         hub.unsubscribe(ws)
         with contextlib.suppress(Exception):
@@ -1515,6 +1543,13 @@ async def _heartbeat(ws: WebSocket) -> None:
     try:
         while True:
             await asyncio.sleep(config.WS_HEARTBEAT_SEC)
+            if config.BEARER:
+                digest = hub.socket_digests.get(ws)
+                if digest is None:
+                    return
+                if digest != devices.token_digest(config.BEARER) and not await device_store.authenticate(digest):
+                    await hub.close_revoked(ws)
+                    return
             await ws.send_text(json.dumps({"op": "ping", "t": int(time.time())}))
     except (asyncio.CancelledError, Exception):
         return

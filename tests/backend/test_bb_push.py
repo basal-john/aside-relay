@@ -309,7 +309,10 @@ class SlidingCookieTests(support.IsolatedBackendTest):
                 response = await client.get("/api/run-requests/missing", headers={
                     "authorization": "Bearer " + auth, "cookie": f"ar_token={support.TEST_TOKEN}"})
                 self.assertEqual(response.status_code, expected)
-                self.assertNotIn("set-cookie", response.headers)
+                if expected == 401:
+                    self.assertEqual(SimpleCookie(response.headers["set-cookie"])["ar_token"]["max-age"], "0")
+                else:
+                    self.assertNotIn("set-cookie", response.headers)
 
     def test_secure_websocket_cookie_renewal(self):
         """A cookie-authenticated secure WebSocket renews at its handshake."""
