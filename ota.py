@@ -3,22 +3,29 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import plistlib
 import re
+from collections import OrderedDict
 from collections.abc import Iterator
-from functools import partial
 from html import escape
 from pathlib import Path
+from threading import Lock
+from typing import BinaryIO
 from urllib.parse import quote
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException
 from fastapi.responses import HTMLResponse, Response, StreamingResponse
-from starlette.background import BackgroundTask
+from starlette.types import Receive, Scope, Send
 
 import config
 
 downloads = APIRouter(prefix="/ota", include_in_schema=False)
 _BUILD_FIELDS = ("bundleId", "version", "build", "title", "builtAt", "profileExpires", "sha256")
+
+
+_digests: OrderedDict[tuple[int, int, int], str] = OrderedDict()
+_digest_lock = Lock()
 
 
 def _builds() -> Iterator[tuple[str, dict, Path]]:
@@ -51,21 +58,26 @@ def _lookup(slug: str) -> tuple[dict, Path] | None:
     return None
 
 
-def _base_url(request: Request, slug: str) -> str:
-    """Build an HTTPS capability URL using the public proxy authority."""
-    host = request.headers.get("x-forwarded-host") or request.headers.get("host", "")
-    host = host.partition(",")[0].strip()
-    if not re.fullmatch(r"(?:[a-zA-Z0-9.-]+|\[[0-9a-fA-F:]+\])(?::[0-9]{1,5})?", host):
-        raise HTTPException(400, "Invalid host")
-    return f"https://{host}/ota/{slug}"
+def _base_url(slug: str) -> str:
+    """Build capability URLs from the owner's configured HTTPS origin."""
+    origin = config.PUBLIC_ORIGIN
+    if not re.fullmatch(r"https://(?:[a-zA-Z0-9.-]+|\[[0-9a-fA-F:]+\])(?::[0-9]{1,5})?", origin):
+        raise HTTPException(503, "Invalid OTA public origin")
+    return f"{origin}/ota/{slug}"
 
 
-def install(request: Request) -> HTMLResponse:
+def install() -> HTMLResponse:
     """Render the authenticated install page, including any previous build."""
     current = "<p>No build yet</p>"
     previous = ""
-    for slot, data, _ in _builds():
-        url = _base_url(request, data["sha256"][:32]) + "/manifest.plist"
+    builds = list(_builds())
+    seen = set()
+    for slot, data, _ in builds:
+        digest = data["sha256"]
+        if digest in seen:
+            continue
+        seen.add(digest)
+        url = _base_url(digest[:32]) + "/manifest.plist"
         href = "itms-services://?action=download-manifest&amp;url=" + quote(url, safe="")
         if slot == "previous":
             previous = f'<p><a href="{href}">Install previous build</a></p>'
@@ -97,19 +109,54 @@ a:focus-visible {{ outline: 2px solid var(--primary, Highlight) }}
 
 
 @downloads.get("/{slug}/manifest.plist")
-def manifest(request: Request, slug: str) -> Response:
+def manifest(slug: str) -> Response:
     """Describe the signed package using only the fields needed by the installer."""
     build = _lookup(slug)
     if build is None:
         return Response(status_code=404)
     data, _ = build
     item = {
-        "assets": [{"kind": "software-package", "url": _base_url(request, slug) + "/Aside.ipa"}],
+        "assets": [{"kind": "software-package", "url": _base_url(slug) + "/Aside.ipa"}],
         "metadata": {"kind": "software", "bundle-identifier": data["bundleId"],
                      "bundle-version": data["version"], "title": data["title"]},
     }
     return Response(plistlib.dumps({"items": [item]}), media_type="application/xml",
                     headers={"Cache-Control": "no-store"})
+
+
+def _digest(stream: BinaryIO, stat: os.stat_result) -> str:
+    """Share a digest across requests for the same open-file identity."""
+    key = (stat.st_ino, stat.st_size, stat.st_mtime_ns)
+    with _digest_lock:
+        if key not in _digests:
+            _digests[key] = hashlib.file_digest(stream, "sha256").hexdigest()
+            if len(_digests) > 2:
+                _digests.popitem(last=False)
+        _digests.move_to_end(key)
+        return _digests[key]
+
+
+class _IpaResponse(StreamingResponse):
+    """Own the verified file through response startup, streaming and cancellation."""
+
+    def __init__(self, stream: BinaryIO, size: int):
+        """Keep the original file open across release rotation."""
+        self.stream = stream
+        super().__init__(self._chunks(), media_type="application/octet-stream",
+                         headers={"Content-Length": str(size), "Cache-Control": "no-store"})
+
+    def _chunks(self) -> Iterator[bytes]:
+        """Release the file on exhaustion or generator close."""
+        try:
+            while chunk := self.stream.read(64 * 1024):
+                yield chunk
+        finally:
+            self.stream.close()
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        """Also close on a failed send, including disconnects before the first read."""
+        with self.stream:
+            await super().__call__(scope, receive, send)
 
 
 @downloads.get("/{slug}/Aside.ipa")
@@ -124,14 +171,12 @@ def package(slug: str) -> Response:
     except OSError:
         return Response(status_code=404)
     try:
-        if hashlib.file_digest(stream, "sha256").hexdigest() != data["sha256"]:
+        stat = os.fstat(stream.fileno())
+        if _digest(stream, stat) != data["sha256"]:
             stream.close()
             return Response(status_code=404)
-        size = stream.seek(0, 2)
         stream.seek(0)
     except OSError:
         stream.close()
         return Response(status_code=404)
-    return StreamingResponse(iter(partial(stream.read, 64 * 1024), b""), media_type="application/octet-stream",
-                             headers={"Content-Length": str(size), "Cache-Control": "no-store"},
-                             background=BackgroundTask(stream.close))
+    return _IpaResponse(stream, stat.st_size)

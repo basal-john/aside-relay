@@ -75,6 +75,7 @@ UPLOAD_MAX_BYTES = int(_env("ASIDE_RELAY_UPLOAD_MAX", str(100 * 1024 * 1024)))
 DAEMON_URL = _env("ASIDE_DAEMON_URL", "http://127.0.0.1:21420")
 
 # --- bridge state ------------------------------------------------------
+PUBLIC_ORIGIN = _env("ASIDE_RELAY_PUBLIC_ORIGIN", "https://relay.basaljohn.com").rstrip("/")
 OTA_DIR = Path(_env("ASIDE_RELAY_OTA_DIR", str(HOME / ".aside-relay/ota"))).expanduser()
 CACHE_DIR = BASE_DIR / "cache"
 MEDIA_DIR = CACHE_DIR / "media"
