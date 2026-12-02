@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import * as stylex from '@stylexjs/stylex';
 import { motion, useReducedMotion } from 'motion/react';
 import { Virtuoso } from 'react-virtuoso';
-import { Archive, ArrowDownUp, ChevronRight, Ellipsis, EyeOff, Grid2X2, LayoutGrid, List, PanelLeft, Pin, PinOff, Plus, Search, Settings2, SquarePen, Trash2, X } from 'lucide-react';
+import { Archive, ArrowDownUp, ChevronRight, Ellipsis, EyeOff, Grid2X2, LayoutGrid, List, MessageCircle, PanelLeft, Pin, PinOff, Plus, Search, Settings2, SquarePen, Trash2, X } from 'lucide-react';
 import type { ChatSession, SessionSettings, UseChat } from './types';
 import type { SessionMenuTarget } from './SessionMenu';
 import { tokens } from './tokens.stylex';
@@ -196,7 +196,13 @@ export function Sidebar({ chat, isDrawer, onClose, onNew, onNewIncognito, onOpen
   }}>
     {isPage ? <>
       <div {...stylex.props(styles.pageBar)}><IconButton label="Close conversations" isGlass onClick={onClose}><PanelLeft size={20} strokeWidth={ICON_STROKE} /></IconButton><span {...stylex.props(styles.pageActions)}>{onNewIncognito && <IconButton label="New incognito chat" isGlass onClick={onNewIncognito}><EyeOff size={19} strokeWidth={ICON_STROKE} /></IconButton>}<IconButton label="New chat" isGlass onClick={onNew}><SquarePen size={19} strokeWidth={ICON_STROKE} /></IconButton></span></div>
-      <h1 {...stylex.props(styles.largeTitle)}>Chats</h1>
+      <div {...stylex.props(styles.titleRow)}>
+        <h1 {...stylex.props(styles.largeTitle)}>Chats</h1>
+        <span role="status" {...stylex.props(styles.macStatus)}>
+          <span aria-hidden="true" {...stylex.props(styles.macDot, chat.isConnected && styles.macDotOn)} />
+          {chat.isConnected ? 'Mac' : 'Mac offline'}
+        </span>
+      </div>
     </> : <>
       <div {...stylex.props(styles.top)}><span {...stylex.props(styles.brand)}><img src="/icons/mark.svg" width={24} height={24} alt="" aria-hidden="true" />{APP_NAME}</span>{isDrawer && <IconButton label="Close conversations" onClick={onClose}><X size={22} strokeWidth={ICON_STROKE} /></IconButton>}</div>
       <div {...stylex.props(styles.newChatRow)}><button {...stylex.props(styles.newChat)} onClick={onNew}><Plus size={20} strokeWidth={ICON_STROKE} />New chat</button>{onNewIncognito && <IconButton label="New incognito chat" onClick={onNewIncognito}><EyeOff size={19} strokeWidth={ICON_STROKE} /></IconButton>}</div>
@@ -212,31 +218,51 @@ export function Sidebar({ chat, isDrawer, onClose, onNew, onNewIncognito, onOpen
     <div {...stylex.props(styles.list, isPage && styles.pageList)}>
       {rows.length > 0 && <Virtuoso data={rows} initialItemCount={12} defaultItemHeight={layout === 'card' ? 76 : 50} increaseViewportBy={150} style={{ height: '100%' }} computeItemKey={(_, row) => row.kind === 'heading' ? row.group : row.kind === 'more' ? 'load-more' : row.kind === 'pins' ? 'pinned-cards' : row.session.id} components={recentSessionListComponents} itemContent={(_, row) => {
         if (row.kind === 'heading') return <h2 {...stylex.props(styles.group, isPage && styles.pageGroup)}>{row.group}</h2>;
-        if (row.kind === 'pins') return <div {...stylex.props(styles.pins)}>{row.sessions.map(session => <div key={session.id} {...stylex.props(styles.pinWrap)}><button type="button" data-session-id={session.id} aria-current={session.id === chat.sessionId ? 'page' : undefined} {...stylex.props(styles.pinCard)} onClick={() => onOpen(session.id)}><span {...stylex.props(styles.pinTitle)}>{session.title || 'Untitled conversation'}</span><span {...stylex.props(styles.pinMeta)}><Pin size={12} strokeWidth={ICON_STROKE} aria-label="Pinned" />Pinned</span></button><button type="button" {...stylex.props(styles.pinOptions)} aria-label={'Options for ' + (session.title || 'conversation')} aria-haspopup="menu" onClick={event => onMenu({ id: session.id, title: session.title, anchor: event.currentTarget, archived: session.archived, projectId: session.projectId, unread: session.unread, status: session.status })}><Ellipsis size={17} strokeWidth={ICON_STROKE} aria-hidden="true" /></button></div>)}</div>;
+        if (row.kind === 'pins') return <div {...stylex.props(styles.pins)}>{row.sessions.map(session => <div key={session.id} {...stylex.props(styles.pinWrap)}><button type="button" data-session-id={session.id} aria-current={session.id === chat.sessionId ? 'page' : undefined} {...stylex.props(styles.pinCard)} onClick={() => onOpen(session.id)}><span {...stylex.props(styles.pinTitle)}>{session.title || 'Untitled conversation'}</span><Pin {...stylex.props(styles.pinGlyph)} size={13} strokeWidth={ICON_STROKE} role="img" aria-label="Pinned"><title>Pinned</title></Pin><SessionTime seconds={session.mtime} /></button><button type="button" {...stylex.props(styles.pinOptions)} aria-label={'Options for ' + (session.title || 'conversation')} aria-haspopup="menu" onClick={event => onMenu({ id: session.id, title: session.title, anchor: event.currentTarget, archived: session.archived, projectId: session.projectId, unread: session.unread, status: session.status })}><Ellipsis size={17} strokeWidth={ICON_STROKE} aria-hidden="true" /></button></div>)}</div>;
         if (row.kind === 'more') return <Button {...stylex.props(styles.more)} disabled={isLoadingMoreNative} onClick={() => { void loadMoreNative(); }}>{isLoadingMoreNative ? 'Loading…' : 'Show more'}<ChevronRight size={16} /></Button>;
         const session = row.session;
+        const preview = session.preview || session.lastPrompt;
         const isRunning = session.status === 'running' || session.id === chat.sessionId && chat.isRunning;
         const needsAttention = !!session.suspensionKind || session.status === 'suspended' || session.status === 'waiting';
-        const isRunningNow = isRunning;
         const rowContent = <div {...stylex.props(styles.session, isPage && styles.pageSession, layout === 'card' && styles.card, session.id === chat.sessionId && styles.selected)}>
-          <button data-session-id={session.id} {...stylex.props(styles.sessionButton, isPage && styles.pageSessionButton, layout === 'card' && styles.cardButton)} title={session.statusLabel ? `${session.title || 'Untitled conversation'} · ${session.statusLabel}` : session.title || 'Untitled conversation'} aria-current={session.id === chat.sessionId ? 'page' : undefined} onClick={() => onOpen(session.id)}>{isPage && <span aria-hidden="true" {...stylex.props(styles.leadDot)} />}<span {...stylex.props(styles.sessionCopy)}><span {...stylex.props(styles.sessionTitle)}>{session.title || 'Untitled conversation'}</span>{layout === 'card' && session.statusLabel && <span {...stylex.props(styles.statusLabel)}>{session.statusLabel}</span>}</span>{session.isPinned && <Pin {...stylex.props(styles.pin)} size={13} strokeWidth={ICON_STROKE} aria-label="Pinned" />}{isRunning ? <span {...stylex.props(styles.status)} role="img" aria-label="Running"><motion.span {...stylex.props(styles.spinner)} aria-hidden="true" animate={shouldReduceMotion ? undefined : { rotate: 360 }} transition={{ duration: .8, repeat: Infinity, ease: 'linear' }} /></span> : needsAttention ? <span {...stylex.props(styles.status)} role="img" aria-label={session.statusLabel || 'Needs attention'}><span {...stylex.props(styles.attention)} /></span> : session.status === 'errored' ? <span {...stylex.props(styles.status)} role="img" aria-label={session.statusLabel || 'Task failed'}><span {...stylex.props(styles.failed)} /></span> : session.unread && session.id !== chat.sessionId ? <span {...stylex.props(styles.status, isPage && styles.leadUnread)} role="img" aria-label="Unread"><span {...stylex.props(styles.indicator)} /></span> : undefined}</button>
+          <button data-session-id={session.id} {...stylex.props(styles.sessionButton, isPage && styles.pageSessionButton, layout === 'card' && styles.cardButton)} title={session.statusLabel ? `${session.title || 'Untitled conversation'} · ${session.statusLabel}` : session.title || 'Untitled conversation'} aria-current={session.id === chat.sessionId ? 'page' : undefined} onClick={() => onOpen(session.id)}>{isPage && <span aria-hidden="true" {...stylex.props(styles.leadDot)} />}<span {...stylex.props(styles.sessionCopy)}><span {...stylex.props(styles.sessionTitle)}>{session.title || 'Untitled conversation'}</span>{preview && preview !== session.title && <span {...stylex.props(styles.statusLabel)}>{preview}</span>}{layout === 'card' && session.statusLabel && <span {...stylex.props(styles.statusLabel)}>{session.statusLabel}</span>}</span><SessionTime seconds={session.mtime} />{session.isPinned && <Pin {...stylex.props(styles.pin)} size={13} strokeWidth={ICON_STROKE} aria-label="Pinned" />}{isRunning ? <span {...stylex.props(styles.status)} role="img" aria-label="Running"><motion.span {...stylex.props(styles.spinner)} aria-hidden="true" animate={shouldReduceMotion ? undefined : { rotate: 360 }} transition={{ duration: .8, repeat: Infinity, ease: 'linear' }} /></span> : needsAttention ? <span {...stylex.props(styles.status)} role="img" aria-label={session.statusLabel || 'Needs attention'}><span {...stylex.props(styles.attention)} /></span> : session.status === 'errored' ? <span {...stylex.props(styles.status)} role="img" aria-label={session.statusLabel || 'Task failed'}><span {...stylex.props(styles.failed)} /></span> : session.unread && session.id !== chat.sessionId ? <span {...stylex.props(styles.status, isPage && styles.leadUnread)} role="img" aria-label="Unread"><span {...stylex.props(styles.indicator)} /></span> : undefined}</button>
           <button type="button" {...stylex.props(styles.options, isPage && styles.pageOptions)} aria-label={'Options for ' + (session.title || 'conversation')} aria-haspopup="menu" onClick={event => onMenu({ id: session.id, title: session.title, anchor: event.currentTarget, archived: session.archived, projectId: session.projectId, unread: session.unread, status: session.status })}><Ellipsis size={17} strokeWidth={ICON_STROKE} aria-hidden="true" /></button>
         </div>;
         if (!isPage) return rowContent;
         return <SwipeRow isOpen={swipedId === session.id} onOpenChange={isOpen => setSwipedId(isOpen ? session.id : undefined)} actions={[
-          { label: session.isPinned ? 'Unpin' : 'Pin', color: '#f29d38', icon: session.isPinned ? <PinOff size={18} strokeWidth={ICON_STROKE} /> : <Pin size={18} strokeWidth={ICON_STROKE} />, onSelect: () => { void setPinned(session); } },
-          { label: 'Archive', color: '#6b6b70', icon: <Archive size={18} strokeWidth={ICON_STROKE} />, onSelect: () => { void archive(session); } },
-          ...(onDelete && !isRunningNow ? [{ label: 'Delete', color: 'var(--danger)', icon: <Trash2 size={18} strokeWidth={ICON_STROKE} />, onSelect: () => { setSwipedId(undefined); onDelete({ id: session.id, title: session.title || 'Untitled conversation' }); } }] : []),
+          { label: session.isPinned ? 'Unpin' : 'Pin', color: '#383838', icon: session.isPinned ? <PinOff size={18} strokeWidth={ICON_STROKE} /> : <Pin size={18} strokeWidth={ICON_STROKE} />, onSelect: () => { void setPinned(session); } },
+          { label: 'Archive', color: '#505050', icon: <Archive size={18} strokeWidth={ICON_STROKE} />, onSelect: () => { void archive(session); } },
+          ...(onDelete && !isRunning ? [{ label: 'Delete', color: '#292929', icon: <Trash2 size={18} strokeWidth={ICON_STROKE} />, onSelect: () => { setSwipedId(undefined); onDelete({ id: session.id, title: session.title || 'Untitled conversation' }); } }] : []),
         ]}>{rowContent}</SwipeRow>;
       }} />}
       {!rows.length && <p role="status" {...stylex.props(styles.empty)}>{isLoadingNative ? 'Loading conversations…' : nativeError ? 'Could not load conversations.' : chat.isLoadingSessions ? 'Loading conversations…' : chat.authError ? 'Connect in Settings to see your conversations.' : chat.searchQuery ? 'No matching conversations' : view === 'archived' ? 'No archived conversations.' : 'Your conversations will appear here.'}</p>}
     </div>
     {(!chat.searchQuery.trim() && (isShowingAll || recentSessions.length > recentLimit || chat.hasMore) ) && (isPage ? <button type="button" {...stylex.props(styles.pageShowAll)} aria-expanded={isShowingAll} onClick={() => { setShowingAll(current => !current); setView('active'); setProjectId(''); setStatusFilter(''); }}>{isShowingAll ? 'Show recent' : 'Show all'}<ChevronRight size={16} aria-hidden="true" /></button> : <Button {...stylex.props(styles.showAll)} aria-expanded={isShowingAll} onClick={() => { setShowingAll(current => !current); setView('active'); setProjectId(''); setStatusFilter(''); }}>{isShowingAll ? 'Show recent' : 'Show all'}<ChevronRight size={16} aria-hidden="true" /></Button>)}
-    {isPage ? <nav aria-label="App" {...stylex.props(styles.pageFooter)}><button type="button" {...stylex.props(styles.footerButton)} onClick={onSettings}><Settings2 size={21} strokeWidth={ICON_STROKE} aria-hidden="true" /><span>Settings</span></button>{onWorkspace && <button type="button" {...stylex.props(styles.footerButton)} onClick={onWorkspace}><LayoutGrid size={21} strokeWidth={ICON_STROKE} aria-hidden="true" /><span>Workspace</span></button>}<button type="button" {...stylex.props(styles.footerButton)} onClick={onBrowser}><BrowserIcon size={21} /><span>Browser</span></button><span role="status" {...stylex.props(styles.footerStatus)}><span aria-hidden="true" {...stylex.props(styles.footerDot, chat.isConnected && styles.footerDotOn)} />{chat.isConnected ? 'Mac connected' : 'Mac offline'}</span></nav> : <div {...stylex.props(styles.bottom)}><button {...stylex.props(styles.nav)} onClick={onBrowser}><BrowserIcon size={19} />Browser</button><button {...stylex.props(styles.nav)} onClick={onSettings}><Settings2 size={19} strokeWidth={ICON_STROKE} />Settings<span {...stylex.props(styles.connection, chat.isConnected && styles.connected)} role="img" aria-label={chat.isConnected ? 'Connected' : 'Disconnected'} /></button></div>}
+    {isPage ? <nav aria-label="App" {...stylex.props(styles.pageFooter)}>
+      <button type="button" aria-current="page" {...stylex.props(styles.footerButton, styles.activeDock)} onClick={() => { setShowingAll(false); setSwipedId(undefined); setView('active'); chat.setSearchQuery(''); }}>
+        <MessageCircle size={21} aria-hidden="true" /><span>Chats</span>
+      </button>
+      <button type="button" {...stylex.props(styles.footerButton)} onClick={onBrowser}><BrowserIcon size={21} /><span>Browser</span></button>
+      {onWorkspace && <button type="button" {...stylex.props(styles.footerButton)} onClick={onWorkspace}><LayoutGrid size={21} aria-hidden="true" /><span>Workspace</span></button>}
+      <button type="button" {...stylex.props(styles.footerButton)} onClick={onSettings}><Settings2 size={21} aria-hidden="true" /><span>Settings</span></button>
+    </nav> : <div {...stylex.props(styles.bottom)}><button {...stylex.props(styles.nav)} onClick={onBrowser}><BrowserIcon size={19} />Browser</button><button {...stylex.props(styles.nav)} onClick={onSettings}><Settings2 size={19} strokeWidth={ICON_STROKE} />Settings<span {...stylex.props(styles.connection, chat.isConnected && styles.connected)} role="img" aria-label={chat.isConnected ? 'Connected' : 'Disconnected'} /></button></div>}
   </aside>;
 }
 
-const recentSessionListComponents = {};
+const recentSessionListComponents = { Footer: () => <div aria-hidden="true" style={{ height: 20 }} /> };
+
+function SessionTime({ seconds }: { seconds: number }) {
+  const date = new Date(seconds * 1000);
+  if (!seconds || !Number.isFinite(date.getTime())) return null;
+  const today = new Date();
+  const yesterday = new Date(today);
+  yesterday.setDate(today.getDate() - 1);
+  const label = date.toDateString() === today.toDateString() ? date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false })
+    : date.toDateString() === yesterday.toDateString() ? 'Yesterday'
+    : today.getTime() - date.getTime() < 7 * 86400000 ? date.toLocaleDateString([], { weekday: 'short' })
+    : date.toLocaleDateString([], { month: 'short', day: 'numeric' });
+  return <time {...stylex.props(styles.time)} dateTime={date.toISOString()}>{label}</time>;
+}
 
 /** A list row that slides left under a finger to reveal its actions, like iOS Mail. Only one row stays open at a time. */
 function SwipeRow({ children, actions, isOpen, onOpenChange }: { children: ReactNode; actions: { label: string; color: string; icon: ReactNode; onSelect: () => void }[]; isOpen: boolean; onOpenChange: (isOpen: boolean) => void }) {
@@ -328,26 +354,29 @@ const styles = stylex.create({
   leadUnread: { position: 'absolute', left: 6, top: '50%', marginTop: -7 },
   pageOptions: { position: 'absolute', top: 0, right: 0, bottom: 0, width: 44, height: 'auto', color: tokens.muted, opacity: { default: 0, ':focus-visible': 1 }, pointerEvents: { default: 'none', ':focus-visible': 'auto' } },
   pageGroup: { minHeight: 0, padding: '14px 12px 4px', fontSize: '.8125rem', fontWeight: 600 },
-  pageShowAll: { display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 4, alignSelf: 'center', margin: '0 auto 4px', borderWidth: 0, backgroundColor: 'transparent', color: tokens.primary, fontFamily: tokens.font, fontSize: '.9375rem', fontWeight: 600, minHeight: 44, padding: '0 16px' },
+  pageShowAll: { display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 4, alignSelf: 'center', margin: '0 auto 4px', borderWidth: 0, backgroundColor: 'transparent', color: tokens.text, fontFamily: tokens.font, fontSize: '.9375rem', fontWeight: 600, minHeight: 44, padding: '0 16px' },
   pins: { display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 10, padding: '4px 8px 14px' },
   pinWrap: { position: 'relative', minWidth: 0 },
   pinOptions: { position: 'absolute', top: 0, right: 0, width: 44, height: 44, display: 'grid', placeItems: 'center', borderWidth: 0, backgroundColor: 'transparent', color: tokens.muted, opacity: { default: 0, ':focus-visible': 1 }, pointerEvents: { default: 'none', ':focus-visible': 'auto' } },
-  pinCard: { width: '100%', paddingRight: 14, display: 'flex', flexDirection: 'column', justifyContent: 'space-between', gap: 8, minHeight: 76, padding: '12px 14px', borderWidth: 0, borderRadius: 18, backgroundColor: { default: tokens.surface, ':hover': tokens.hover }, color: tokens.text, textAlign: 'left', fontFamily: tokens.font },
+  pinCard: { width: '100%', display: 'flex', flexDirection: 'column', justifyContent: 'space-between', gap: 8, minHeight: 76, padding: '12px 30px 12px 14px', borderWidth: 1, borderStyle: 'solid', borderColor: tokens.border, borderRadius: 18, backgroundColor: { default: tokens.surface, ':hover': tokens.hover }, color: tokens.text, textAlign: 'left', fontFamily: tokens.font },
   pinTitle: { fontSize: '.9375rem', fontWeight: 650, lineHeight: 1.3, display: '-webkit-box', WebkitBoxOrient: 'vertical', WebkitLineClamp: 2, overflow: 'hidden' },
-  pinMeta: { display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: '.75rem', color: tokens.muted },
+  pinGlyph: { position: 'absolute', right: 12, top: 12, color: tokens.muted },
+  time: { fontSize: '.6875rem', fontVariantNumeric: 'tabular-nums', color: tokens.muted, whiteSpace: 'nowrap' },
   swipeRow: { position: 'relative', isolation: 'isolate', overflow: 'hidden', borderRadius: 14, marginBottom: 2 },
-  swipeActions: { position: 'absolute', zIndex: 0, top: 1, right: 1, bottom: 1, display: 'flex', borderRadius: 13, overflow: 'hidden' },
+  swipeActions: { position: 'absolute', zIndex: 0, top: 0, right: 0, bottom: 0, display: 'flex', borderRadius: 13, overflow: 'hidden' },
   swipeAction: { flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 3, borderWidth: 0, color: '#ffffff', fontFamily: tokens.font, fontSize: '.75rem', fontWeight: 600 },
   swipeContent: { position: 'relative', zIndex: 1, backgroundColor: tokens.canvas, transitionProperty: 'transform', transitionDuration: '.22s', transitionTimingFunction: 'cubic-bezier(.22,1,.36,1)' },
   page: { backgroundColor: tokens.canvas, paddingBottom: 'calc(84px + max(12px, env(safe-area-inset-bottom)))' },
-  pageFooter: { position: 'absolute', left: 'max(16px, env(safe-area-inset-left))', right: 'max(16px, env(safe-area-inset-right))', bottom: 'max(12px, env(safe-area-inset-bottom))', zIndex: 40, display: 'flex', alignItems: 'center', gap: 2, height: 64, padding: '0 8px', borderRadius: 32, backgroundColor: tokens.glass, borderWidth: 1, borderStyle: 'solid', borderColor: tokens.glassBorder, backdropFilter: 'blur(22px) saturate(180%)', WebkitBackdropFilter: 'blur(22px) saturate(180%)' },
-  footerButton: { display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 2, minWidth: 64, height: 54, padding: '0 6px', borderWidth: 0, borderRadius: 27, backgroundColor: { default: 'transparent', ':hover': tokens.hover }, color: tokens.muted, fontFamily: tokens.font, fontSize: '.6875rem', fontWeight: 600 },
-  footerStatus: { display: 'flex', alignItems: 'center', gap: 6, marginLeft: 'auto', paddingRight: 8, color: tokens.muted, fontSize: '.75rem', whiteSpace: 'nowrap' },
-  footerDot: { width: 7, height: 7, borderRadius: '50%', backgroundColor: tokens.danger },
-  footerDotOn: { backgroundColor: '#3ccf7d' },
+  pageFooter: { position: 'absolute', left: 'max(16px, env(safe-area-inset-left))', right: 'max(16px, env(safe-area-inset-right))', bottom: 'max(12px, env(safe-area-inset-bottom))', zIndex: 40, display: 'flex', alignItems: 'center', gap: 2, height: 64, padding: '0 8px', borderRadius: 32, backgroundColor: tokens.surface, borderWidth: 1, borderStyle: 'solid', borderColor: tokens.glassBorder, backdropFilter: 'blur(22px) saturate(180%)', WebkitBackdropFilter: 'blur(22px) saturate(180%)' },
+  footerButton: { display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 2, flex: 1, minWidth: 0, height: 50, padding: '0 6px', borderWidth: 0, borderRadius: 27, backgroundColor: { default: 'transparent', ':hover': tokens.hover }, color: tokens.muted, fontFamily: tokens.font, fontSize: '.6875rem', fontWeight: 600 },
+  activeDock: { backgroundColor: 'light-dark(#171717, #ffffff)', color: 'light-dark(#ffffff, #000000)' },
+  titleRow: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0 20px 10px' },
+  macStatus: { display: 'flex', alignItems: 'center', gap: 6, padding: '5px 10px', borderWidth: 1, borderStyle: 'solid', borderColor: tokens.border, borderRadius: 16, color: tokens.muted, fontSize: '.75rem' },
+  macDot: { width: 7, height: 7, borderRadius: '50%', borderWidth: 1, borderStyle: 'solid', borderColor: tokens.muted },
+  macDotOn: { backgroundColor: 'light-dark(#171717, #ffffff)', borderColor: 'transparent' },
   pageBar: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', minHeight: 52, padding: '4px max(6px, env(safe-area-inset-right)) 0 max(6px, env(safe-area-inset-left))', flexShrink: 0 },
   pageActions: { display: 'flex', alignItems: 'center' },
-  largeTitle: { margin: 0, padding: '0 20px 10px', fontSize: '2.125rem', fontWeight: 700, letterSpacing: '-.6px', lineHeight: 1.15, flexShrink: 0 },
+  largeTitle: { margin: 0, fontSize: '2.125rem', fontWeight: 700, letterSpacing: '-.6px', lineHeight: 1.15, flexShrink: 0 },
   pageSearch: { margin: '0 16px 10px', padding: '0 12px', borderRadius: 12, backgroundColor: tokens.bubble },
   pageList: { padding: '0 8px 0' },
   pageSession: { position: 'relative', borderRadius: 14, marginBottom: 0 },
@@ -357,14 +386,14 @@ const styles = stylex.create({
   newChatRow: { display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0, margin: '0 14px 12px' },
   newChat: { display: 'flex', alignItems: 'center', gap: 12, minHeight: 48, flex: 1, padding: '0 14px', borderWidth: 0, borderRadius: 14, backgroundColor: { default: tokens.canvas, ':hover': tokens.hover }, color: tokens.text, fontSize: '0.875rem', fontWeight: 550 },
   search: { display: 'flex', alignItems: 'center', gap: 9, margin: '0 22px 10px', padding: '0 2px', color: tokens.muted, minHeight: 44, flexShrink: 0 },
-  searchInput: { borderWidth: 0, backgroundColor: 'transparent', color: tokens.text, width: '100%', minWidth: 0, fontSize: '1rem', padding: '10px 0' },
-  clear: { display: 'flex', alignItems: 'center', justifyContent: 'center', borderWidth: 0, color: tokens.muted, backgroundColor: 'transparent', minWidth: 32, minHeight: 44 },
+  searchInput: { minHeight: 44, borderWidth: 0, backgroundColor: 'transparent', color: tokens.text, width: '100%', minWidth: 0, fontSize: '1rem', padding: '10px 0' },
+  clear: { display: 'flex', alignItems: 'center', justifyContent: 'center', borderWidth: 0, color: tokens.muted, backgroundColor: 'transparent', minWidth: 44, minHeight: 44 },
   list: { flex: 1, overflow: 'hidden', minHeight: 0, padding: '0 14px 16px', overscrollBehavior: 'contain' },
   controls: { display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 4, padding: '0 14px 10px', flexShrink: 0 },
   segment: { display: 'flex', minWidth: 0, flexBasis: '100%', padding: 2, borderRadius: 12, backgroundColor: tokens.canvas },
-  control: { minHeight: 36, flex: 1, minWidth: 0, padding: '0 8px', borderWidth: 0, borderRadius: 10, color: tokens.muted, backgroundColor: 'transparent', fontSize: '0.75rem' },
+  control: { minHeight: 44, flex: 1, minWidth: 0, padding: '0 8px', borderWidth: 0, borderRadius: 10, color: tokens.muted, backgroundColor: 'transparent', fontSize: '0.75rem' },
   activeControl: { color: tokens.text, backgroundColor: tokens.hover },
-  projectFilter: { flex: 1, minWidth: 0, height: 36, padding: '0 8px', borderWidth: 1, borderStyle: 'solid', borderColor: tokens.border, borderRadius: 10, backgroundColor: tokens.canvas, color: tokens.text, fontFamily: tokens.font, fontSize: '0.75rem' },
+  projectFilter: { flex: 1, minWidth: 0, height: 44, padding: '0 8px', borderWidth: 1, borderStyle: 'solid', borderColor: tokens.border, borderRadius: 10, backgroundColor: tokens.canvas, color: tokens.text, fontFamily: tokens.font, fontSize: '0.75rem' },
   group: { minHeight: 50, margin: 0, padding: '20px 12px 7px', fontSize: '0.75rem', color: tokens.muted, fontWeight: 500 },
   session: { display: 'flex', alignItems: 'center', minWidth: 0, borderRadius: 12, marginBottom: 2, backgroundColor: { default: 'transparent', ':hover': tokens.hover } },
   card: { minHeight: 68, marginBottom: 8, borderWidth: 1, borderStyle: 'solid', borderColor: tokens.border, backgroundColor: tokens.canvas },
@@ -374,17 +403,17 @@ const styles = stylex.create({
   sessionCopy: { display: 'flex', flexDirection: 'column', gap: 3, minWidth: 0, flex: 1 },
   sessionTitle: { whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' },
   statusLabel: { fontSize: '0.6875rem', color: tokens.muted, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' },
-  options: { display: 'flex', alignItems: 'center', justifyContent: 'center', width: 36, height: 44, flexShrink: 0, borderWidth: 0, backgroundColor: 'transparent', color: tokens.muted },
-  pin: { color: tokens.primary, flexShrink: 0 },
+  options: { display: 'flex', alignItems: 'center', justifyContent: 'center', width: 44, height: 44, flexShrink: 0, borderWidth: 0, backgroundColor: 'transparent', color: tokens.muted },
+  pin: { color: tokens.text, flexShrink: 0 },
   status: { display: 'flex', alignItems: 'center', justifyContent: 'center', width: 14, height: 14, flexShrink: 0 },
-  spinner: { width: '100%', height: '100%', borderRadius: '50%', borderWidth: 2, borderStyle: 'solid', borderColor: tokens.primary, borderTopColor: 'transparent' },
-  indicator: { width: 6, height: 6, borderRadius: '50%', backgroundColor: tokens.primary, flexShrink: 0 },
-  attention: { width: 8, height: 8, borderRadius: '50%', borderWidth: 2, borderStyle: 'solid', borderColor: tokens.primary, flexShrink: 0 },
-  failed: { width: 7, height: 7, borderRadius: '50%', backgroundColor: tokens.danger, flexShrink: 0 },
+  spinner: { width: '100%', height: '100%', borderRadius: '50%', borderWidth: 2, borderStyle: 'solid', borderColor: tokens.text, borderTopColor: 'transparent' },
+  indicator: { width: 6, height: 6, borderRadius: '50%', backgroundColor: 'light-dark(#171717, #ffffff)', flexShrink: 0 },
+  attention: { width: 8, height: 8, borderRadius: '50%', borderWidth: 2, borderStyle: 'solid', borderColor: tokens.text, flexShrink: 0 },
+  failed: { width: 7, height: 7, borderRadius: '50%', backgroundColor: tokens.text, flexShrink: 0 },
   bottom: { borderTopWidth: 1, borderTopStyle: 'solid', borderTopColor: tokens.border, padding: '10px 14px', flexShrink: 0 },
   nav: { display: 'flex', alignItems: 'center', gap: 12, minHeight: 48, width: '100%', borderWidth: 0, backgroundColor: { default: 'transparent', ':hover': tokens.hover }, color: tokens.text, padding: '0 12px', borderRadius: 12, fontSize: '0.875rem', textAlign: 'left' },
   connection: { width: 6, height: 6, borderRadius: '50%', backgroundColor: tokens.muted, marginLeft: 'auto' },
-  connected: { backgroundColor: tokens.primary },
+  connected: { backgroundColor: 'light-dark(#171717, #ffffff)' },
   empty: { fontSize: '0.875rem', lineHeight: 1.6, color: tokens.muted, padding: 12 },
   more: { marginTop: 12, width: '100%', backgroundColor: 'transparent' },
   showAll: { margin: '0 14px 12px', flexShrink: 0 },
