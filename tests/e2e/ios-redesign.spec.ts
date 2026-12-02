@@ -33,12 +33,38 @@ async function openWorkHome(page: Page) {
 }
 
 test.describe('smoke', () => {
-  test('launch opens a blank chat even when a previous chat was remembered', async ({ page }) => {
+  test('launch restores the previous chat when remembered', async ({ page }) => {
     await rememberLastChat(page);
+    await page.goto(`/c/${SESSION_A}`);
+    const composer = page.getByRole('textbox', { name: 'Message' });
+    await expect(page.getByRole('article', { name: 'Response' })).toContainText('Hello from the assistant.');
+    await composer.fill('Finish this thought');
+    const beforeLaunch = await page.evaluate(() => history.length);
+    await page.goto('/');
+    await expect(page).toHaveURL(new RegExp(`/c/${SESSION_A}$`));
+    await expect(page.getByRole('article', { name: 'Response' })).toContainText('Hello from the assistant.');
+    await expect(composer).toHaveValue('Finish this thought');
+    expect(await page.evaluate(() => history.length)).toBe(beforeLaunch + 1);
+  });
+
+  test('launch stays on a blank chat after explicitly starting a new chat', async ({ page }) => {
+    await page.addInitScript(id => {
+      localStorage.setItem('lastSession', id);
+      localStorage.setItem('lastSessionMode', 'new');
+    }, SESSION_A);
     await openWorkHome(page);
     await expectBlankChat(page);
     const pills = page.getByRole('group', { name: 'Starter prompts' }).getByRole('button');
     await expect(pills).toHaveText(['Slack', 'Daily brief', '1:1', 'Meetings']);
+  });
+
+  test('launch falls back cleanly to a blank chat if the remembered chat was removed', async ({ page, mockAside }) => {
+    await rememberLastChat(page);
+    mockAside.messages.delete(SESSION_A);
+    await page.goto('/');
+    await expectBlankChat(page);
+    expect(await page.evaluate(() => localStorage.getItem('lastSession'))).toBeNull();
+    await expect(page.getByRole('alert')).toHaveCount(0);
   });
 
   test('personal and work cards select Opus 5.5 High over a saved Low preference', async ({ page }) => {
@@ -274,14 +300,15 @@ test.describe('edge cases', () => {
     await expect(settings.getByLabel('Dark theme', { exact: true })).toHaveValue('dracula-dark');
   });
 
-  test('returning after two minutes away starts a blank chat', async ({ page }) => {
+  test('returning after a long time away keeps the open chat', async ({ page }) => {
     await page.clock.install();
     await page.goto(`/c/${SESSION_A}`);
     await expect(page.getByRole('article', { name: 'Response' })).toContainText('Hello from the assistant.');
     await setVisibility(page, 'hidden');
-    await page.clock.fastForward('02:01');
+    await page.clock.fastForward('45:00');
     await setVisibility(page, 'visible');
-    await expectBlankChat(page);
+    await expect(page).toHaveURL(new RegExp(`/c/${SESSION_A}$`));
+    await expect(page.getByRole('article', { name: 'Response' })).toContainText('Hello from the assistant.');
   });
 
   test('a short trip away keeps the open chat', async ({ page }) => {
@@ -327,6 +354,9 @@ test.describe('edge cases', () => {
     await page.goBack();
     await expect(page.getByRole('article', { name: 'Response' })).toContainText('Hello from the assistant.');
     await page.goForward();
+    await expectBlankChat(page);
+    expect(await page.evaluate(() => [localStorage.getItem('lastSession'), localStorage.getItem('lastSessionMode')])).toEqual([null, 'new']);
+    await page.reload();
     await expectBlankChat(page);
   });
 
