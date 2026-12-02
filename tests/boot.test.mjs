@@ -71,13 +71,11 @@ const startupLinks = [...document.querySelectorAll('link[rel="apple-touch-startu
 check('every launch screen has a light and a dark image that exists on disk', startupLinks.length > 0 && ['light', 'dark'].every(scheme => startupLinks.filter(link => link.media.includes(`(prefers-color-scheme: ${scheme})`)).length === startupLinks.length / 2) && startupLinks.every(link => fs.existsSync(path.join(dist, new URL(link.href).pathname))));
 check('iOS Home Screen app avoids the black-translucent status bar that shortens the page by the status-bar height', !fs.readFileSync(path.join(root, 'web/index.html'), 'utf8').includes('black-translucent'));
 check('conversation list rendered', document.querySelectorAll('aside[aria-label="Conversations"]').length === 1);
-check('launch opens a blank chat behind settings instead of the remembered one', location.pathname === '/settings' && !document.querySelector('[aria-current="page"]') && document.body.textContent.includes('Hey, this is Saul Goodman.'));
+check('launch restores the remembered chat behind settings', location.pathname === '/settings' && document.querySelector('[data-session-id="BETASESSION0001"][aria-current="page"]') && document.querySelector('[role="dialog"][data-app-dialog]'));
 click(document.querySelector('[role="dialog"][data-app-dialog] button[aria-label="Close"]'));
-await waitFor(() => location.pathname === '/');
-click([...document.querySelectorAll('aside[aria-label="Conversations"] button')].find(button => button.textContent.includes('Beta conversation')));
 await waitFor(() => location.pathname === '/c/BETASESSION0001');
 await waitFor(() => document.querySelector('[aria-label="Your message"]'));
-check('opening a chat renders its messages', document.querySelector('[aria-label="Your message"]')?.textContent.includes('Inspect this'));
+check('closing settings returns to the restored conversation and its messages', document.querySelector('[aria-label="Your message"]')?.textContent.includes('Inspect this'));
 
 console.log('activity state and mobile drawer');
 const activity = document.querySelector('details');
@@ -108,6 +106,7 @@ history.pushState({}, '', '/c/MISSINGSESSION1');
 window.dispatchEvent(new window.PopStateEvent('popstate'));
 await waitFor(() => location.pathname === '/');
 check('dead conversation is replaced with the new-chat route', location.pathname === '/');
+await waitFor(() => document.querySelector('[role="alert"]')?.textContent === 'That conversation is no longer available.');
 
 const draft = document.querySelector('textarea[aria-label="Message"]');
 typeIn(draft, 'Do not resurrect this run');
@@ -132,6 +131,7 @@ socket.disconnect();
 await waitFor(() => location.pathname === '/c/NEWSESSION0001');
 await waitFor(() => document.querySelector('[aria-label="Your message"]')?.textContent.includes('Accepted after disconnect'));
 check('request registry recovers a lost run.started event', location.pathname === '/c/NEWSESSION0001');
+check('starting a conversation remembers its ID and mode', localStorage.getItem('lastSession') === 'NEWSESSION0001' && localStorage.getItem('lastSessionMode') === 'session');
 check('canonical fetch recovers the first message', document.querySelector('[aria-label="Your message"]')?.textContent.includes('Accepted after disconnect'));
 check('draft stays clear after recovered acceptance', draft.value === '');
 

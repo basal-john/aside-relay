@@ -38,8 +38,6 @@ const latestMessage = { index: 'LAST', align: 'end' } as const;
 const SWIPE_AXIS_THRESHOLD = 10;
 const DRAWER_SWIPE_DISTANCE = 48;
 const HORIZONTAL_GESTURE_RATIO = 1.25;
-const RESUME_BLANK_AFTER_MS = 2 * 60_000;
-const NOTIFICATION_OPEN_GRACE_MS = 5_000;
 const OFFLINE_BANNER_DELAY_MS = 2_000;
 type StarterCard = { title: string; text: string; skill?: string };
 const WORK_STARTERS: StarterCard[] = [
@@ -126,8 +124,8 @@ export function App() {
     if (!draftBootRef.current.ready) {
       draftBootRef.current.ready = true;
       if (draftBootRef.current.sessionId !== chat.sessionId) {
-        setDraft('');
-        saveComposerDraft(chat.sessionId, '');
+        setDraft(chat.sessionId ? readComposerDraft(chat.sessionId) : '');
+        if (!chat.sessionId) saveComposerDraft(undefined, '');
         return;
       }
     }
@@ -165,8 +163,6 @@ export function App() {
   const [isChoosingModel, setChoosingModel] = useState(false);
   const chooseModel = () => { modelSelection.reload(); setChoosingModel(true); };
   const isPhone = useIsPhone();
-  const resumeStateRef = useRef({ hasSession: false, hasDraft: false, hasPanel: false, notificationOpenedAt: 0 });
-  useEffect(() => { Object.assign(resumeStateRef.current, { hasSession: !!chat.sessionId, hasDraft: !!draft.trim(), hasPanel: !!panel }); }, [chat.sessionId, draft, panel]);
   const dismissToast = useCallback((id: string) => { chat.dismissToast(id); setLocalToasts(current => current.filter(toast => toast.id !== id)); }, [chat.dismissToast]);
   function changeTextSize(size: number) {
     applyTextSize(size); setTextSize(size);
@@ -340,19 +336,6 @@ export function App() {
     window.addEventListener('popstate', onPop); return () => window.removeEventListener('popstate', onPop);
   }, [chat.sessionId]);
   useEffect(() => {
-    let hiddenAt = document.visibilityState === 'hidden' ? Date.now() : 0;
-    const onVisibility = () => {
-      if (document.visibilityState === 'hidden') { hiddenAt = Date.now(); return; }
-      const awayFor = hiddenAt ? Date.now() - hiddenAt : 0;
-      hiddenAt = 0;
-      const state = resumeStateRef.current;
-      if (awayFor < RESUME_BLANK_AFTER_MS || !state.hasSession || state.hasDraft || state.hasPanel || Date.now() - state.notificationOpenedAt < NOTIFICATION_OPEN_GRACE_MS) return;
-      newChatRef.current();
-    };
-    document.addEventListener('visibilitychange', onVisibility);
-    return () => document.removeEventListener('visibilitychange', onVisibility);
-  }, []);
-  useEffect(() => {
     if (!chat.isReady || !('serviceWorker' in navigator)) return;
     function openNotification(event: MessageEvent<unknown>) {
       if (typeof event.data !== 'object' || event.data === null || Reflect.get(event.data, 'type') !== 'open-conversation') return;
@@ -363,7 +346,6 @@ export function App() {
       if (target.origin !== location.origin || !/^\/c\/[A-Za-z0-9]{12,32}$/.test(target.pathname)) return;
       if (location.pathname !== target.pathname) history.pushState({}, '', target.pathname);
       setPanel(undefined); setBrowserTarget(undefined); setDrawer(false); setMenuSession(undefined); setRenameTarget(undefined); setDeleteTarget(undefined); setZoom(undefined);
-      resumeStateRef.current.notificationOpenedAt = Date.now();
       openSession(target.pathname.slice(3));
       event.ports[0]?.postMessage(target.pathname);
     }
@@ -549,14 +531,18 @@ function Drawer({ children, onClose, instantRef }: { children: React.ReactNode; 
   const [isInstantOpen] = useState(() => instantRef.current);
   const ref = useRef<HTMLDialogElement>(null);
   const returnFocusRef = useRef<HTMLElement | null>(null); const closeRequestedRef = useRef(false); const shouldReduceMotion = useReducedMotion(); const [isPresent, safeToRemove] = usePresence();
-  useLayoutEffect(() => { if (isPresent) closeRequestedRef.current = false; else ref.current?.close(); }, [isPresent]);
   useEffect(() => { if (isPresent || !safeToRemove) return; const timer = window.setTimeout(safeToRemove, instantRef.current ? 0 : shouldReduceMotion ? 120 : 240); return () => window.clearTimeout(timer); }, [isPresent, safeToRemove, shouldReduceMotion, instantRef]);
   const isInstant = isPresent ? isInstantOpen : instantRef.current;
   useLayoutEffect(() => {
     const dialog = ref.current; returnFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    if (dialog && !dialog.open) { dialog.showModal(); focusDialogSurface(dialog); }
     return () => { if (dialog?.open) dialog.close(); requestAnimationFrame(() => { if (!document.querySelector(OPEN_DIALOG_SELECTOR)) resolveDialogReturnFocus(returnFocusRef.current, 'Conversation menu')?.focus({ preventScroll: true }); }); };
   }, []);
+  useLayoutEffect(() => {
+    const dialog = ref.current;
+    if (!isPresent) { dialog?.close(); return; }
+    closeRequestedRef.current = false;
+    if (dialog && !dialog.open) { dialog.showModal(); focusDialogSurface(dialog); }
+  }, [isPresent]);
   function requestClose() { if (!isPresent || closeRequestedRef.current) return; closeRequestedRef.current = true; onClose(); }
   return <motion.dialog ref={ref} tabIndex={-1} data-motion-overlay="" style={{ pointerEvents: isPresent ? 'auto' : 'none' }} aria-label="Conversation menu" {...stylex.props(styles.drawer)} onKeyDown={trapDialogFocus} onCancel={event => { event.preventDefault(); requestClose(); }}>
     <motion.button type="button" tabIndex={-1} data-overlay-backdrop="" aria-label="Close conversation menu" {...stylex.props(styles.drawerBackdrop)} initial={{ opacity: 0 }} animate={{ opacity: isPresent ? 1 : 0 }} transition={{ duration: shouldReduceMotion ? .1 : .2 }} onClick={requestClose} />

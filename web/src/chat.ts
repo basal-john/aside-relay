@@ -62,12 +62,26 @@ export const panelsByPath: Record<string, Panel | undefined> = {
   '/settings': 'settings', '/tabs': 'browser', '/workspace': 'workspace', '/files': 'files',
 }
 
+function validSessionId(id: unknown): id is string {
+  return typeof id === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(id)
+}
+
+function getSavedSessionId(): string | undefined {
+  try {
+    if (localStorage.getItem(LAST_SESSION_MODE_KEY) === 'new') return undefined
+    const id = localStorage.getItem(LAST_SESSION_KEY)
+    return validSessionId(id) ? id : undefined
+  } catch {
+    return undefined
+  }
+}
+
 /** Resolves the conversation behind either a chat URL or an open panel. */
 export function getRouteSessionId(): string | undefined {
   const path = location.pathname
   const id: unknown = path.match(/^\/c\/([^/]+)\/?$/)?.[1] ??
     (panelsByPath[path] ? history.state?.sessionId : undefined)
-  return typeof id === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(id) ? id : undefined
+  return validSessionId(id) ? id : undefined
 }
 
 type PendingRequest = {
@@ -550,7 +564,7 @@ export const useChat = (): UseChat => {
   }, [])
 
   const openSession = useCallback(
-    async (selectedSessionId: string, shouldNavigate = true) => {
+    async (selectedSessionId: string, shouldNavigate = true, { silentMissing = false }: { silentMissing?: boolean } = {}) => {
       releaseQueueEdit()
       queueRequestRef.current?.abort()
       cancelPendingRequests()
@@ -585,7 +599,7 @@ export const useChat = (): UseChat => {
           setSessionId(undefined)
           storeSessionSelection()
           if (location.pathname.startsWith("/c/")) history.replaceState({}, "", "/")
-          pushToast("That conversation is no longer available.")
+          if (!silentMissing) pushToast("That conversation is no longer available.")
         }
         return exists
       } catch (error) {
@@ -631,11 +645,20 @@ export const useChat = (): UseChat => {
     return () => { controller.abort(); document.removeEventListener("visibilitychange", markRead) }
   }, [sessionId, isOpening, isReady, authError, messages.at(-1)?.seq, request, updateSessions])
 
-  const restoreRouteSession = useCallback(async (sessionPage?: Promise<void>) => {
+  const restoreSavedSession = useCallback(async (sessionPage?: Promise<void>) => {
     const routeSessionId = getRouteSessionId()
     if (routeSessionId) {
       await openSession(routeSessionId, false)
       return
+    }
+    if (!(location.pathname === "/" && location.hash.startsWith("#prompt="))) {
+      const savedSessionId = getSavedSessionId()
+      if (savedSessionId) {
+        const exists = await openSession(savedSessionId, false, { silentMissing: true })
+        if (exists && sessionIdRef.current === savedSessionId && location.pathname === "/") {
+          history.replaceState({}, "", "/c/" + encodeURIComponent(savedSessionId))
+        }
+      }
     }
     await sessionPage
   }, [openSession])
@@ -1402,7 +1425,7 @@ export const useChat = (): UseChat => {
         socketRef.current = undefined
         connectSocket()
         await loadSessionPage("reset")
-        await restoreRouteSession()
+        await restoreSavedSession()
         pushToast("Access token saved.", "success")
         return true
       } catch (error) {
@@ -1412,7 +1435,7 @@ export const useChat = (): UseChat => {
         return false
       }
     },
-    [connectSocket, loadSessionPage, pushToast, restoreRouteSession, storeToken],
+    [connectSocket, loadSessionPage, pushToast, restoreSavedSession, storeToken],
   )
 
   const deleteSession = useCallback(
@@ -1606,7 +1629,7 @@ export const useChat = (): UseChat => {
       tokenRef.current = accessToken
       storeToken(accessToken)
       if (isUnmountedRef.current) return
-      await restoreRouteSession(loadSessionPage("reset"))
+      await restoreSavedSession(loadSessionPage("reset"))
       connectSocket()
       if (!isUnmountedRef.current) setIsReady(true)
     }
@@ -1621,7 +1644,7 @@ export const useChat = (): UseChat => {
       pendingRequestsRef.current.forEach((pending) => pending.resolve(false))
       pendingRequestsRef.current.clear()
     }
-  }, [connectSocket, loadSessionPage, restoreRouteSession, storeToken])
+  }, [connectSocket, loadSessionPage, restoreSavedSession, storeToken])
 
   useEffect(() => {
     window.addEventListener("pagehide", releaseQueueEdit)
