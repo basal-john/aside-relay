@@ -34,7 +34,7 @@ export function useInstallOption(): { kind: 'prompt'; install: () => Promise<voi
     listeners.add(listener);
     return () => { listeners.delete(listener); };
   }, []);
-  if (isInstalled()) return undefined;
+  if (window.__ASIDE_NATIVE_IOS__ || isInstalled()) return undefined;
   if (deferredPrompt) {
     const prompt = deferredPrompt;
     return { kind: 'prompt', install: async () => { await prompt.prompt(); await prompt.userChoice; deferredPrompt = undefined; listeners.forEach(listener => listener()); } };

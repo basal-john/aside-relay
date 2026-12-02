@@ -1,6 +1,8 @@
 import { expect, SESSION_A, test } from './fixture';
 import type { Page, Route } from '@playwright/test';
 
+test.use({ serviceWorkers: 'block' });
+
 const PUBLIC_KEY = 'A'.repeat(87);
 const PUSH_CONFIG_PATH = '/api/push/config';
 const PUSH_SUBSCRIPTIONS_PATH = '/api/push/subscriptions';
@@ -254,4 +256,37 @@ test('replaces a stale VAPID subscription before enabling notifications', async 
   expect(state.unsubscribeCalls).toBe(1);
   expect(state.subscribeCalls).toBe(1);
   expect(subscriptionPuts).toBe(1);
+});
+
+test('paired native iPhone opens device settings and suppresses web setup hints', async ({ page }) => {
+  const messages: string[] = [];
+  await page.setViewportSize({ width: 320, height: 640 });
+  await page.exposeFunction('recordDeviceMessage', (message: string) => messages.push(message));
+  await page.addInitScript(() => {
+    Reflect.set(window, '__ASIDE_NATIVE_IOS__', true);
+    Object.defineProperty(window, 'webkit', { configurable: true, value: {
+      messageHandlers: { asideNative: { postMessage: (message: string) => Reflect.get(window, 'recordDeviceMessage')(message) } },
+    } });
+  });
+  await page.goto(`/c/${SESSION_A}`);
+  const settings = await openSettings(page);
+  await expect(settings.getByText('Paired via iPhone Keychain')).toBeVisible();
+  await expect(settings.getByLabel('Access token', { exact: true })).toHaveCount(0);
+  await expect(settings.getByText(/managed in iPhone Settings/)).toBeVisible();
+  await expect(settings.getByText(/add .*home screen/i)).toHaveCount(0);
+  expect(await settings.evaluate(element => element.scrollWidth - element.clientWidth)).toBe(0);
+  expect((await settings.getByLabel('Text size').boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  await settings.getByRole('button', { name: 'This iPhone' }).click();
+  await expect.poll(() => messages).toEqual(['openDeviceSettings']);
+});
+
+test('native authentication failure keeps the manual access token recovery form', async ({ page }) => {
+  await page.addInitScript(() => Reflect.set(window, '__ASIDE_NATIVE_IOS__', true));
+  await installSocketSequence(page, [4401, 4401]);
+  await page.goto(`/c/${SESSION_A}`);
+  const error = page.getByRole('alert').filter({ hasText: 'Connect to load your conversations.' });
+  await error.getByRole('button', { name: 'Settings' }).click();
+  const settings = page.getByRole('dialog', { name: 'Settings' });
+  await expect(settings.getByLabel('Access token', { exact: true })).toBeVisible();
+  await expect(settings.getByText('Paired via iPhone Keychain')).toHaveCount(0);
 });

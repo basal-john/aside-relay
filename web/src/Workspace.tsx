@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import * as stylex from '@stylexjs/stylex';
-import { Archive, Bot, Brain, CalendarClock, CircleUserRound, FolderKanban, History, KeyRound, Pause, Play, Plug, Plus, RefreshCw, Save, ShieldCheck, Sparkles, Trash2, Wrench } from 'lucide-react';
+import { Archive, Bot, Brain, CalendarClock, ChevronRight, CircleUserRound, FolderKanban, History, KeyRound, Pause, Play, Plug, Plus, RefreshCw, Save, ShieldCheck, Sparkles, Trash2, Wrench } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import type { UseChat } from './types';
 import { Button } from './Button';
@@ -49,6 +49,12 @@ type FormField = {
   options?: { value: string; label: string }[];
   required?: boolean;
 };
+
+const SECTION_GROUPS = [
+  { title: 'Daily work', ids: ['projects', 'routines', 'skills'] },
+  { title: 'Knowledge', ids: ['memories', 'contextAwareness'] },
+  { title: 'System', ids: ['connections', 'providers', 'account', 'preferences'] },
+] as const;
 
 const SECTION_META: { id: WorkspaceSection; title: string; description: string; icon: LucideIcon }[] = [
   { id: 'projects', title: 'Projects', description: 'Working folders and project instructions', icon: FolderKanban },
@@ -177,7 +183,7 @@ export function Workspace({ chat, notify, onClose, onOpenSession, onNewProjectCh
     }
   }, [chat.request, notify, refresh]);
 
-  const availableSections = useMemo(() => SECTION_META.filter(item => data?.capabilities[item.id]), [data?.capabilities]);
+  const availableSections = SECTION_META.filter(item => data?.capabilities[item.id]);
   const selected = section && data?.capabilities[section] ? section : undefined;
   const selectedMeta = SECTION_META.find(item => item.id === selected);
 
@@ -186,7 +192,14 @@ export function Workspace({ chat, notify, onClose, onOpenSession, onNewProjectCh
     {selected ? <>
       {sectionError?.section === selected ? <EmptyState icon={ShieldCheck} title="Could not load this section" detail={sectionError.message} action={<Button onClick={() => setSectionRefresh(current => current + 1)}>Try again</Button>} /> : <SectionContent section={selected} value={sectionData[selected] ?? data.sections[selected]} capabilities={data.capabilities} preferenceReset={preferenceReset} isMutating={isMutating} mutate={mutate} read={read} openForm={setForm} onOpenSession={onOpenSession} onNewProjectChat={onNewProjectChat} />}
     </> : <>
-      <div {...stylex.props(styles.grid)}>{availableSections.map(item => <SectionTile key={item.id} {...item} value={data.sections[item.id]} onClick={() => setSection(item.id)} />)}</div>
+      {SECTION_GROUPS.map(({ title, ids }) => {
+        const items = ids.flatMap(id => availableSections.filter(item => item.id === id));
+        if (!items.length) return null;
+        return <section key={title} aria-label={title}>
+          <h3 {...stylex.props(styles.groupHeading)}>{title}</h3>
+          <div {...stylex.props(styles.groupRows)}>{items.map(item => <SectionTile key={item.id} {...item} value={data.sections[item.id]} onClick={() => setSection(item.id)} />)}</div>
+        </section>;
+      })}
       {!availableSections.length ? <EmptyState icon={ShieldCheck} title="No native controls available" detail="This Aside version did not report any supported workspace capabilities." /> : undefined}
     </>}
     {form ? <EditDialog form={form} isSaving={isMutating} onClose={() => setForm(undefined)} onError={() => notify('The change could not be saved.', 'error')} /> : undefined}
@@ -194,9 +207,20 @@ export function Workspace({ chat, notify, onClose, onOpenSession, onNewProjectCh
   </Dialog>;
 }
 
-function SectionTile({ title, description, icon: Icon, value, onClick }: { title: string; description: string; icon: LucideIcon; value: unknown; onClick: () => void }) {
-  const count = itemArray(value).length;
-  return <button type="button" {...stylex.props(styles.tile)} onClick={onClick}><span {...stylex.props(styles.tileIcon)}><Icon size={20} strokeWidth={ICON_STROKE} aria-hidden="true" /></span><span {...stylex.props(styles.tileCopy)}><strong>{title}</strong><span {...stylex.props(ui.muted)}>{description}</span></span>{count ? <span {...stylex.props(styles.count)}>{count}</span> : undefined}</button>;
+function SectionTile({ id, title, description, icon: Icon, value, onClick }: typeof SECTION_META[number] & { value: unknown; onClick: () => void }) {
+  const root = object(value);
+  const collections: Partial<Record<WorkspaceSection, unknown>> = {
+    memories: root.files, connections: root.servers, providers: root.connectedProviders, account: root.devices,
+  };
+  const collection = collections[id] ?? root.items ?? value;
+  const items = itemArray(collection);
+  const active = id === 'routines' && items.length ? items.filter(item => !item.paused && item.status !== 'paused' && item.enabled !== false).length : undefined;
+  return <button type="button" {...stylex.props(styles.tile)} onClick={onClick}>
+    <span {...stylex.props(styles.tileIcon)}><Icon size={20} strokeWidth={ICON_STROKE} aria-hidden="true" /></span>
+    <span {...stylex.props(styles.tileCopy)}><strong>{title}</strong><small {...stylex.props(ui.muted)}>{active === undefined ? description : active + ' active'}</small></span>
+    {Array.isArray(collection) && <span {...stylex.props(styles.count)}>{items.length}</span>}
+    <ChevronRight size={16} aria-hidden="true" />
+  </button>;
 }
 
 function SectionContent({ section, value, capabilities, preferenceReset, isMutating, mutate, read, openForm, onOpenSession, onNewProjectChat }: {
@@ -1586,11 +1610,12 @@ function permissionPolicies(value: unknown) {
 }
 
 const styles = stylex.create({
-  workspace: { display: 'flex', flexDirection: 'column', minHeight: 0, gap: 20, padding: '0 2px 24px', color: tokens.text },
+  workspace: { display: 'flex', flexDirection: 'column', minHeight: 0, gap: 20, padding: '0 2px 28px', color: tokens.text },
   center: { minHeight: 220, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 10, color: tokens.muted },
-  grid: { display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 10, '@media (max-width: 520px)': { gridTemplateColumns: 'minmax(0, 1fr)' } },
-  tile: { display: 'flex', alignItems: 'center', gap: 12, minWidth: 0, minHeight: 82, padding: 14, borderWidth: 1, borderStyle: 'solid', borderColor: tokens.border, borderRadius: 18, backgroundColor: { default: tokens.surface, ':hover': tokens.hover }, color: tokens.text, textAlign: 'left' },
-  tileIcon: { display: 'inline-flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0, width: 38, height: 38, borderRadius: 12, backgroundColor: tokens.hover, color: tokens.primary },
+  groupHeading: { margin: '0 4px 8px', fontSize: '.875rem', color: tokens.muted },
+  groupRows: { display: 'grid', borderRadius: 16, borderWidth: 1, borderStyle: 'solid', borderColor: tokens.border, overflow: 'hidden', backgroundColor: tokens.surface },
+  tile: { display: 'flex', alignItems: 'center', gap: 10, minWidth: 0, minHeight: 64, padding: '10px 12px', borderWidth: 0, borderBottomWidth: { default: 1, ':last-child': 0 }, borderBottomStyle: 'solid', borderBottomColor: tokens.border, backgroundColor: { default: 'transparent', ':hover': tokens.hover }, color: tokens.text, textAlign: 'left' },
+  tileIcon: { display: 'inline-flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0, width: 38, height: 38, borderRadius: 12, backgroundColor: tokens.hover, color: tokens.text },
   tileCopy: { display: 'flex', flexDirection: 'column', flex: 1, minWidth: 0, gap: 2, overflowWrap: 'anywhere' },
   count: { display: 'inline-flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0, minWidth: 24, height: 24, padding: '0 7px', borderRadius: 12, backgroundColor: tokens.hover, color: tokens.muted, fontSize: '.75rem', lineHeight: 1, fontVariantNumeric: 'tabular-nums' },
   stack: { display: 'flex', flexDirection: 'column', gap: 20 },

@@ -107,13 +107,13 @@ function configureModel(model: AvailableModel, current: ModelConfig): ModelConfi
     fastMode: model.supportsFastMode && current.fastMode };
 }
 
-/** Short label for the current model and reasoning effort, such as "Claude Opus 5.5 · High". */
 /** The display name of the selected model, or undefined while the catalog loads. */
 export function modelName(selection: ReturnType<typeof useModelSelection>) {
   const current = selection.items.find(model => model.id === selection.current?.modelId && model.provider === selection.current.provider);
   return current?.name ?? selection.current?.modelId;
 }
 
+/** Short label for the selected model and reasoning effort. */
 export function modelLabel(selection: ReturnType<typeof useModelSelection>) {
   const name = modelName(selection);
   const thinking = selection.current && (THINKING_LABELS[selection.current.thinkingLevel] ?? selection.current.thinkingLevel);
@@ -125,25 +125,65 @@ export function ModelSheet({ selection, disabled, isRunning, onClose }: {
   selection: ReturnType<typeof useModelSelection>; disabled: boolean; isRunning: boolean; onClose: () => void;
 }) {
   const current = selection.items.find(model => model.id === selection.current?.modelId && model.provider === selection.current.provider);
-  const providers = [...new Set(selection.items.map(model => model.provider))];
+  const priorities = [
+    { id: 'gemini-4-neon', name: 'Gemini 4 Neon', role: 'Daily default' },
+    { id: 'claude-opus-5-5', name: 'Claude Opus 5.5', role: 'Deep reasoning & judgment' },
+    { id: 'gemini-3.8-flash', name: 'Gemini 3.8 Flash', role: 'Fast lightweight tasks' },
+  ];
+  const sorted = sortModels(selection.items);
+  const everyday = new Map<AvailableModel, string>();
+  for (const { id, name, role } of priorities) {
+    const model = sorted.find(model => model.id === id) ?? sorted.find(model => model.name.toLowerCase() === name.toLowerCase());
+    if (model) everyday.set(model, role);
+  }
+  if (!everyday.size) sorted.slice(0, 3).forEach(model => everyday.set(model, model.provider));
+  if (current && !everyday.has(current)) everyday.set(current, 'Current selection');
+  const remaining = sorted.filter(model => !everyday.has(model));
+  const providers = [...new Set(remaining.map(model => model.provider))];
+  const locked = disabled || selection.isUpdating;
+
+  function option(model: AvailableModel, role?: string) {
+    const selected = model === current;
+    return <button key={model.provider + '/' + model.id} type="button" aria-label={model.name + ', ' + model.provider} aria-pressed={selected} disabled={locked}
+      {...stylex.props(styles.option, selected && styles.selected)} onClick={() => { onClose(); void selection.select(model); }}>
+      <span {...stylex.props(styles.copy)}><strong {...stylex.props(styles.name)}>{model.name}</strong>{role && <small {...stylex.props(styles.role)}>{role}</small>}</span>
+      {selected && <Check size={19} aria-hidden="true" strokeWidth={ICON_STROKE} />}
+    </button>;
+  }
 
   return <Dialog key="models" title="Models" onClose={onClose}>
     {isRunning && <p {...stylex.props(styles.note)}>Applies to your next response.</p>}
-    {selection.error ? <p role="alert" {...stylex.props(styles.note)}>{selection.error} <Button size="compact" onClick={selection.reload}>Try again</Button></p> : !selection.current && <p role="status" {...stylex.props(styles.note)}>Loading models…</p>}
-    {current && selection.current && <label {...stylex.props(styles.reasoning)}><span>Reasoning effort</span>
-      <select aria-label="Reasoning effort" value={selection.current.thinkingLevel} disabled={disabled || selection.isUpdating} {...stylex.props(styles.effortSelect)} onChange={event => { void selection.select(current, event.target.value); }}>
-        {current.thinkingLevels.map(level => <option key={level} value={level}>{THINKING_LABELS[level] ?? level}</option>)}
-      </select>
-    </label>}
-    {providers.map(provider => <section key={provider} aria-label={provider} {...stylex.props(styles.group)}>
-      <h3 {...stylex.props(styles.provider)}>{provider === 'openai-codex' ? 'OpenAI Codex' : provider === 'aside' ? 'Aside' : provider}</h3>
-      {sortModels(selection.items.filter(model => model.provider === provider)).map(model => {
-        const isSelected = model.id === selection.current?.modelId && model.provider === selection.current.provider;
-        return <button key={model.id} type="button" aria-label={model.name + ', ' + provider} aria-pressed={isSelected} disabled={selection.isUpdating || disabled} {...stylex.props(styles.option, isSelected && styles.selected)} onClick={() => { onClose(); void selection.select(model); }}>
-          <span {...stylex.props(styles.name)}>{model.name}</span>{isSelected && <Check {...stylex.props(styles.check)} size={19} strokeWidth={ICON_STROKE} aria-hidden="true" />}
-        </button>;
-      })}
-    </section>)}
+    {selection.error ? <p role="alert" {...stylex.props(styles.note)}>{selection.error} <Button onClick={selection.reload}>Try again</Button></p> : !selection.current && <p role="status" {...stylex.props(styles.note)}>Loading models…</p>}
+    {current && selection.current && <div {...stylex.props(styles.reasoning)}>
+      <span>Reasoning effort</span>
+      <div role="radiogroup" aria-label="Reasoning effort" {...stylex.props(styles.efforts)}>
+        {current.thinkingLevels.map((level, index, levels) => {
+          const selected = selection.current?.thinkingLevel === level;
+          return <button key={level} type="button" role="radio" aria-checked={selected} tabIndex={selected ? 0 : -1} disabled={locked}
+            {...stylex.props(styles.effort, selected && styles.effortOn)}
+            onClick={() => void selection.select(current, level)}
+            onKeyDown={event => {
+              const offset = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[event.key];
+              if (!offset) return;
+              event.preventDefault();
+              const next = (index + offset + levels.length) % levels.length;
+              event.currentTarget.parentElement?.querySelectorAll('button')[next]?.focus();
+              void selection.select(current, levels[next]);
+            }}>{THINKING_LABELS[level] ?? level}</button>;
+        })}
+      </div>
+    </div>}
+    {everyday.size > 0 && <section aria-label="Pinned / Everyday" {...stylex.props(styles.group)}>
+      <h3 {...stylex.props(styles.provider)}>Pinned / Everyday</h3>
+      <div {...stylex.props(styles.card)}>{[...everyday].map(([model, role]) => option(model, role))}</div>
+    </section>}
+    {remaining.length > 0 && <details open={selection.items.length <= 4} {...stylex.props(styles.card)}>
+      <summary {...stylex.props(styles.summary)}>All models &amp; previews</summary>
+      {providers.map(provider => <section key={provider} aria-label={provider} {...stylex.props(styles.group)}>
+        <h3 {...stylex.props(styles.provider)}>{provider === 'openai-codex' ? 'OpenAI Codex' : provider === 'aside' ? 'Aside' : provider}</h3>
+        {remaining.filter(model => model.provider === provider).map(model => option(model))}
+      </section>)}
+    </details>}
     {selection.isUpdating && <p role="status" {...stylex.props(styles.note)}>Updating model settings…</p>}
   </Dialog>;
 }
@@ -159,10 +199,15 @@ const styles = stylex.create({
   name: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', minWidth: 0 },
   note: { color: tokens.muted, fontSize: '0.8125rem', lineHeight: 1.5, margin: '0 0 14px' },
   group: { marginBottom: 16 },
-  reasoning: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, padding: '0 12px', marginBottom: 20, color: tokens.muted, fontSize: '0.8125rem' },
-  effortSelect: { minHeight: 44, maxWidth: '55%', borderWidth: 0, borderRadius: 12, padding: '0 12px', backgroundColor: tokens.surface, color: tokens.text, fontFamily: 'inherit', fontSize: '0.875rem' },
+  reasoning: { display: 'grid', gap: 8, marginBottom: 20, color: tokens.muted, fontSize: '.8125rem' },
+  efforts: { display: 'flex', flexWrap: 'wrap', padding: 3, borderRadius: 20, backgroundColor: tokens.surface },
+  effort: { minWidth: 44, flex: '1 0 auto', minHeight: 44, borderWidth: 0, borderRadius: 24, padding: '0 8px', backgroundColor: 'transparent', color: tokens.text, fontSize: '.8125rem' },
+  effortOn: { backgroundColor: 'light-dark(#171717, #ffffff)', color: 'light-dark(#ffffff, #000000)' },
+  copy: { minWidth: 0, display: 'grid', gap: 2 },
+  role: { color: tokens.muted, fontSize: '.75rem' },
+  card: { borderWidth: 1, borderStyle: 'solid', borderColor: tokens.border, backgroundColor: tokens.surface, borderRadius: 16, overflow: 'hidden' },
+  summary: { minHeight: 44, padding: '12px', cursor: 'pointer', fontWeight: 600 },
   provider: { color: tokens.muted, fontSize: '0.75rem', fontWeight: 500, margin: '0 12px 6px' },
   option: { width: '100%', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, minHeight: 44, padding: '10px 12px', borderWidth: 0, borderRadius: 12, backgroundColor: { default: 'transparent', ':hover': tokens.hover }, color: tokens.text, textAlign: 'left', fontSize: '0.9375rem' },
   selected: { backgroundColor: tokens.surface },
-  check: { color: tokens.primary, flexShrink: 0 },
 });

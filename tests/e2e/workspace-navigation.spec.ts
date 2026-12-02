@@ -2,6 +2,8 @@ import type { Page, Route } from '@playwright/test';
 import { expect, SESSION_A, test } from './fixture';
 import { THEME_STORAGE_KEY } from '../../web/src/theme';
 
+test.use({ serviceWorkers: 'block' });
+
 type WorkspaceState = ReturnType<typeof workspaceState>;
 
 const PROJECT_INSTRUCTIONS = '# Project rules\nUse primary sources.';
@@ -14,15 +16,17 @@ test('workspace exposes every native section and keeps project edits in sync', a
   await installWorkspaceApi(page, state);
   const workspace = await openWorkspace(page);
 
-  await expect(workspace.getByRole('button', { name: /Projects/ })).toBeVisible();
-  await expect(workspace.getByRole('button', { name: /Routines/ })).toBeVisible();
-  await expect(workspace.getByRole('button', { name: /Memory/ })).toBeVisible();
-  await expect(workspace.getByRole('button', { name: /Context awareness/ })).toBeVisible();
-  await expect(workspace.getByRole('button', { name: /Skills/ })).toBeVisible();
-  await expect(workspace.getByRole('button', { name: /Plugins & MCP/ })).toBeVisible();
-  await expect(workspace.getByRole('button', { name: /AI providers/ })).toBeVisible();
-  await expect(workspace.getByRole('button', { name: /Account & devices/ })).toBeVisible();
-  await expect(workspace.getByRole('button', { name: /Native preferences/ })).toBeVisible();
+  for (const [group, names] of [
+    ['Daily work', ['Projects', 'Routines', 'Skills']],
+    ['Knowledge', ['Memory', 'Context awareness']],
+    ['System', ['Plugins & MCP', 'AI providers', 'Account & devices', 'Native preferences']],
+  ] as const) {
+    const section = workspace.getByRole('region', { name: group });
+    await expect(section.getByRole('heading', { name: group })).toBeVisible();
+    await expect(section.getByRole('button')).toHaveCount(names.length);
+    for (const [index, name] of names.entries()) await expect(section.getByRole('button').nth(index)).toContainText(name);
+  }
+  await expect(workspace.getByRole('button', { name: /^Routines/ })).toContainText('1 active');
 
   for (const [name, count] of [['Routines', '1'], ['Skills', '50']]) {
     const chip = workspace.getByRole('button', { name: new RegExp(`^${name}`) }).getByText(count, { exact: true });
@@ -33,7 +37,8 @@ test('workspace exposes every native section and keeps project edits in sync', a
   }
 
   const viewport = page.viewportSize()!;
-  await page.setViewportSize({ width: viewport.width, height: 640 });
+  await page.setViewportSize({ width: 320, height: 640 });
+  expect(await workspace.evaluate(element => element.scrollWidth - element.clientWidth)).toBe(0);
   const title = workspace.getByRole('heading', { name: 'Workspace & preferences', exact: true });
   const close = workspace.getByRole('button', { name: 'Close', exact: true });
   const body = workspace.locator('[data-app-dialog-body]');

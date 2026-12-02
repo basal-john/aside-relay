@@ -1,5 +1,7 @@
 import { test, expect, SESSION_A, SESSION_B } from './fixture';
 
+test.use({ serviceWorkers: 'block' });
+
 async function openConversations(page: import('@playwright/test').Page) {
   const drawerButton = page.getByRole('button', { name: 'Open conversations' });
   if (await drawerButton.isVisible()) await drawerButton.click();
@@ -8,7 +10,7 @@ async function openConversations(page: import('@playwright/test').Page) {
 
 async function openOptions(sidebar: import('@playwright/test').Locator, title: string, exact = false) {
   const button = sidebar.getByRole('button', { name: `Options for ${title}`, exact });
-  if (await button.evaluate(element => getComputedStyle(element).pointerEvents === 'none')) {
+  if (await sidebar.getByRole('navigation', { name: 'App' }).isVisible()) {
     await button.focus();
     await button.press('Enter');
   } else {
@@ -58,7 +60,8 @@ test('session menu performs optimistic pin, rename, unread, and archive actions'
     await expect(page.getByRole('menuitem', { name: 'Unpin conversation' })).toBeVisible();
   } finally { releasePin(); }
   await expect.poll(() => mockAside.calls.some(call => call.method === 'PATCH' && call.path === `/api/sessions/${SESSION_B}` && Reflect.get(call.body as object, 'isPinned') === true)).toBe(true);
-  await page.keyboard.press('Escape');
+  await menu.getByRole('menuitem', { name: 'Unpin conversation' }).press('Tab');
+  await expect(menu).toBeHidden();
 
   await openOptions(sidebar, 'Bravo conversation');
   menu = page.getByRole('menu', { name: 'Conversation options' });
@@ -77,7 +80,8 @@ test('session menu performs optimistic pin, rename, unread, and archive actions'
     await expect(page.getByRole('menuitem', { name: 'Mark as unread' })).toBeVisible();
   } finally { releaseRead(); }
   await expect.poll(() => mockAside.calls.some(call => call.path === `/api/native/sessions/${SESSION_B}/read`)).toBe(true);
-  await page.keyboard.press('Escape');
+  await menu.getByRole('menuitem', { name: 'Mark as unread' }).press('Tab');
+  await expect(menu).toBeHidden();
 
   const releaseArchive = mockAside.holdNextRequest('POST', `/api/native/sessions/${SESSION_B}/archive`);
   await openOptions(sidebar, 'Renamed conversation');
@@ -179,12 +183,56 @@ test('success toast preserves the dark theme and layout, then dismisses itself',
   const toast = page.getByRole('status').filter({ hasText: 'Marked as read.' });
   await expect(toast).toBeVisible();
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
-  const themeColor = await page.locator('meta[name="theme-color"]').getAttribute('content');
+  const themeColors = page.locator('meta[name="theme-color"]');
+  const readColors = () => themeColors.evaluateAll(elements => [...new Set(elements.map(element => element.getAttribute('content')))]);
   const canvas = await page.locator('html').evaluate(element => getComputedStyle(element).getPropertyValue('--canvas').trim());
-  expect(themeColor).toBe(canvas);
+  expect(await readColors()).toEqual([canvas]);
   const during = await header.boundingBox();
   expect(during).toEqual(before);
   await expect(toast).toHaveCount(0, { timeout: 4_500 });
-  await expect(page.locator('meta[name="theme-color"]')).toHaveAttribute('content', canvas);
+  expect(await readColors()).toEqual([canvas]);
   expect(await header.boundingBox()).toEqual(before);
+});
+
+test('phone Chats keeps Mac status in the header and four destinations in the dock', async ({ page, isMobile }) => {
+  test.skip(!isMobile, 'The dock belongs to the phone layout.');
+  await page.setViewportSize({ width: 320, height: 640 });
+  const sidebar = await openConversations(page);
+  const dock = sidebar.getByRole('navigation', { name: 'App' });
+  await expect(dock.getByRole('button')).toHaveText(['Chats', 'Browser', 'Workspace', 'Settings']);
+  await expect(dock.getByRole('button', { name: 'Chats' })).toHaveAttribute('aria-current', 'page');
+  await expect(sidebar.getByRole('status').filter({ hasText: /^Mac$/ })).toBeVisible();
+  const pin = sidebar.locator(`[data-session-id="${SESSION_A}"]`);
+  await expect(pin.getByRole('img', { name: 'Pinned' })).toBeVisible();
+  await expect(pin).not.toContainText('Pinned', { useInnerText: true });
+  await expect(pin.locator('time')).toBeVisible();
+  expect(await sidebar.evaluate(element => element.scrollWidth - element.clientWidth)).toBe(0);
+});
+
+test('model picker prioritizes everyday models, preserves the current choice and supports arrow keys', async ({ page }) => {
+  const names = ['Preview', 'Claude Opus 5.5', 'Other selected', 'Gemini 3.8 Flash', 'Gemini 4 Neon'];
+  const items = names.map((name, index) => ({
+    id: 'catalog-' + index, provider: 'aside', name, thinkingLevels: ['low', 'high'], supportsFastMode: false,
+  }));
+  await page.route('**/api/models', route => route.fulfill({ json: {
+    items, current: { provider: 'aside', modelId: 'catalog-2', thinkingLevel: 'high', fastMode: false },
+  } }));
+  await page.setViewportSize({ width: 320, height: 640 });
+  await page.goto('/');
+  await page.getByRole('button', { name: /Model, Other selected/ }).click();
+  const models = page.getByRole('dialog', { name: 'Models' });
+  const pinned = models.getByRole('region', { name: 'Pinned / Everyday' });
+  await expect(pinned.getByRole('button')).toHaveText([
+    'Gemini 4 NeonDaily default', 'Claude Opus 5.5Deep reasoning & judgment',
+    'Gemini 3.8 FlashFast lightweight tasks', 'Other selectedCurrent selection',
+  ]);
+  await expect(pinned.getByRole('button', { name: /Other selected/ })).toHaveAttribute('aria-pressed', 'true');
+  const more = models.getByRole('button', { name: 'Preview, aside' });
+  await expect(more).toBeHidden();
+  await models.getByText('All models & previews').click();
+  await expect(more).toBeVisible();
+  const effort = models.getByRole('radiogroup', { name: 'Reasoning effort' });
+  await effort.getByRole('radio', { name: 'High' }).press('ArrowLeft');
+  await expect(effort.getByRole('radio', { name: 'Low' })).toBeChecked();
+  expect(await models.evaluate(element => element.scrollWidth - element.clientWidth)).toBe(0);
 });
