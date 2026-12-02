@@ -1,4 +1,5 @@
 import { test, expect, NEW_SESSION, SESSION_A } from './fixture';
+test.use({ serviceWorkers: 'block' });
 
 test.beforeEach(async ({ page }) => {
   await page.goto(`/c/${SESSION_A}`);

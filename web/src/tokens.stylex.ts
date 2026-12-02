@@ -2,6 +2,8 @@ import * as stylex from '@stylexjs/stylex';
 
 export const tokens = stylex.defineVars({
   canvas: 'var(--canvas)',
+  sheet: 'var(--sheet)',
+  tile: 'var(--tile)',
   surface: 'var(--surface)',
   bubble: 'var(--bubble)',
   text: 'var(--text)',
