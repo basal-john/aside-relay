@@ -2,13 +2,14 @@ import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useSta
 import { createPortal } from 'react-dom';
 import type { VirtuosoHandle } from 'react-virtuoso';
 import * as stylex from '@stylexjs/stylex';
-import { ArrowDown, Check, ChevronDown, ChevronRight, CircleAlert, PanelLeft, SquarePen, WifiOff, X } from 'lucide-react';
+import { ArrowDown, Check, ChevronDown, CircleAlert, PanelLeft, SquarePen, WifiOff, X } from 'lucide-react';
 import { AnimatePresence, MotionConfig, motion, usePresence, useReducedMotion } from 'motion/react';
 import { getRouteSessionId, panelsByPath, useChat, type Panel } from './chat';
 import { readComposerDraft, saveComposerDraft } from './composerDraft';
 import { isRecord } from './responses';
 import { usePushNotifications } from './notifications';
 import type { ChatSession, Toast, RunOptions } from './types';
+import portraitUrl from './assets/saul-goodman-noir-ink.webp';
 import { tokens } from './tokens.stylex';
 import { Sidebar } from './Sidebar';
 import { Composer, type Starter } from './Composer';
@@ -40,30 +41,36 @@ const HORIZONTAL_GESTURE_RATIO = 1.25;
 const RESUME_BLANK_AFTER_MS = 2 * 60_000;
 const NOTIFICATION_OPEN_GRACE_MS = 5_000;
 const OFFLINE_BANNER_DELAY_MS = 2_000;
-type StarterCard = { title: string; hint: string; text: string; skill?: string };
+type StarterCard = { title: string; text: string; skill?: string };
 const WORK_STARTERS: StarterCard[] = [
-  { title: 'Handle Slack', hint: 'message, thread or link', text: 'Handle this Slack message or thread: ' },
-  { title: '1:1 prep', hint: 'direct report', text: '', skill: 'one-on-one-prep' },
-  { title: 'Meeting action items', hint: 'from Phona', text: 'Action items and Slack drafts from my meeting with ', skill: 'meeting-actions' },
-  { title: 'Move a meeting', hint: 'reschedule or find a slot', text: '', skill: 'schedule-meeting' },
-  { title: 'Brief me', hint: 'before the Daily', text: 'Brief me for the Daily', skill: 'basal-brief' },
-  { title: 'Who owes me a reply', hint: 'team follow-ups', text: '', skill: 'direct-report-followups' },
+  { title: 'Slack', text: 'Handle this Slack message or thread: ' },
+  { title: 'Daily brief', text: 'Brief me for the Daily', skill: 'basal-brief' },
+  { title: '1:1', text: '', skill: 'one-on-one-prep' },
+  { title: 'Meetings', text: 'Action items and Slack drafts from my meeting with ', skill: 'meeting-actions' },
 ];
 const PERSONAL_STARTERS: StarterCard[] = [
-  { title: 'Trakt / Nuvio', hint: 'watch progress, players', text: '', skill: 'tweakstreams-jellyfin' },
-  { title: 'Discord sweep', hint: "what's new", text: 'Discord sweep', skill: 'discord-sweep' },
-  { title: 'Review a link', hint: 'reel, video or post', text: 'Review this link: ' },
-  { title: 'Approve a device code', hint: 'sign-in or OAuth', text: 'Approve this device code: ' },
+  { title: 'Discord', text: 'Discord sweep', skill: 'discord-sweep' },
+  { title: 'Trakt', text: '', skill: 'tweakstreams-jellyfin' },
+  { title: 'Review link', text: 'Review this link: ' },
+  { title: 'Device code', text: 'Approve this device code: ' },
 ];
+
+function recentTicket(sessions: ChatSession[]) {
+  const recent = sessions.filter(session => !session.archived).sort((a, b) => b.mtime - a.mtime);
+  const candidates = [...recent.filter(session => session.status === 'running'), ...recent.slice(0, 5)];
+  for (const session of candidates) {
+    const key = session.title.match(/\b[A-Z][A-Z0-9]+-\d+\b/)?.[0];
+    if (key) return key;
+  }
+}
 
 function scheduledSet() {
   const now = new Date();
   return now.getDay() >= 1 && now.getDay() <= 5 && now.getHours() >= 8 && now.getHours() < 17 ? 'Work' : 'Personal';
 }
 
-function StarterCards({ onChoose }: { onChoose: (card: StarterCard) => void }) {
+function StarterCards({ sessions, onChoose }: { sessions: ChatSession[]; onChoose: (card: StarterCard) => void }) {
   const [scheduled, setScheduled] = useState(scheduledSet);
-  const [override, setOverride] = useState<'Work' | 'Personal'>();
   useEffect(() => {
     let timer: number;
     function update() {
@@ -77,17 +84,13 @@ function StarterCards({ onChoose }: { onChoose: (card: StarterCard) => void }) {
     document.addEventListener('visibilitychange', update);
     return () => { window.clearTimeout(timer); document.removeEventListener('visibilitychange', update); };
   }, []);
-  const current = override ?? scheduled;
-  return <div {...stylex.props(styles.cardSets)}>
-    <div role="group" aria-label="Shortcut set" {...stylex.props(styles.setSwitch)}>
-      {(['Work', 'Personal'] as const).map(set => <button key={set} type="button" aria-pressed={current === set}
-        {...stylex.props(styles.setChoice, current === set && styles.activeChoice)} onClick={() => setOverride(set === scheduled ? undefined : set)}>{set}</button>)}
-    </div>
-    <div role="group" aria-label="Starter prompts" {...stylex.props(styles.starters)}>
-      {(current === 'Work' ? WORK_STARTERS : PERSONAL_STARTERS).map(card => <button key={card.title} type="button" {...stylex.props(styles.starter)} onClick={() => onChoose(card)}>
-        <span>{card.title}</span><small {...stylex.props(styles.starterHint)}>{card.hint}</small>
-      </button>)}
-    </div>
+  const ticket = recentTicket(sessions);
+  const scheduledCards = scheduled === 'Work' ? WORK_STARTERS : PERSONAL_STARTERS;
+  const cards = ticket ? [{ title: ticket, text: `Continue on ${ticket}: ` }, ...scheduledCards] : scheduledCards;
+  return <div role="group" aria-label="Starter prompts" {...stylex.props(styles.starters)}>
+    {cards.map(card => <button key={card.title} type="button" {...stylex.props(styles.starter)} onClick={() => onChoose(card)}>
+      <span {...stylex.props(styles.pill)}>{card.title}</span>
+    </button>)}
   </div>;
 }
 
@@ -147,7 +150,8 @@ export function App() {
   const headerRef = useRef<HTMLElement>(null);
   const effectiveFilesSessionId = filesSessionId ?? chat.sessionId;
   const sessionTitle = chat.sessions.find(session => session.id === chat.sessionId)?.title || (chat.sessionId ? 'Conversation' : 'New chat');
-  const hasConversation = !!(chat.messages.length || chat.pendingPrompt !== undefined || chat.isRunning || chat.liveAssistant?.text);
+  const hasSessionMenu = !!chat.sessionId && !chat.authError;
+  const hasConversation = !!(chat.sessionId || chat.messages.length || chat.pendingPrompt !== undefined || chat.isRunning || chat.liveAssistant?.text);
   const headerStatus = runOptions?.mode === 'incognito' && !chat.sessionId ? 'Incognito' : workspaceState && workspaceState.sessionId === chat.sessionId && workspaceState.suspension ? workspaceState.suspension.title : chat.isRunning ? 'Working…' : workspaceState?.sessionId === chat.sessionId && workspaceState?.status === 'errored' ? 'Task failed' : '';
   const toasts = [...chat.toasts, ...localToasts].sort((first, second) => first.createdAt - second.createdAt);
 
@@ -454,15 +458,28 @@ export function App() {
     <div {...stylex.props(styles.desktopSidebar)}><Sidebar chat={chat} onNew={newChat} onNewIncognito={newIncognitoChat} onOpen={openSession} onSettings={() => openPanel('settings')} onBrowser={() => openPanel('browser')} onMenu={setMenuSession} /></div>
     <main aria-label="Chat" data-chat-main="" data-chat-view={hasConversation ? 'conversation' : 'start'} {...stylex.props(styles.main)}>
       <div className="sr-only" role="status" aria-atomic="true">{announcement}</div>
-      <header ref={headerRef} id="header" {...stylex.props(styles.header)}>
+      <header ref={headerRef} id="header" {...stylex.props(styles.header, hasSessionMenu && styles.conversationHeader)}>
         <div {...stylex.props(styles.headerSide)}><span {...stylex.props(styles.mobileMenu)}><IconButton label="Open conversations" isGlass aria-haspopup="dialog" aria-expanded={isDrawer} onClick={() => { drawerInstantRef.current = false; setDrawer(true); }}><PanelLeft size={20} strokeWidth={ICON_STROKE} aria-hidden="true" /></IconButton></span></div>
-        <div {...stylex.props(styles.heading)}><button type="button" aria-label={'Model, ' + modelLabel(modelSelection)} aria-haspopup="dialog" aria-expanded={isChoosingModel} disabled={!!chat.authError} {...stylex.props(styles.titleButton, styles.modelButton)} onClick={chooseModel}><span {...stylex.props(styles.title)}>{modelName(modelSelection) ?? 'Aside'}</span><ChevronRight size={15} strokeWidth={ICON_STROKE} aria-hidden="true" {...stylex.props(styles.titleChevron)} /></button>{chat.sessionId && !chat.authError ? <><h1 className="sr-only">{sessionTitle}</h1><button type="button" title={SESSION_MENU_LABEL} aria-label={SESSION_MENU_LABEL} aria-haspopup="menu" aria-expanded={menuSession?.id === chat.sessionId} disabled={!chat.isReady || chat.isOpening} {...stylex.props(styles.titleButton, styles.sessionButton)} onClick={event => { const id = chat.sessionId; if (menuSession) setMenuSession(undefined); else if (id) setMenuSession({ id, title: sessionTitle, anchor: event.currentTarget }); }}><span {...stylex.props(styles.subtitle)}>{headerStatus || sessionTitle}</span><ChevronDown size={12} strokeWidth={ICON_STROKE} aria-hidden="true" {...stylex.props(styles.titleChevron)} /></button></> : <><span className="sr-only">{sessionTitle}</span>{headerStatus && <span {...stylex.props(styles.subtitle)}>{headerStatus}</span>}</>}</div>
+        <div {...stylex.props(styles.heading)}>
+          {hasSessionMenu && <>
+            <h1 className="sr-only">{sessionTitle}</h1>
+            <button type="button" title={SESSION_MENU_LABEL} aria-label={SESSION_MENU_LABEL} aria-haspopup="menu" aria-expanded={menuSession?.id === chat.sessionId} disabled={!chat.isReady || chat.isOpening} {...stylex.props(styles.titleButton, styles.sessionButton)} onClick={event => {
+              if (menuSession) setMenuSession(undefined);
+              else if (chat.sessionId) setMenuSession({ id: chat.sessionId, title: sessionTitle, anchor: event.currentTarget });
+            }}><span {...stylex.props(styles.title)}>{headerStatus || sessionTitle}</span></button>
+          </>}
+          <button type="button" aria-label={'Model, ' + modelLabel(modelSelection)} aria-haspopup="dialog" aria-expanded={isChoosingModel} disabled={!!chat.authError} {...stylex.props(styles.titleButton, hasSessionMenu ? styles.modelSubtitle : styles.homeModel)} onClick={chooseModel}>
+            <span {...stylex.props(hasSessionMenu ? styles.subtitle : styles.title)}>{hasSessionMenu ? modelLabel(modelSelection) : modelName(modelSelection) ?? 'Aside'}</span>
+            <ChevronDown size={12} strokeWidth={ICON_STROKE} aria-hidden="true" {...stylex.props(styles.titleChevron)} />
+          </button>
+          {!hasSessionMenu && headerStatus && <span {...stylex.props(styles.subtitle)}>{headerStatus}</span>}
+        </div>
         <div {...stylex.props(styles.headerSide, styles.headerActions)}>{isPhone && <IconButton label="Open browser" isGlass aria-haspopup="dialog" onClick={() => openPanel('browser')}><BrowserIcon size={20} /></IconButton>}<IconButton label="New chat" isGlass onClick={newChat}><SquarePen size={19} strokeWidth={ICON_STROKE} aria-hidden="true" /></IconButton></div>
       </header>
       {chat.authError && <div role="alert" {...stylex.props(styles.notice)}><span>Connect to load your conversations.</span><button {...stylex.props(styles.noticeAction)} onClick={() => openPanel('settings')}>Settings</button></div>}
       {isOffline && <div role="status" {...stylex.props(styles.offline)}><WifiOff size={16} strokeWidth={ICON_STROKE} aria-hidden="true" {...stylex.props(styles.offlineIcon)} /><span>Mac disconnected. Reconnecting…</span><motion.span aria-hidden="true" {...stylex.props(styles.connectionSpinner)} animate={shouldReduceMotion ? undefined : { rotate: 360 }} transition={{ duration: .8, repeat: Infinity, ease: 'linear' }} /></div>}
       <div {...stylex.props(styles.scrollRegion)}>
-        {chat.isOpening || !chat.isReady ? <ConversationLoading /> : hasConversation ? <Suspense fallback={<ConversationLoading />}><Messages key={chat.sessionId} chat={chat} listRef={listRef} onAtBottomChange={changeAtBottom} notify={notify} onZoom={setZoom} onOpenSession={openSession} onComposeContext={composeContext} onPrefill={prefill} onAskSidechat={askSidechat} agentIds={workspaceState?.sessionId === chat.sessionId ? workspaceState?.agents.map(agent => agent.id) : undefined} /></Suspense> : <div {...stylex.props(styles.empty)}><div {...stylex.props(styles.emptyCopy)}><h1 {...stylex.props(styles.emptyTitle)}>What can I help with?</h1></div>{!chat.authError && <StarterCards onChoose={card => setStarter({ ...card, id: Date.now() })} />}</div>}
+        {chat.isOpening || !chat.isReady ? <ConversationLoading /> : hasConversation ? <Suspense fallback={<ConversationLoading />}><Messages key={chat.sessionId} chat={chat} listRef={listRef} onAtBottomChange={changeAtBottom} notify={notify} onZoom={setZoom} onOpenSession={openSession} onComposeContext={composeContext} onPrefill={prefill} onAskSidechat={askSidechat} agentIds={workspaceState?.sessionId === chat.sessionId ? workspaceState?.agents.map(agent => agent.id) : undefined} /></Suspense> : <div {...stylex.props(styles.empty)}><div {...stylex.props(styles.emptyCopy)}><img className="saul-portrait" src={portraitUrl} alt="" width={448} height={448} /><h1 {...stylex.props(styles.emptyTitle)}>Hey, this is Saul Goodman.</h1><p {...stylex.props(styles.emptySubtitle)}>Tell me what you want me to get done.</p></div>{!chat.authError && <StarterCards sessions={chat.sessions} onChoose={card => setStarter({ ...card, id: Date.now() })} />}</div>}
         <AnimatePresence>{canJump && !chat.isOpening && <motion.button key="jump" aria-label="Scroll to latest message" {...stylex.props(styles.jump, ui.glass)} initial={{ opacity: 0, scale: .86, y: 8 }} animate={{ opacity: 1, scale: 1, y: 0 }} exit={{ opacity: 0, scale: .9, y: 6 }} transition={{ duration: .16 }} whileTap={{ scale: .9 }} onClick={() => listRef.current?.scrollToIndex(latestMessage)}><ArrowDown size={19} strokeWidth={ICON_STROKE} /></motion.button>}</AnimatePresence>
         {!isPhone && chat.sessionId && chat.isReady && !chat.isOpening && !chat.authError && <BrowserLive key={chat.sessionId} sessionId={chat.sessionId} request={chat.request} isBrowserOpen={panel === 'browser'} isVisible={!panel && !isDrawer && !menuSession && !deleteTarget && !zoom} onOpen={targetId => openPanel('browser', targetId)} />}
       </div>
@@ -554,28 +571,26 @@ const styles = stylex.create({
   desktopSidebar: { width: 288, flexShrink: 0, height: '100%', borderRightWidth: 1, borderRightStyle: 'solid', borderRightColor: tokens.border, '@media (max-width: 820px)': { display: 'none' } },
   main: { display: 'flex', flexDirection: 'column', position: 'relative', height: '100%', minHeight: 0, minWidth: 0, flex: 1 },
   header: { position: 'absolute', top: 0, left: 0, width: '100%', display: 'grid', gridTemplateColumns: 'minmax(96px, 1fr) minmax(0, auto) minmax(96px, 1fr)', alignItems: 'center', gap: 4, minHeight: 56, padding: 'calc(4px + env(safe-area-inset-top)) max(10px, env(safe-area-inset-right)) 4px max(10px, env(safe-area-inset-left))', backgroundColor: 'var(--header-bg, var(--canvas))', backdropFilter: 'var(--header-blur, blur(14px))', WebkitBackdropFilter: 'var(--header-blur, blur(14px))', borderBottomWidth: 1, borderBottomStyle: 'solid', borderBottomColor: 'var(--header-border, var(--border))', zIndex: 3 },
+  conversationHeader: { '@media (max-width: 420px)': { gridTemplateColumns: '44px minmax(0, 1fr) auto' } },
   headerSide: { display: 'flex', alignItems: 'center', minWidth: 0 },
   heading: { display: 'flex', flexDirection: 'column', alignItems: 'center', minWidth: 0 },
   headerActions: { justifyContent: 'flex-end', gap: 4 },
   titleButton: { display: 'flex', alignItems: 'center', gap: 4, maxWidth: '100%', minWidth: 0, minHeight: 44, padding: '0 8px', borderWidth: 0, borderRadius: 12, backgroundColor: { default: 'transparent', ':hover': tokens.hover }, color: tokens.text, fontFamily: tokens.font },
   titleChevron: { color: tokens.muted, flexShrink: 0 },
-  modelButton: { minHeight: 32 },
-  sessionButton: { minHeight: 22, gap: 2, padding: '0 8px 2px' },
+  homeModel: { borderRadius: 999 },
+  sessionButton: { alignItems: 'flex-end', paddingBottom: 2 },
+  modelSubtitle: { alignItems: 'flex-start', paddingTop: 2 },
   title: { margin: 0, maxWidth: '100%', fontSize: '1.0625rem', fontWeight: 650, letterSpacing: '-.2px', lineHeight: 1.3, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' },
   mobileMenu: { display: 'none', '@media (max-width: 820px)': { display: 'inline-flex' } },
   subtitle: { color: tokens.muted, fontSize: '.75rem', lineHeight: 1.2, marginTop: 1, paddingBottom: 2, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: '100%' },
   scrollRegion: { position: 'relative', flex: 1, minHeight: 0, minWidth: 0 },
-  empty: { display: 'flex', flexDirection: 'column', height: '100%', flex: 1, alignItems: 'stretch', justifyContent: 'flex-end', gap: 24, padding: 'var(--header-height) max(12px, env(safe-area-inset-right)) calc(var(--composer-height) + 16px) max(12px, env(safe-area-inset-left))', textAlign: 'center' },
-  emptyCopy: { flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 14 },
-  emptyMark: { display: 'grid', placeItems: 'center', width: 44, height: 44, borderRadius: '50%', borderWidth: 1, borderStyle: 'solid', borderColor: tokens.border },
-  emptyTitle: { fontSize: '1.75rem', lineHeight: 1.25, letterSpacing: '-.4px', fontWeight: 700, margin: 0 },
-  cardSets: { width: '100%', maxWidth: 768, margin: '0 auto' },
-  setSwitch: { display: 'flex', justifyContent: 'center', gap: 4, marginBottom: 8 },
-  setChoice: { padding: '4px 12px', minHeight: 32, borderWidth: 0, borderRadius: 16, color: tokens.muted, backgroundColor: 'transparent', fontFamily: tokens.font, fontSize: '.8125rem' },
-  activeChoice: { backgroundColor: tokens.surface, color: tokens.text, fontWeight: 600 },
-  starters: { display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 8, width: '100%', maxWidth: 768, margin: '0 auto' },
-  starter: { display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 3, minHeight: 62, padding: '11px 13px', borderWidth: 1, borderStyle: 'solid', borderColor: 'var(--starter-border, var(--border))', borderRadius: 16, backgroundColor: { default: 'var(--starter-bg, transparent)', ':hover': tokens.hover }, backdropFilter: 'blur(18px) saturate(1.2)', WebkitBackdropFilter: 'blur(18px) saturate(1.2)', color: tokens.text, fontFamily: tokens.font, fontSize: '1rem', fontWeight: 600, textAlign: 'left' },
-  starterHint: { color: tokens.muted, fontSize: '.8125rem', fontWeight: 400, maxWidth: '100%', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' },
+  empty: { display: 'flex', flexDirection: 'column', height: '100%', flex: 1, alignItems: 'stretch', overflowY: 'auto', gap: 6, padding: 'var(--header-height) max(12px, env(safe-area-inset-right)) calc(var(--composer-height) + 2px) max(12px, env(safe-area-inset-left))', textAlign: 'center' },
+  emptyCopy: { flex: '1 0 auto', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 8, padding: '12px 0' },
+  emptyTitle: { margin: 0, fontSize: 'clamp(1.25rem, 5vw, 1.625rem)', fontWeight: 650, lineHeight: 1.15, letterSpacing: '-.035em' },
+  emptySubtitle: { margin: 0, maxWidth: '26ch', color: tokens.muted, fontSize: '1rem', lineHeight: 1.4 },
+  starters: { display: 'flex', flexWrap: 'wrap', justifyContent: 'center', columnGap: 5, maxWidth: 768, width: '100%', margin: '0 auto' },
+  starter: { display: 'grid', alignItems: 'center', minWidth: 44, minHeight: 44, maxWidth: '100%', padding: 0, borderWidth: 0, backgroundColor: 'transparent', color: tokens.muted, fontSize: '.8125rem' },
+  pill: { display: 'block', overflow: 'hidden', textOverflow: 'ellipsis', padding: '5px 10px', borderRadius: 999, borderWidth: 1, borderStyle: 'solid', borderColor: 'var(--starter-border, var(--control-border))', backgroundColor: { default: 'var(--starter-bg, transparent)', ':hover': tokens.hover }, whiteSpace: 'nowrap' },
   conversationLoading: { display: 'flex', height: '100%', alignItems: 'flex-end', padding: '20px max(20px, env(safe-area-inset-right)) calc(var(--composer-height) + 28px) max(20px, env(safe-area-inset-left))', minWidth: 0 },
   messageSkeleton: { display: 'flex', flexDirection: 'column', gap: 12, width: '100%', maxWidth: 736, margin: '0 auto' },
   skeletonLine: { height: 12, borderRadius: 6, backgroundColor: tokens.bubble },

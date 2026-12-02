@@ -32,8 +32,8 @@ export function applyTheme(theme: Theme, appearance = loadAppearance()) {
 
 export type ThemeMode = Theme | 'system';
 export const APPEARANCE_STORAGE_KEY = 'asideRelayAppearance';
-export const DEFAULT_ACCENT = '#a34dff';
-export const ACCENT_COLORS = [DEFAULT_ACCENT, '#3a83f7', '#00a240', '#f0b429', '#f97316', '#ef476f', '#00a6a6', '#888888'];
+export const DEFAULT_ACCENT = '#ffffff';
+export const ACCENT_COLORS = [DEFAULT_ACCENT, '#a34dff', '#3a83f7', '#00a240', '#f0b429', '#f97316', '#ef476f', '#00a6a6', '#888888'];
 export const UI_FONTS = [
   { id: 'wanted-sans', name: 'Wanted Sans', family: '"Wanted Sans Variable", "Wanted Sans", sans-serif' },
   { id: 'system', name: 'System', family: 'system-ui, -apple-system, sans-serif' },
@@ -95,6 +95,7 @@ function applyAppearance(theme: Theme, appearance: Appearance) {
   const root = document.documentElement;
   const preset = THEME_PRESETS.find(item => item.id === (theme === 'light' ? appearance.lightPreset : appearance.darkPreset) && item.scheme === theme);
   const values: Record<string, string> = preset ? {
+    '--sheet': 'var(--surface)', '--tile': 'var(--bubble)',
     '--canvas': preset.background, '--text': preset.foreground,
     '--surface': 'color-mix(in srgb, var(--canvas) 94%, var(--text))',
     '--bubble': 'color-mix(in srgb, var(--canvas) 90%, var(--text))',
@@ -103,8 +104,8 @@ function applyAppearance(theme: Theme, appearance: Appearance) {
     '--hover': 'color-mix(in srgb, var(--canvas) 86%, var(--text))',
     '--control-border': 'var(--border)', '--glass': 'color-mix(in srgb, var(--surface) 85%, transparent)',
   } : {};
-  for (const key of ['--canvas', '--text', '--surface', '--bubble', '--muted', '--border', '--hover', '--control-border', '--glass']) root.style.removeProperty(key);
-  const accent = appearance.accent || preset?.accent || DEFAULT_ACCENT;
+  for (const key of ['--sheet', '--tile', '--canvas', '--text', '--surface', '--bubble', '--muted', '--border', '--hover', '--control-border', '--glass']) root.style.removeProperty(key);
+  const accent = appearance.accent || preset?.accent || (theme === 'dark' ? DEFAULT_ACCENT : '#111111');
   values['--primary'] = accent;
   values['--primary-foreground'] = contrastForeground(accent);
   values['--font-sans'] = (UI_FONTS.find(font => font.id === appearance.uiFont) ?? UI_FONTS[0]).family;

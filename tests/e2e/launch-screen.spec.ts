@@ -1,4 +1,7 @@
 import { test, expect } from '@playwright/test';
+import { test as relayTest } from './fixture';
+
+relayTest.use({ serviceWorkers: 'block' });
 
 const MAX_DIFFERENT_SHARE = 0.001;
 const CHANNEL_TOLERANCE = 8;
@@ -56,4 +59,64 @@ test('the dot ripple plays while the app scripts are still loading', async ({ pa
   }));
   expect(state.rendered).toBe(false);
   expect(state.lit).toBeGreaterThan(0);
+});
+
+relayTest('Home ranks local starters, focuses a fresh draft and fits a 320px phone', async ({ page, mockAside }) => {
+  await page.setViewportSize({ width: 320, height: 640 });
+  await page.clock.setFixedTime('2026-11-23T08:00:00');
+  mockAside.sessions[0].title = 'QE-4978 release notes';
+  mockAside.skills = [{ name: 'one-on-one-prep', path: 'user/one-on-one-prep' }];
+  await page.goto('/');
+  const group = page.getByRole('group', { name: 'Starter prompts' });
+  const pills = group.getByRole('button');
+  await expect(pills).toHaveText(['QE-4978', 'Slack', 'Daily brief', '1:1', 'Meetings']);
+  const portrait = page.locator('.saul-portrait');
+  const pixels = await portrait.evaluate(async element => {
+    const image = element as HTMLImageElement;
+    await image.decode();
+    const canvas = document.createElement('canvas');
+    canvas.width = image.naturalWidth;
+    canvas.height = image.naturalHeight;
+    const context = canvas.getContext('2d')!;
+    context.drawImage(image, 0, 0);
+    const { data, width, height } = context.getImageData(0, 0, canvas.width, canvas.height);
+    let gray = true, blackEdge = true, ink = false;
+    for (let i = 0; i < width * height; i++) {
+      const p = i * 4;
+      gray &&= data[p] === data[p + 1] && data[p] === data[p + 2];
+      if (i < width || i >= (height - 1) * width || i % width === 0 || i % width === width - 1) blackEdge &&= data[p] === 0 && data[p + 3] === 255;
+      ink ||= data[p] > 128;
+    }
+    return { width, height, gray, blackEdge, ink };
+  });
+  expect(pixels.width).toBeLessThanOrEqual(512);
+  expect(pixels.height).toBe(pixels.width);
+  expect(pixels).toMatchObject({ gray: true, blackEdge: true, ink: true });
+  for (const control of await page.locator('main :is(button, textarea):visible').all()) {
+    const box = await control.boundingBox();
+    expect(box!.x).toBeGreaterThanOrEqual(0);
+    expect(box!.x + box!.width).toBeLessThanOrEqual(320);
+    expect(box!.width).toBeGreaterThanOrEqual(44);
+    expect(box!.height).toBeGreaterThanOrEqual(44);
+  }
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBe(0);
+  const draft = page.getByRole('textbox', { name: 'Message' });
+  await pills.first().click();
+  await pills.first().click();
+  await expect(draft).toHaveValue('Continue on QE-4978: ');
+  await expect(draft).toBeFocused();
+  expect(await draft.evaluate(node => (node as HTMLTextAreaElement).selectionStart)).toBe('Continue on QE-4978: '.length);
+  await group.getByRole('button', { name: '1:1' }).click();
+  await expect(page.getByRole('button', { name: 'Remove one-on-one-prep' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Model, Claude Opus 5.5 · High' })).toBeVisible();
+  expect(mockAside.socketMessages.filter(message => message.op === 'run')).toHaveLength(0);
+});
+
+relayTest('evenings and weekends surface personal starters without session context', async ({ page }) => {
+  for (const time of ['2026-11-23T17:00:00', '2026-11-22T12:00:00']) {
+    await page.clock.setFixedTime(time);
+    await page.goto('/');
+    await expect(page.getByRole('group', { name: 'Starter prompts' }).getByRole('button'))
+      .toHaveText(['Discord', 'Trakt', 'Review link', 'Device code']);
+  }
 });

@@ -3,11 +3,11 @@ import { formatBytes } from './format';
 import type { UseChat } from './types';
 import { useEffect, useRef, useState } from 'react';
 import * as stylex from '@stylexjs/stylex';
-import { Copy, Download, File, FileCode2, FileImage, FileText, Pencil, Trash2 } from 'lucide-react';
+import { Copy, Download, File, FileCode2, FileImage, FileText, Pencil, Trash2, X } from 'lucide-react';
 import { AnimatePresence } from 'motion/react';
 import { Button } from './Button';
 import { Dialog, DialogActions, DialogDescription } from './Dialog';
-import { Sheet, ICON_STROKE } from './ui';
+import { Sheet, ICON_STROKE, IconButton } from './ui';
 import { tokens } from './tokens.stylex';
 
 const ARTIFACT_KINDS = ['image', 'pdf', 'html', 'text', 'csv', 'binary'] as const;
@@ -38,7 +38,7 @@ export function Artifacts({ sessionId, request, notify, onClose, onZoom }: {
       const next = parseArtifacts(await response.json());
       if (signal?.aborted) return;
       setItems(next);
-      setSelected(current => current && next.find(item => item.path === current.path));
+      setSelected(current => next.find(item => item.path === current?.path) ?? next[0]);
     } catch (error) {
       if (!signal?.aborted) notify(error instanceof Error && error.message || 'Could not load files.', 'error');
     } finally {
@@ -89,28 +89,44 @@ export function Artifacts({ sessionId, request, notify, onClose, onZoom }: {
     finally { setSaving(false); }
   }
 
-  return <Sheet title="Files" onClose={onClose} isWide>
-    <div {...stylex.props(styles.header)}><div><h2 {...stylex.props(styles.title)}>Files</h2><p {...stylex.props(styles.subtitle)}>{items.length} {items.length === 1 ? 'file' : 'files'} from this conversation</p></div>{selected && <div {...stylex.props(styles.actions)}><Button size="compact" onClick={() => { void navigator.clipboard.writeText(selected.absolutePath).then(() => notify('File path copied.', 'success'), () => notify('Could not copy the file path.', 'error')); }}><Copy size={16} />Copy path</Button><Button size="compact" onClick={() => setRenaming(true)}><Pencil size={16} />Rename</Button><Button size="compact" variant="danger" onClick={() => setDeleting(true)}><Trash2 size={16} />Delete</Button></div>}</div>
-    <div {...stylex.props(styles.layout)}>
-      <div {...stylex.props(styles.list)}>{isLoading && <p role="status" {...stylex.props(styles.empty)}>Loading…</p>}{!isLoading && items.length === 0 && <p {...stylex.props(styles.empty)}>No output files yet.</p>}{items.map(item => <button type="button" key={item.path} aria-current={selected?.path === item.path} {...stylex.props(styles.item, selected?.path === item.path && styles.selectedItem)} onClick={() => setSelected(item)}>{fileIcon(item)}<span {...stylex.props(styles.itemText)}><strong {...stylex.props(styles.itemName)}>{item.name}</strong><small {...stylex.props(styles.itemMeta)}>{formatBytes(item.bytes)} · {new Date(item.mtime).toLocaleString()}</small></span></button>)}</div>
-      <div {...stylex.props(styles.preview)}>{selected ? <>
-        <div {...stylex.props(styles.previewHeader)}><span title={selected.path} {...stylex.props(styles.previewPath)}>{selected.path}</span><a href={`${selectedUrl}?download=true`} download={selected.name} {...stylex.props(styles.download)}><Download size={17} />Download</a></div>
+  return <Sheet title="Files" onClose={onClose} isWide fillBody>
+    <div {...stylex.props(styles.header)}>
+      <div><h2 {...stylex.props(styles.title)}>Files</h2><p {...stylex.props(styles.subtitle)}>{items.length} {items.length === 1 ? 'file' : 'files'} from this conversation</p></div>
+      <IconButton label="Close files" onClick={onClose}><X size={20} /></IconButton>
+    </div>
+    {isLoading && <p role="status" {...stylex.props(styles.empty)}>Loading…</p>}
+    {!isLoading && items.length === 0 && <p {...stylex.props(styles.empty)}>No output files yet.</p>}
+    {selected && <div {...stylex.props(styles.layout, items.length === 1 && styles.single)}>
+      {items.length === 1 ? <div {...stylex.props(styles.fileCard)}><FileIdentity item={selected} /></div> :
+        <div role="group" aria-label="Output files" {...stylex.props(styles.list)}>
+          {items.map(item => <button type="button" key={item.path} aria-current={selected.path === item.path} {...stylex.props(styles.item, selected.path === item.path && styles.selectedItem)} onClick={() => setSelected(item)}><FileIdentity item={item} /></button>)}
+        </div>}
+      <div {...stylex.props(styles.preview)}>
         {selected.kind === 'image' && (onZoom ? <button type="button" aria-label={`Open ${selected.name}`} {...stylex.props(styles.mediaButton)} onClick={() => onZoom(selectedUrl!)}><img src={selectedUrl} alt={selected.name} {...stylex.props(styles.media)} /></button> : <img src={selectedUrl} alt={selected.name} {...stylex.props(styles.media)} />)}
         {selected.kind === 'pdf' && <iframe src={selectedUrl} title={selected.name} {...stylex.props(styles.frame)} />}
         {selected.kind === 'html' && <iframe src={selectedUrl} title={selected.name} sandbox="" {...stylex.props(styles.frame)} />}
         {selected.kind === 'text' && (previewError ? <PreviewError message={previewError} onRetry={() => setPreviewRevision(value => value + 1)} /> : <pre {...stylex.props(styles.code)}>{textPreview ?? 'Loading preview…'}</pre>)}
         {selected.kind === 'csv' && (previewError ? <PreviewError message={previewError} onRetry={() => setPreviewRevision(value => value + 1)} /> : <CsvPreview content={textPreview} />)}
-        {selected.kind === 'binary' && <div {...stylex.props(styles.emptyPreview)}><File size={36} /><p {...stylex.props(styles.emptyText)}>This file cannot be previewed here.</p><a href={`${selectedUrl}?download=true`} download={selected.name} {...stylex.props(styles.emptyLink)}>Download file</a></div>}
-      </> : <div {...stylex.props(styles.emptyPreview)}><FileText size={36} /><p {...stylex.props(styles.emptyText)}>Select a file to preview it.</p></div>}</div>
-    </div>
+        {selected.kind === 'binary' && <div {...stylex.props(styles.emptyPreview)}><File size={36} /><p {...stylex.props(styles.emptyText)}>This file cannot be previewed here.</p></div>}
+      </div>
+      <div data-file-actions="" {...stylex.props(styles.actions)}>
+        <a href={`${selectedUrl}?download=true`} download={selected.name} {...stylex.props(styles.download)}><Download size={17} />Download</a>
+        <Button size="compact" onClick={() => { void navigator.clipboard.writeText(selected.absolutePath).then(() => notify('File path copied.', 'success'), () => notify('Could not copy the file path.', 'error')); }}><Copy size={16} />Copy path</Button>
+        <Button size="compact" onClick={() => setRenaming(true)}><Pencil size={16} />Rename</Button>
+        <Button size="compact" onClick={() => setDeleting(true)}><Trash2 size={16} />Delete</Button>
+      </div>
+    </div>}
     <AnimatePresence>{isRenaming && selected && <Dialog title="Rename file" initialFocus={renameInput} onClose={() => setRenaming(false)}><form onSubmit={event => { event.preventDefault(); const data = new FormData(event.currentTarget); void rename(String(data.get('name') ?? '')); }}><label {...stylex.props(styles.label)}>File name<input ref={renameInput} name="name" defaultValue={selected.name} {...stylex.props(styles.input)} /></label><DialogActions><Button onClick={() => setRenaming(false)}>Cancel</Button><Button type="submit" variant="primary" disabled={isSaving}>Rename</Button></DialogActions></form></Dialog>}</AnimatePresence>
     <AnimatePresence>{isDeleting && selected && <Dialog title="Delete file?" onClose={() => setDeleting(false)}><DialogDescription>This permanently deletes {selected.name} from this conversation.</DialogDescription><DialogActions><Button onClick={() => setDeleting(false)}>Cancel</Button><Button variant="danger" disabled={isSaving} onClick={() => { void remove(); }}>Delete file</Button></DialogActions></Dialog>}</AnimatePresence>
   </Sheet>;
 }
 
-function fileIcon(item: Artifact) {
+function FileIdentity({ item }: { item: Artifact }) {
   const Icon = item.kind === 'image' ? FileImage : item.kind === 'text' || item.kind === 'html' ? FileCode2 : FileText;
-  return <Icon size={20} strokeWidth={ICON_STROKE} aria-hidden="true" />;
+  return <><Icon size={20} strokeWidth={ICON_STROKE} aria-hidden="true" /><span {...stylex.props(styles.itemText)}>
+    <strong title={item.path} {...stylex.props(styles.itemName)}>{item.name}</strong>
+    <small {...stylex.props(styles.itemMeta)}>{formatBytes(item.bytes)} · {new Date(item.mtime).toLocaleString()}</small>
+  </span></>;
 }
 
 function parseArtifacts(value: unknown) {
@@ -153,21 +169,21 @@ const styles = stylex.create({
   header: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, marginBottom: 14 },
   title: { margin: 0, fontSize: '1.125rem', color: tokens.text },
   subtitle: { margin: '3px 0 0', fontSize: '.75rem', color: tokens.muted },
-  actions: { display: 'flex', flexWrap: 'wrap', justifyContent: 'flex-end', gap: 6 },
-  layout: { display: 'grid', gridTemplateColumns: 'minmax(180px, .8fr) minmax(0, 1.4fr)', gap: 12, minHeight: 420, '@media (max-width: 620px)': { gridTemplateColumns: '1fr', gridTemplateRows: 'minmax(130px, 32dvh) minmax(220px, 1fr)' } },
-  list: { overflowY: 'auto', borderWidth: 1, borderStyle: 'solid', borderColor: tokens.border, borderRadius: 16, minHeight: 0 },
+  actions: { gridColumn: '1 / -1', display: 'flex', flexWrap: 'wrap', gap: 6, '@media (max-width: 620px)': { display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))' } },
+  layout: { flex: 1, display: 'grid', gridTemplateRows: 'minmax(120px, 1fr) auto', gridTemplateColumns: 'minmax(150px, .7fr) minmax(0, 1.4fr)', gap: 10, '@media (max-width: 620px)': { gridTemplateColumns: 'minmax(0, 1fr)', gridTemplateRows: 'auto minmax(120px, 1fr) auto' } },
+  single: { gridTemplateColumns: 'minmax(0, 1fr)', gridTemplateRows: 'auto minmax(120px, 1fr) auto' },
+  list: { alignSelf: 'start', overflowY: 'auto', maxHeight: 'min(28dvh, 280px)', borderWidth: 1, borderStyle: 'solid', borderColor: tokens.border, borderRadius: 16 },
+  fileCard: { display: 'flex', alignItems: 'center', gap: 12, padding: '12px 14px', color: tokens.text, backgroundColor: tokens.surface, borderRadius: 16, borderWidth: 1, borderStyle: 'solid', borderColor: tokens.border },
   item: { display: 'flex', alignItems: 'center', width: '100%', minHeight: 58, gap: 10, padding: '8px 10px', borderWidth: 0, borderBottomWidth: 1, borderStyle: 'solid', borderColor: tokens.border, backgroundColor: 'transparent', color: tokens.muted, textAlign: 'left' },
   selectedItem: { backgroundColor: tokens.hover, color: tokens.primary },
   itemText: { display: 'flex', flex: 1, minWidth: 0, flexDirection: 'column', gap: 2 },
   itemName: { color: tokens.text, fontSize: '.8125rem', fontWeight: 550, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
   itemMeta: { color: tokens.muted, fontSize: '.6875rem', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
   preview: { display: 'flex', minWidth: 0, minHeight: 0, flexDirection: 'column', overflow: 'hidden', borderWidth: 1, borderStyle: 'solid', borderColor: tokens.border, borderRadius: 16, backgroundColor: tokens.surface },
-  previewHeader: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', minHeight: 42, gap: 10, padding: '6px 10px', borderBottomWidth: 1, borderBottomStyle: 'solid', borderBottomColor: tokens.border, color: tokens.muted, fontSize: '.75rem' },
-  previewPath: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' },
-  download: { display: 'inline-flex', alignItems: 'center', gap: 5, flexShrink: 0, color: tokens.text, textDecoration: 'none' },
+  download: { gridColumn: '1 / -1', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', minHeight: 44, padding: '8px 16px', gap: 6, borderRadius: 999, backgroundColor: tokens.primary, color: tokens.primaryForeground, fontSize: '.875rem', fontWeight: 600, textDecoration: 'none' },
   media: { width: '100%', height: '100%', minHeight: 0, objectFit: 'contain' },
   mediaButton: { display: 'block', flex: 1, minHeight: 0, width: '100%', padding: 0, overflow: 'hidden', borderWidth: 0, backgroundColor: 'transparent' },
-  frame: { width: '100%', flex: 1, minHeight: 300, borderWidth: 0, backgroundColor: '#fff' },
+  frame: { width: '100%', flex: 1, minHeight: 0, borderWidth: 0, backgroundColor: '#fff' },
   code: { flex: 1, minHeight: 0, margin: 0, padding: 14, overflow: 'auto', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', fontFamily: 'var(--font-code)', fontSize: '.75rem', lineHeight: 1.45, color: tokens.text },
   tableWrap: { flex: 1, minHeight: 0, overflow: 'auto' },
   table: { borderCollapse: 'collapse', minWidth: '100%', color: tokens.text, fontFamily: 'var(--font-code)', fontSize: '.75rem' },
@@ -176,7 +192,6 @@ const styles = stylex.create({
   empty: { margin: 20, color: tokens.muted, fontSize: '.8125rem', textAlign: 'center' },
   emptyPreview: { display: 'grid', flex: 1, minHeight: 220, placeItems: 'center', alignContent: 'center', gap: 8, color: tokens.muted, textAlign: 'center' },
   emptyText: { margin: 0 },
-  emptyLink: { color: tokens.primary },
   label: { display: 'flex', flexDirection: 'column', gap: 8, color: tokens.muted, fontSize: '.8125rem' },
   input: { width: '100%', minHeight: 44, padding: '10px 12px', borderWidth: 1, borderStyle: 'solid', borderColor: tokens.border, borderRadius: 12, backgroundColor: tokens.canvas, color: tokens.text, fontSize: '1rem' },
 });
