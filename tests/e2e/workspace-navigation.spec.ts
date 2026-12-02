@@ -2,6 +2,8 @@ import type { Page, Route } from '@playwright/test';
 import { expect, SESSION_A, test } from './fixture';
 import { THEME_STORAGE_KEY } from '../../web/src/theme';
 
+test.use({ serviceWorkers: 'block' });
+
 type WorkspaceState = ReturnType<typeof workspaceState>;
 
 const PROJECT_INSTRUCTIONS = '# Project rules\nUse primary sources.';
@@ -14,15 +16,17 @@ test('workspace exposes every native section and keeps project edits in sync', a
   await installWorkspaceApi(page, state);
   const workspace = await openWorkspace(page);
 
-  await expect(workspace.getByRole('button', { name: /Projects/ })).toBeVisible();
-  await expect(workspace.getByRole('button', { name: /Routines/ })).toBeVisible();
-  await expect(workspace.getByRole('button', { name: /Memory/ })).toBeVisible();
-  await expect(workspace.getByRole('button', { name: /Context awareness/ })).toBeVisible();
-  await expect(workspace.getByRole('button', { name: /Skills/ })).toBeVisible();
-  await expect(workspace.getByRole('button', { name: /Plugins & MCP/ })).toBeVisible();
-  await expect(workspace.getByRole('button', { name: /AI providers/ })).toBeVisible();
-  await expect(workspace.getByRole('button', { name: /Account & devices/ })).toBeVisible();
-  await expect(workspace.getByRole('button', { name: /Native preferences/ })).toBeVisible();
+  for (const [group, names] of [
+    ['Daily work', ['Projects', 'Routines', 'Skills']],
+    ['Knowledge', ['Memory', 'Context awareness']],
+    ['System', ['Plugins & MCP', 'AI providers', 'Account & devices', 'Native preferences']],
+  ] as const) {
+    const section = workspace.getByRole('region', { name: group });
+    await expect(section.getByRole('heading', { name: group })).toBeVisible();
+    await expect(section.getByRole('button')).toHaveCount(names.length);
+    for (const [index, name] of names.entries()) await expect(section.getByRole('button').nth(index)).toContainText(name);
+  }
+  await expect(workspace.getByRole('button', { name: /^Routines/ })).toContainText('1 active');
 
   for (const [name, count] of [['Routines', '1'], ['Skills', '50']]) {
     const chip = workspace.getByRole('button', { name: new RegExp(`^${name}`) }).getByText(count, { exact: true });
@@ -33,16 +37,19 @@ test('workspace exposes every native section and keeps project edits in sync', a
   }
 
   const viewport = page.viewportSize()!;
-  await page.setViewportSize({ width: viewport.width, height: 640 });
+  await page.setViewportSize({ width: 320, height: 640 });
+  expect(await workspace.evaluate(element => element.scrollWidth - element.clientWidth)).toBe(0);
   const title = workspace.getByRole('heading', { name: 'Workspace & preferences', exact: true });
   const close = workspace.getByRole('button', { name: 'Close', exact: true });
   const body = workspace.locator('[data-app-dialog-body]');
+  const isPage = await workspace.getAttribute('data-dialog-variant') === 'page';
   const titleBefore = await title.boundingBox();
-  const closeBefore = await close.boundingBox();
+  const closeBefore = isPage ? null : await close.boundingBox();
   await body.evaluate(element => element.scrollTo(0, element.scrollHeight));
   await expect.poll(() => body.evaluate(element => element.scrollTop)).toBeGreaterThan(0);
   expect(await title.boundingBox()).toEqual(titleBefore);
-  expect(await close.boundingBox()).toEqual(closeBefore);
+  if (isPage) await expect(close).toBeHidden();
+  else expect(await close.boundingBox()).toEqual(closeBefore);
   expect(await workspace.evaluate(element => element.scrollTop)).toBe(0);
   await expect(workspace.getByRole('button', { name: /Native preferences/ })).toBeInViewport();
   await page.setViewportSize(viewport);
@@ -84,7 +91,7 @@ test('workspace exposes every native section and keeps project edits in sync', a
   await expect.poll(() => workspace.locator('[data-app-dialog-body]').evaluate(element => element.scrollTop)).toBeGreaterThan(0);
   expect(await skillsHeader.boundingBox()).toEqual(headerBefore);
   await expect(workspace.getByRole('button', { name: 'Back to workspace' })).toBeInViewport();
-  await expect(workspace.getByRole('button', { name: 'Close', exact: true })).toBeInViewport();
+  if (await workspace.getAttribute('data-dialog-variant') !== 'page') await expect(workspace.getByRole('button', { name: 'Close', exact: true })).toBeInViewport();
   await workspace.locator('[data-app-dialog-body]').evaluate(element => element.scrollTo(0, 0));
   await expect(workspace.getByRole('heading', { name: 'Research helper', exact: true })).toBeVisible();
   await expect(workspace.getByText('Local catalog')).toBeVisible();
@@ -118,7 +125,8 @@ test('workspace exposes every native section and keeps project edits in sync', a
   await openSection(workspace, 'Native preferences');
   await expect(workspace.getByLabel('Follow-up behavior')).toHaveValue('queue');
   await expect(workspace.getByLabel('Timezone')).toHaveValue('Asia/Seoul');
-  await workspace.getByRole('button', { name: 'Close', exact: true }).click();
+  if (await workspace.getAttribute('data-dialog-variant') === 'page') await workspace.getByRole('navigation', { name: 'Sections' }).getByRole('button', { name: 'Chats' }).click();
+  else await workspace.getByRole('button', { name: 'Close', exact: true }).click();
   await expect(workspace).toBeHidden();
 });
 
@@ -233,7 +241,8 @@ async function backToWorkspace(workspace: ReturnType<Page['getByRole']>) {
   await workspace.getByRole('button', { name: 'Back to workspace' }).click();
   await expect(workspace).toHaveAccessibleName('Workspace & preferences');
   await expect(workspace.getByRole('heading', { name: 'Workspace & preferences', exact: true })).toBeVisible();
-  await expect(workspace.getByRole('button', { name: 'Close', exact: true })).toBeFocused();
+  if (await workspace.getAttribute('data-dialog-variant') === 'page') await expect(workspace.getByRole('heading', { name: 'Workspace & preferences', exact: true })).toBeFocused();
+  else await expect(workspace.getByRole('button', { name: 'Close', exact: true })).toBeFocused();
 }
 
 function reply(route: Route, body: unknown, status = 200) {

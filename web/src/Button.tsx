@@ -10,7 +10,7 @@ export function Button({ variant = 'secondary', size = 'default', type = 'button
 
 const styles = stylex.create({
   button: { display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: 8, minHeight: 44, padding: '10px 16px', borderWidth: 1, borderStyle: 'solid', borderColor: tokens.border, borderRadius: 14, fontSize: '0.875rem', fontWeight: 550, lineHeight: 1.4, backgroundColor: { default: tokens.canvas, ':hover': tokens.surface }, color: tokens.text },
-  primary: { backgroundColor: { default: tokens.primary, ':hover': tokens.primaryHover }, color: tokens.primaryForeground, borderColor: tokens.primary },
+  primary: { borderRadius: 999, backgroundColor: { default: tokens.primary, ':hover': tokens.primaryHover }, color: tokens.primaryForeground, borderColor: tokens.primary },
   danger: { backgroundColor: { default: tokens.danger, ':hover': 'color-mix(in srgb, var(--danger) 88%, var(--canvas))' }, color: tokens.canvas, borderColor: tokens.danger },
-  compact: { minHeight: 36, padding: '6px 12px', fontSize: '0.8125rem' },
+  compact: { minHeight: { default: 36, '@media (max-width: 820px)': 44 }, padding: '6px 12px', fontSize: '0.8125rem' },
 });

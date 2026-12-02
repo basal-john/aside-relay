@@ -54,6 +54,8 @@ class UploadsTest(support.IsolatedBackendTest):
             ("application/vnd.openxmlformats-officedocument.wordprocessingml.document", "docx"),
         )
         self.assertIsNone(uploads.sniff(random_zip, "document.docx"))
+        self.assertEqual(uploads.sniff(random_zip, "project.zip"), ("application/zip", "zip"))
+        self.assertIsNone(uploads.sniff(b"PK\x03\x04not a zip", "project.zip"))
 
     async def test_save_is_bounded_deduplicated_and_metadata_is_canonical(self):
         raw = b"console.log('safe')\n"
@@ -115,6 +117,44 @@ class UploadsTest(support.IsolatedBackendTest):
 
         self.assertEqual(oversized.status_code, 413)
         self.assertEqual(unsupported.status_code, 415)
+
+    async def test_upload_api_converts_heic_photos_to_jpeg(self):
+        import subprocess
+        source = next(Path("/System/Library/Desktop Pictures").glob("*.heic"), None)
+        if source is None:
+            self.skipTest("no HEIC sample on this host")
+        heic = self.root / "photo.heic"
+        subprocess.run(["/usr/bin/sips", "-Z", "400", str(source), "--out", str(heic)], check=True, capture_output=True)
+
+        response = self.client.post(
+            "/api/upload", headers={**self.auth, "X-Filename": "IMG_0001.HEIC"}, content=heic.read_bytes()
+        )
+
+        self.assertEqual(response.status_code, 200, response.text)
+        body = response.json()
+        self.assertEqual(body["mime"], "image/jpeg")
+        self.assertEqual(body["name"], "IMG_0001.jpg")
+        self.assertTrue((self.uploads_root / body["id"]).read_bytes().startswith(b"\xff\xd8\xff"))
+
+    async def test_upload_api_shrinks_large_photos_and_converts_tiff(self):
+        import subprocess
+        import uploads
+        source = next(Path("/System/Library/Desktop Pictures").glob("*.heic"), None)
+        if source is None:
+            self.skipTest("no HEIC sample on this host")
+        jpeg, tiff = self.root / "big.jpg", self.root / "raw.tiff"
+        subprocess.run(["/usr/bin/sips", "-s", "format", "jpeg", "-Z", "3000", str(source), "--out", str(jpeg)], check=True, capture_output=True)
+        subprocess.run(["/usr/bin/sips", "-s", "format", "tiff", "-Z", "400", str(source), "--out", str(tiff)], check=True, capture_output=True)
+
+        with patch.object(uploads, "PHOTO_SHRINK_BYTES", 1024):
+            shrunk = self.client.post("/api/upload", headers={**self.auth, "X-Filename": "IMG_0002.JPG"}, content=jpeg.read_bytes())
+        converted = self.client.post("/api/upload", headers={**self.auth, "X-Filename": "IMG_0003.DNG"}, content=tiff.read_bytes())
+
+        self.assertEqual(shrunk.status_code, 200, shrunk.text)
+        self.assertLess(shrunk.json()["bytes"], jpeg.stat().st_size)
+        self.assertEqual(converted.status_code, 200, converted.text)
+        self.assertEqual(converted.json()["mime"], "image/jpeg")
+        self.assertEqual(converted.json()["name"], "IMG_0003.jpg")
 
 
 if __name__ == "__main__":

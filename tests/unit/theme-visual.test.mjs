@@ -76,6 +76,18 @@ test('theme and text-size storage use safe defaults and retain supported choices
   }
 })
 
+test('fresh native iOS sessions default to dark and respect a saved light preference', () => {
+  const environment = installDom()
+  try {
+    window.__ASIDE_NATIVE_IOS__ = true
+    assert.equal(loadTheme(), 'dark')
+    localStorage.setItem(THEME_STORAGE_KEY, 'light')
+    assert.equal(loadTheme(), 'light')
+  } finally {
+    environment.restore()
+  }
+})
+
 test('applying a theme updates both the page palette and iOS status-bar metadata', () => {
   const environment = installDom()
   try {
@@ -190,7 +202,7 @@ test('appearance validates every stored choice and rejects CSS injection', () =>
   const environment = installDom();
   try {
     localStorage.setItem(APPEARANCE_STORAGE_KEY, JSON.stringify({ lightPreset: 'dracula-dark', darkPreset: 'dracula-dark', accent: 'url(https://unsafe.test)', uiFont: 'unknown', contentFont: 'noto-serif-kr', codeFont: 'jetbrains-mono' }));
-    assert.deepEqual(loadAppearance(), { lightPreset: 'relay', darkPreset: 'dracula-dark', accent: '', uiFont: 'wanted-sans', contentFont: 'noto-serif-kr', codeFont: 'jetbrains-mono' });
+    assert.deepEqual(loadAppearance(), { lightPreset: 'relay', darkPreset: 'dracula-dark', accent: '', uiFont: 'system', contentFont: 'noto-serif-kr', codeFont: 'jetbrains-mono' });
     localStorage.setItem(APPEARANCE_STORAGE_KEY, '{');
     assert.equal(loadAppearance().darkPreset, 'relay');
   } finally { environment.restore(); }
@@ -209,7 +221,11 @@ test('all 29 preset families apply their palette and restore default without lea
     }
     applyTheme('light', loadAppearance());
     assert.equal(document.documentElement.style.getPropertyValue('--canvas'), '');
-    assert.equal(document.documentElement.style.getPropertyValue('--primary'), '#a34dff');
+    assert.equal(document.documentElement.style.getPropertyValue('--primary'), '#111111');
+    assert.equal(document.documentElement.style.getPropertyValue('--primary-foreground'), '#ffffff');
+    applyTheme('dark', loadAppearance());
+    assert.equal(document.documentElement.style.getPropertyValue('--primary'), '#ffffff');
+    assert.equal(document.documentElement.style.getPropertyValue('--primary-foreground'), '#000000');
   } finally { environment.restore(); }
 });
 

@@ -4,16 +4,19 @@ import { Virtuoso } from 'react-virtuoso';
 import type { VirtuosoHandle } from 'react-virtuoso';
 import * as stylex from '@stylexjs/stylex';
 import ReactMarkdown from 'react-markdown';
+import { fromMarkdown } from 'mdast-util-from-markdown';
+import type { Nodes } from 'mdast';
 import type { Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import rehypeHighlight from 'rehype-highlight';
-import { Copy, Check, Code2, FileText } from 'lucide-react';
+import { Copy, Check, Code2, FileText, ChevronDown } from 'lucide-react';
 import { motion, useReducedMotion } from 'motion/react';
-import type { ChatMessage, UseChat } from './types';
+import type { ChatMessage, CitationSource, UseChat } from './types';
 import { tokens } from './tokens.stylex';
 import { CITATION_TITLE_PREFIX, formatCitations } from './citations';
 import { ICON_STROKE, IconButton, styles as ui } from './ui';
 import { VISUAL_MESSAGE_PREFIX, visualDocument, visualTheme } from './visual';
+import { parseUrl } from './browser';
 import { Activity } from './Activity';
 import { useMessageMenu } from './useMessageMenu';
 import { QueuedBubble } from './QueuedMessages';
@@ -52,7 +55,7 @@ function CopyButton({ text, notify }: { text: string; notify: (text: string, kin
   }}>{isCopied ? <Check size={18} strokeWidth={ICON_STROKE} /> : <Copy size={18} strokeWidth={ICON_STROKE} />}</IconButton>;
 }
 
-function CodeBlock({ children, notify, isIncomplete, onAction }: { children: ReactNode; notify: (text: string, kind?: 'success' | 'error') => void; isIncomplete: boolean; onAction?: (text: string) => void }) {
+function CodeBlock({ children, notify, isIncomplete, onAction, onPrefill }: { children: ReactNode; notify: (text: string, kind?: 'success' | 'error') => void; isIncomplete: boolean; onAction?: (text: string) => void; onPrefill?: (text: string) => void }) {
   const code = textContent(children);
   const child = Children.toArray(children)[0];
   const language = typeof child === 'object' && 'props' in child ? (child.props as { className?: string }).className?.match(/language-(\S+)/)?.[1] : undefined;
@@ -60,7 +63,7 @@ function CodeBlock({ children, notify, isIncomplete, onAction }: { children: Rea
   if (language && DRAFT_LANGUAGES.has(language)) {
     if (isIncomplete) return <div {...stylex.props(styles.code)}><div {...stylex.props(styles.codeHeader)}><span>Writing draft…</span></div></div>;
     const data = parseDraft(code);
-    if (data) return <DraftCard key={`${language}:${Boolean(onAction)}:${code}`} language={language} data={data} source={code} notify={notify} onAction={onAction} />;
+    if (data) return <DraftCard key={`${language}:${Boolean(onAction)}:${code}`} language={language} data={data} source={code} notify={notify} onAction={onAction} onPrefill={onPrefill} />;
   }
   if (language === 'visual' || language === 'html') return isIncomplete ? <div {...stylex.props(styles.code)}><div {...stylex.props(styles.codeHeader)}><span>Building visual…</span><CopyButton text={code} notify={notify} /></div><div role="status" {...stylex.props(styles.visual)} /></div> : <Visual source={code} notify={notify} />;
   return <div {...stylex.props(styles.code)}><div {...stylex.props(styles.codeHeader)}><span>{language || 'Text'}</span><CopyButton text={code} notify={notify} /></div><pre role="region" aria-label={(language || 'Text') + ' code'} tabIndex={0}>{children}</pre></div>;
@@ -114,10 +117,11 @@ function Diagram({ source, notify }: { source: string; notify: (text: string, ki
   </div>;
 }
 
-export function Messages({ chat, listRef, onAtBottomChange, notify, onZoom, onOpenSession, onComposeContext, onAskSidechat, agentIds }: {
+export function Messages({ chat, listRef, onAtBottomChange, notify, onZoom, onOpenSession, onComposeContext, onPrefill, onAskSidechat, agentIds }: {
   chat: UseChat; listRef: RefObject<VirtuosoHandle | null>; onAtBottomChange: (isAtBottom: boolean) => void; notify: (text: string, kind?: 'success' | 'error') => void; onZoom: (src: string) => void;
   onOpenSession: (sessionId: string) => void;
   onComposeContext: (context: { messageId: string; text: string }) => void;
+  onPrefill?: (text: string) => void;
   onAskSidechat: (context: { messageId: string; text: string }) => void;
   agentIds?: string[];
 }) {
@@ -129,10 +133,10 @@ export function Messages({ chat, listRef, onAtBottomChange, notify, onZoom, onOp
   const sources = [...new Map(messages.flatMap(message => message.sources ?? []).map(source => [source.id, source])).values()];
   const messageById = new Map(messages.map(message => [String(message.seq), message]));
   const { handlers, menu, selectableId } = useMessageMenu({ textForMessage: id => {
-    if (liveAssistant?.streamId === id) return formatCitations({ text: liveAssistant.text, sources, isStreaming: !liveAssistant.done });
+    if (liveAssistant?.streamId === id) return fullResponseText(liveAssistant.text, sources, !liveAssistant.done);
     const message = messageById.get(id);
     if (!message) return '';
-    return message.role === 'user' ? messageText(message).replace(attachmentPrompt, '') : formatCitations({ text: messageText(message), sources });
+    return message.role === 'user' ? messageText(message).replace(attachmentPrompt, '') : fullResponseText(messageText(message), sources);
   }, notify, sessionId: chat.sessionId, request: chat.request, onOpenSession,
     onRefreshMessages: async () => { await chat.refreshMessages(); }, onComposeContext, onAskSidechat,
     onNavigateTurns: () => setNavigatingTurns(true) });
@@ -195,7 +199,7 @@ export function Messages({ chat, listRef, onAtBottomChange, notify, onZoom, onOp
   function renderGroup(group: typeof groups[number]) {
     if (group.kind === 'activity') return <Activity messages={group.messages} results={results} onZoom={onZoom} expanded={expanded} onExpandedChange={changeExpanded} onOpenSession={onOpenSession} agentIds={agentIds} />;
     if (group.kind === 'pending') return <article aria-label="Sending message" {...stylex.props(styles.message, styles.user)}>{chat.pendingAttachments.map(attachment => attachment.mime.startsWith('image/') ? <img key={attachment.id} src={attachment.url} alt={attachment.name} {...stylex.props(styles.image)} /> : <a key={attachment.id} href={attachment.url} target="_blank" rel="noopener noreferrer" {...stylex.props(styles.fileAttachment)}><FileText size={20} strokeWidth={ICON_STROKE} aria-hidden="true" /><span>{attachment.name}</span></a>)}<div {...stylex.props(styles.userText)}>{pendingPrompt}</div></article>;
-    if (group.kind === 'live' && liveAssistant) return <article data-message-id={liveAssistant.streamId} data-message-role="assistant" data-selectable={selectableId === liveAssistant.streamId} tabIndex={0} aria-haspopup="menu" aria-keyshortcuts="Shift+F10" aria-label="Response" aria-busy={!liveAssistant.done} data-streaming={!liveAssistant.done} {...stylex.props(styles.message)}><ResponseMarkdown text={formatCitations({ text: liveAssistant.text, sources, isStreaming: !liveAssistant.done })} sessionId={chat.sessionId} isStreaming={!liveAssistant.done} notify={notify} onZoom={onZoom} onAction={liveAssistant.done ? onDraftAction : undefined} /></article>;
+    if (group.kind === 'live' && liveAssistant) return <article data-message-id={liveAssistant.streamId} data-message-role="assistant" data-selectable={selectableId === liveAssistant.streamId} tabIndex={0} aria-haspopup="menu" aria-keyshortcuts="Shift+F10" aria-label="Response" aria-busy={!liveAssistant.done} data-streaming={!liveAssistant.done} {...stylex.props(styles.message)}><ResponseMarkdown text={liveAssistant.text} sources={sources} sessionId={chat.sessionId} isStreaming={!liveAssistant.done} notify={notify} onZoom={onZoom} onAction={liveAssistant.done ? onDraftAction : undefined} /></article>;
     if (group.kind === 'working') return <div role="status" aria-label="Working" {...stylex.props(styles.working)}><motion.span {...stylex.props(styles.pulse)} animate={{ opacity: shouldReduceMotion ? 1 : [.4, 1, .4] }} transition={{ duration: 1.2, repeat: shouldReduceMotion ? 0 : Infinity }} />Working…</div>;
     if (group.kind === 'queue') {
       const message = chat.queuedMessages[group.index];
@@ -206,25 +210,90 @@ export function Messages({ chat, listRef, onAtBottomChange, notify, onZoom, onOp
     const message = group.message;
     const raw = messageText(message);
     const attachmentMatch = raw.match(attachmentPrompt);
-    const text = message.role === 'user' ? attachmentMatch ? raw.slice(attachmentMatch[0].length) : raw : formatCitations({ text: raw, sources });
+    const text = message.role === 'user' && attachmentMatch ? raw.slice(attachmentMatch[0].length) : raw;
     const attachments = attachmentMatch ? attachmentMatch[1].trim().split('\n').flatMap(line => { const match = line.match(/^- (.*) → (.+\/([^/]+))$/); return match ? [{ name: match[1], src: '/api/upload/' + encodeURIComponent(match[3]) }] : []; }) : [];
     return <article key={message.seq} data-message-id={message.seq} data-message-role={message.role} data-turn-index={groups.indexOf(group)} data-selectable={selectableId === String(message.seq)} tabIndex={text ? 0 : undefined} aria-haspopup={text ? 'menu' : undefined} aria-keyshortcuts={text ? 'Shift+F10' : undefined} aria-label={message.role === 'user' ? 'Your message' : 'Response'} {...stylex.props(styles.message, message.role === 'user' && styles.user)}>
       {attachments.map(attachment => /\.(?:png|jpe?g|gif|webp|avif)$/i.test(attachment.src) ? <button key={attachment.src} {...stylex.props(styles.imageButton)} onClick={() => onZoom(attachment.src)}><img src={attachment.src} alt={attachment.name} {...stylex.props(styles.image)} /></button> : <a key={attachment.src} href={attachment.src} target="_blank" rel="noopener noreferrer" {...stylex.props(styles.fileAttachment)}><FileText size={20} strokeWidth={ICON_STROKE} aria-hidden="true" /><span>{attachment.name}</span></a>)}
-      {message.role === 'user' ? <div {...stylex.props(styles.userText)}>{text}</div> : <ResponseMarkdown text={text} sessionId={chat.sessionId} notify={notify} onZoom={onZoom} onAction={!liveAssistant?.text && message.seq === lastConversationMessage?.seq ? onDraftAction : undefined} />}
+      {message.role === 'user' ? <div {...stylex.props(styles.userText)}>{text}</div> : <ResponseMarkdown text={text} sources={sources} sessionId={chat.sessionId} notify={notify} onZoom={onZoom} onAction={!liveAssistant?.text && message.seq === lastConversationMessage?.seq ? onDraftAction : undefined} onPrefill={!liveAssistant?.text && message.seq === lastConversationMessage?.seq ? onPrefill : undefined} />}
       {message.blocks.filter(block => block.type === 'image').map((block, index) => block.type === 'image' ? <button key={index} {...stylex.props(styles.imageButton)} onClick={() => onZoom('/api/media/' + block.mediaId)}><img src={'/api/media/' + block.mediaId} alt="Attachment" loading="lazy" {...stylex.props(styles.image)} /></button> : undefined)}
     </article>;
   }
 }
 
-function ResponseMarkdown({ text, sessionId, notify, onZoom, onAction, isStreaming = false }: { text: string; sessionId?: string; notify: (text: string, kind?: 'success' | 'error') => void; onZoom: (src: string) => void; onAction?: (text: string) => void; isStreaming?: boolean }) {
-  return <MarkdownContext value={{ text, sessionId, notify, onZoom, onAction, isStreaming }}><div className="markdown"><ReactMarkdown remarkPlugins={markdownPlugins} rehypePlugins={highlightPlugins} components={markdownComponents}>{text}</ReactMarkdown></div></MarkdownContext>;
+const footerMarker = /^\*\*(10x:|Sources:|Skills:|Checked:|For Basal)\*\*[ \t]*(.*)$/;
+
+function countEntries(content: string) {
+  if (!content.trim() || /^none\b/i.test(content.trim())) return 0;
+  let count = 0;
+  for (const node of fromMarkdown(content).children) {
+    if (node.type === 'list') count += node.children.length;
+    if (node.type === 'paragraph') {
+      const entries = node.children.map(child => child.type === 'text' ? child.value : ' entry ').join('');
+      count += entries.split(/\s*(?:→|,|;|·|\n)\s*/).filter(entry => entry.trim()).length;
+    }
+  }
+  return count;
 }
 
-const MarkdownContext = createContext<{ text: string; sessionId?: string; isStreaming: boolean; notify: (text: string, kind?: 'success' | 'error') => void; onZoom: (src: string) => void; onAction?: (text: string) => void }>({ text: '', isStreaming: false, notify: () => {}, onZoom: () => {} });
+function trailingProvenance(text: string) {
+  if (!/^\*\*(?:10x|Sources|Skills):\*\*/m.test(text)) return;
+  const lines = text.trimEnd().split(/\r?\n/);
+  const markerLines = new Map<number, number>();
+  function visit(node: Nodes) {
+    if (node.type === 'strong' && node.position?.start.column === 1 && node.position.start.offset !== undefined) markerLines.set(node.position.start.line - 1, node.position.start.offset);
+    else if ('children' in node) node.children.forEach(visit);
+  }
+  visit(fromMarkdown(text));
+  const sections = new Map<string, string>();
+  let start = lines.length;
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i];
+    const marker = markerLines.has(i) && line.match(footerMarker);
+    if (marker) {
+      const section = marker[1].replace(/:$/, '');
+      if (sections.has(section)) break;
+      sections.set(section, [marker[2], ...lines.slice(i + 1, start)].join('\n'));
+      start = i;
+    } else if (line.trim() && !/^(?:(?:Done|Know|Remember): |[-*+] |\d+[.)] |[ \t])/.test(line)) break;
+  }
+  if (!['10x', 'Skills', 'Sources'].some(section => sections.has(section))) return;
+  const labels: string[] = [];
+  for (const [section, noun] of [['Sources', 'source'], ['Skills', 'skill']]) {
+    const entries = sections.get(section);
+    if (entries !== undefined) {
+      const count = countEntries(entries);
+      labels.push(`${count} ${noun}${count === 1 ? '' : 's'}`);
+    }
+  }
+  if (sections.has('10x')) labels.push('10x');
+  const offset = markerLines.get(start)!;
+  return { body: text.slice(0, offset).trimEnd(), footer: text.slice(offset), label: labels.join(' · ') };
+}
+
+function fullResponseText(text: string, sources: CitationSource[], isStreaming = false) {
+  return !isStreaming && trailingProvenance(text) ? text : formatCitations({ text, sources, isStreaming });
+}
+
+function ResponseMarkdown({ text, sources, sessionId, notify, onZoom, onAction, onPrefill, isStreaming = false }: { text: string; sources: CitationSource[]; sessionId?: string; notify: (text: string, kind?: 'success' | 'error') => void; onZoom: (src: string) => void; onAction?: (text: string) => void; onPrefill?: (text: string) => void; isStreaming?: boolean }) {
+  const provenance = useMemo(() => isStreaming ? undefined : trailingProvenance(text), [isStreaming, text]);
+  const body = formatCitations({ text: provenance?.body ?? text, sources, isStreaming });
+  return <MarkdownContext value={{ text: body, sessionId, notify, onZoom, onAction, onPrefill, isStreaming }}>
+    <div className="markdown" data-has-provenance={provenance ? '' : undefined}>
+      <ReactMarkdown remarkPlugins={markdownPlugins} rehypePlugins={highlightPlugins} components={markdownComponents}>{body}</ReactMarkdown>
+      {provenance && <details {...stylex.props(styles.provenance)}>
+        <summary {...stylex.props(styles.provenanceToggle)}>{provenance.label}<ChevronDown size={14} aria-hidden="true" /></summary>
+        <div {...stylex.props(styles.footerText)}>{provenance.footer}</div>
+      </details>}
+    </div>
+    {provenance && <div className="selectable-message-source">{text}</div>}
+  </MarkdownContext>;
+}
+
+const MarkdownContext = createContext<{ text: string; sessionId?: string; isStreaming: boolean; notify: (text: string, kind?: 'success' | 'error') => void; onZoom: (src: string) => void; onAction?: (text: string) => void; onPrefill?: (text: string) => void }>({ text: '', isStreaming: false, notify: () => {}, onZoom: () => {} });
 const markdownComponents: Components = {
   pre: function MarkdownCode({ children, node }) {
-    const { text, notify, isStreaming, onAction } = useContext(MarkdownContext);
-    return <CodeBlock notify={notify} onAction={onAction} isIncomplete={isStreaming && !/(?:^|\n)\s*(?:`{3,}|~{3,})\s*$/.test(text.slice(node?.position?.start.offset, node?.position?.end.offset))}>{children}</CodeBlock>;
+    const { text, notify, isStreaming, onAction, onPrefill } = useContext(MarkdownContext);
+    return <CodeBlock notify={notify} onAction={onAction} onPrefill={onPrefill} isIncomplete={isStreaming && !/(?:^|\n)\s*(?:`{3,}|~{3,})\s*$/.test(text.slice(node?.position?.start.offset, node?.position?.end.offset))}>{children}</CodeBlock>;
   },
   table: ({ children }) => <div role="region" aria-label="Response table" tabIndex={0} {...stylex.props(styles.tableScroll)}><table>{children}</table></div>,
   img: function MarkdownImage({ src, alt }) {
@@ -232,7 +301,16 @@ const markdownComponents: Components = {
     const imageSrc = src && sessionId && !/^(?:[a-z][a-z\d+.-]*:|[/#?])/i.test(src) ? `/api/sessions/${encodeURIComponent(sessionId)}/file/${src}` : src;
     return <button {...stylex.props(styles.imageButton)} onClick={() => imageSrc && onZoom(imageSrc)}><img src={imageSrc} alt={alt || 'Attachment'} loading="lazy" {...stylex.props(styles.image)} /></button>;
   },
-  a: ({ href, children, title }) => <a href={href} title={title} aria-label={title?.startsWith(CITATION_TITLE_PREFIX) ? title : undefined} {...stylex.props(title?.startsWith(CITATION_TITLE_PREFIX) && styles.citation)} target="_blank" rel="noopener noreferrer">{children}</a>,
+  a: function MarkdownLink({ href, children, title }) {
+    const { sessionId } = useContext(MarkdownContext);
+    const citation = title?.startsWith(CITATION_TITLE_PREFIX);
+    const local = !citation && href && !/^[#?]/.test(href) ? parseUrl(href, location.href) : undefined;
+    const file = local?.origin === location.origin && (/^\/api\/(?:upload\/|sessions\/[^/]+\/file\/|native\/files\/sessions\/[^/]+\/artifacts\/)/.test(local.pathname) || /\.(?:zip|pdf|docx?|xlsx?|pptx?|csv|txt|md)$/i.test(local.pathname));
+    const url = file && href && sessionId && !/^(?:[a-z][a-z\d+.-]*:|[/#?])/i.test(href) ? `/api/sessions/${encodeURIComponent(sessionId)}/file/${href}` : href;
+    return <a href={url} title={title} aria-label={citation ? title : undefined} {...stylex.props(citation && styles.citation, !!file && styles.fileAttachment)} target="_blank" rel="noopener noreferrer">
+      {file && <FileText size={20} strokeWidth={ICON_STROKE} aria-hidden="true" />}{children}
+    </a>;
+  },
 };
 
 const styles = stylex.create({
@@ -243,7 +321,7 @@ const styles = stylex.create({
   row: { display: 'flex', flexDirection: 'column', width: '100%', minWidth: 0, maxWidth: 736, margin: '0 auto', padding: '0 max(20px, env(safe-area-inset-right)) 14px max(20px, env(safe-area-inset-left))', alignItems: 'stretch' },
   activityRow: { paddingBottom: 4 },
   firstRow: { paddingTop: 'calc(var(--header-height) + 12px)' },
-  bottomSpace: { height: 'calc(var(--composer-height) + var(--workspace-height, 0px))' },
+  bottomSpace: { height: 'calc(var(--composer-height) + var(--workspace-height, 0px) + 16px)' },
   message: { minWidth: 0, maxWidth: '100%', flexShrink: 0 },
   user: { alignSelf: 'flex-end', backgroundColor: tokens.bubble, borderRadius: 24, padding: '12px 18px', maxWidth: '88%', fontSize: '1rem', lineHeight: 1.55 },
   userText: { fontFamily: 'var(--font-content)', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' },
@@ -253,7 +331,10 @@ const styles = stylex.create({
   visual: { display: 'block', width: '100%', height: PREVIEW_HEIGHT, maxWidth: '100%', minWidth: 0, borderWidth: 0, backgroundColor: tokens.canvas },
   previewSource: { height: PREVIEW_HEIGHT, overflow: 'auto' },
   tableScroll: { overflowX: 'auto', maxWidth: '100%', minWidth: 0, overscrollBehaviorX: 'contain', marginTop: 16, marginBottom: 20 },
-  fileAttachment: { display: 'flex', alignItems: 'center', gap: 10, padding: '12px 0', color: tokens.text, fontSize: '.875rem', overflowWrap: 'anywhere', textDecoration: 'none' },
+  provenance: { marginTop: 12, color: tokens.muted, fontSize: '.8125rem' },
+  provenanceToggle: { display: 'inline-flex', alignItems: 'center', gap: 8, minHeight: 44, padding: '0 14px', borderRadius: 999, borderWidth: 1, borderStyle: 'solid', borderColor: tokens.border, backgroundColor: tokens.surface, cursor: 'pointer' },
+  footerText: { marginTop: 8, padding: 12, borderRadius: 14, backgroundColor: tokens.surface, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' },
+  fileAttachment: { display: 'inline-flex', maxWidth: '100%', minHeight: 44, alignItems: 'center', gap: 10, margin: '4px 0', padding: '10px 14px', backgroundColor: tokens.surface, borderRadius: 14, borderWidth: 1, borderStyle: 'solid', borderColor: tokens.border, color: tokens.text, fontSize: '.875rem', overflowWrap: 'anywhere', textDecoration: 'none' },
   imageButton: { borderWidth: 0, padding: 0, backgroundColor: 'transparent', display: 'block', width: '100%', maxWidth: '100%', cursor: 'zoom-in' },
   image: { display: 'block', width: '100%', height: 'clamp(160px, 52vw, 320px)', objectFit: 'contain', borderRadius: 16 },
   diagram: { height: PREVIEW_HEIGHT, margin: 0, padding: 16, overflow: 'auto', maxWidth: '100%', backgroundColor: tokens.mediaWhite },

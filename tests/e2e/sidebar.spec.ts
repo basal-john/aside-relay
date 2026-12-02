@@ -1,9 +1,21 @@
 import { test, expect, SESSION_A, SESSION_B } from './fixture';
 
+test.use({ serviceWorkers: 'block' });
+
 async function openConversations(page: import('@playwright/test').Page) {
   const drawerButton = page.getByRole('button', { name: 'Open conversations' });
   if (await drawerButton.isVisible()) await drawerButton.click();
   return page.getByRole('complementary', { name: 'Conversations' });
+}
+
+async function openOptions(sidebar: import('@playwright/test').Locator, title: string, exact = false) {
+  const button = sidebar.getByRole('button', { name: `Options for ${title}`, exact });
+  if (await sidebar.getByRole('navigation', { name: 'App' }).isVisible()) {
+    await button.focus();
+    await button.press('Enter');
+  } else {
+    await button.click();
+  }
 }
 
 test.beforeEach(async ({ page }) => {
@@ -21,7 +33,7 @@ test('native-only conversation options load pin details from the real details co
   });
   const sidebar = await openConversations(page);
   await sidebar.getByRole('button', { name: 'Show all', exact: true }).click();
-  await sidebar.getByRole('button', { name: `Options for ${title}`, exact: true }).click();
+  await openOptions(sidebar, title, true);
   await expect.poll(() => mockAside.calls.some(call => call.path === `/api/sessions/${id}/details`)).toBe(true);
   await expect(page.getByRole('menuitem', { name: 'Unpin conversation', exact: true })).toBeVisible();
 });
@@ -40,17 +52,18 @@ test('show all sends server-side status and search filters', async ({ page, mock
 test('session menu performs optimistic pin, rename, unread, and archive actions', async ({ page, mockAside }) => {
   const sidebar = await openConversations(page);
   const releasePin = mockAside.holdNextRequest('PATCH', `/api/sessions/${SESSION_B}`);
-  await sidebar.getByRole('button', { name: 'Options for Bravo conversation' }).click();
+  await openOptions(sidebar, 'Bravo conversation');
   let menu = page.getByRole('menu', { name: 'Conversation options' });
   await menu.getByRole('menuitem', { name: 'Pin conversation' }).click();
   try {
-    await sidebar.getByRole('button', { name: 'Options for Bravo conversation' }).click();
+    await openOptions(sidebar, 'Bravo conversation');
     await expect(page.getByRole('menuitem', { name: 'Unpin conversation' })).toBeVisible();
   } finally { releasePin(); }
   await expect.poll(() => mockAside.calls.some(call => call.method === 'PATCH' && call.path === `/api/sessions/${SESSION_B}` && Reflect.get(call.body as object, 'isPinned') === true)).toBe(true);
-  await page.keyboard.press('Escape');
+  await menu.getByRole('menuitem', { name: 'Unpin conversation' }).press('Tab');
+  await expect(menu).toBeHidden();
 
-  await sidebar.getByRole('button', { name: 'Options for Bravo conversation' }).click();
+  await openOptions(sidebar, 'Bravo conversation');
   menu = page.getByRole('menu', { name: 'Conversation options' });
   await menu.getByRole('menuitem', { name: 'Rename' }).click();
   const rename = page.getByRole('dialog', { name: 'Rename conversation' });
@@ -59,18 +72,19 @@ test('session menu performs optimistic pin, rename, unread, and archive actions'
   await expect(sidebar.getByText('Renamed conversation')).toBeVisible();
 
   const releaseRead = mockAside.holdNextRequest('POST', `/api/native/sessions/${SESSION_B}/read`);
-  await sidebar.getByRole('button', { name: 'Options for Renamed conversation' }).click();
+  await openOptions(sidebar, 'Renamed conversation');
   menu = page.getByRole('menu', { name: 'Conversation options' });
   await menu.getByRole('menuitem', { name: 'Mark as read' }).click();
   try {
-    await sidebar.getByRole('button', { name: 'Options for Renamed conversation' }).click();
+    await openOptions(sidebar, 'Renamed conversation');
     await expect(page.getByRole('menuitem', { name: 'Mark as unread' })).toBeVisible();
   } finally { releaseRead(); }
   await expect.poll(() => mockAside.calls.some(call => call.path === `/api/native/sessions/${SESSION_B}/read`)).toBe(true);
-  await page.keyboard.press('Escape');
+  await menu.getByRole('menuitem', { name: 'Mark as unread' }).press('Tab');
+  await expect(menu).toBeHidden();
 
   const releaseArchive = mockAside.holdNextRequest('POST', `/api/native/sessions/${SESSION_B}/archive`);
-  await sidebar.getByRole('button', { name: 'Options for Renamed conversation' }).click();
+  await openOptions(sidebar, 'Renamed conversation');
   menu = page.getByRole('menu', { name: 'Conversation options' });
   await menu.getByRole('menuitem', { name: 'Archive' }).click();
   try { await expect(sidebar.getByText('Renamed conversation')).toHaveCount(0); }
@@ -106,19 +120,17 @@ test('failed read and archive mutations roll optimistic state back', async ({ pa
   const sidebar = await openConversations(page);
   await sidebar.getByRole('button', { name: 'Show all' }).click();
   await expect(sidebar.getByText('Bravo conversation')).toBeVisible();
-  const options = () => sidebar.getByRole('button', { name: 'Options for Bravo conversation' });
-
   const releaseRead = mockAside.holdNextRequest('POST', `/api/native/sessions/${SESSION_B}/read`, 503);
-  await options().click();
+  await openOptions(sidebar, 'Bravo conversation');
   await page.getByRole('menuitem', { name: 'Mark as read' }).click();
-  await options().click();
+  await openOptions(sidebar, 'Bravo conversation');
   await expect(page.getByRole('menuitem', { name: 'Mark as unread' })).toBeVisible();
   await page.keyboard.press('Escape');
   const releaseReadRefresh = mockAside.holdNativeRefreshes();
   releaseRead();
   try {
     await expect(page.getByRole('alert')).toContainText("Couldn't update the conversation");
-    await options().click();
+    await openOptions(sidebar, 'Bravo conversation');
     await expect(page.getByRole('menuitem', { name: 'Mark as read' })).toBeVisible();
     await page.keyboard.press('Escape');
   } finally { releaseReadRefresh(); }
@@ -126,7 +138,7 @@ test('failed read and archive mutations roll optimistic state back', async ({ pa
   await expect(page.getByRole('alert')).toHaveCount(0);
 
   const releaseArchive = mockAside.holdNextRequest('POST', `/api/native/sessions/${SESSION_B}/archive`, 503);
-  await options().click();
+  await openOptions(sidebar, 'Bravo conversation');
   await page.getByRole('menuitem', { name: 'Archive' }).click();
   await expect(sidebar.getByText('Bravo conversation')).toHaveCount(0);
   const releaseArchiveRefresh = mockAside.holdNativeRefreshes();
@@ -147,7 +159,7 @@ test('failed unarchive restores an archived-only row', async ({ page, mockAside 
   await expect(sidebar.getByText('Bravo conversation')).toBeVisible();
 
   const release = mockAside.holdNextRequest('POST', `/api/native/sessions/${SESSION_B}/unarchive`, 503);
-  await sidebar.getByRole('button', { name: 'Options for Bravo conversation' }).click();
+  await openOptions(sidebar, 'Bravo conversation');
   await page.getByRole('menuitem', { name: 'Unarchive' }).click();
   await expect(sidebar.getByText('Bravo conversation')).toHaveCount(0);
   const releaseRefresh = mockAside.holdNativeRefreshes();
@@ -166,17 +178,72 @@ test('success toast preserves the dark theme and layout, then dismisses itself',
   const before = await header.boundingBox();
   expect(before).not.toBeNull();
 
-  await sidebar.getByRole('button', { name: 'Options for Bravo conversation' }).click();
+  await openOptions(sidebar, 'Bravo conversation');
   await page.getByRole('menuitem', { name: 'Mark as read' }).click();
   const toast = page.getByRole('status').filter({ hasText: 'Marked as read.' });
   await expect(toast).toBeVisible();
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
-  const themeColor = await page.locator('meta[name="theme-color"]').getAttribute('content');
+  const themeColors = page.locator('meta[name="theme-color"]');
+  const readColors = () => themeColors.evaluateAll(elements => [...new Set(elements.map(element => element.getAttribute('content')))]);
   const canvas = await page.locator('html').evaluate(element => getComputedStyle(element).getPropertyValue('--canvas').trim());
-  expect(themeColor).toBe(canvas);
+  expect(await readColors()).toEqual([canvas]);
   const during = await header.boundingBox();
   expect(during).toEqual(before);
   await expect(toast).toHaveCount(0, { timeout: 4_500 });
-  await expect(page.locator('meta[name="theme-color"]')).toHaveAttribute('content', canvas);
+  expect(await readColors()).toEqual([canvas]);
   expect(await header.boundingBox()).toEqual(before);
+});
+
+test('phone Chats keeps Mac status in the header and four destinations in the dock', async ({ page, isMobile }) => {
+  test.skip(!isMobile, 'The dock belongs to the phone layout.');
+  await page.setViewportSize({ width: 320, height: 640 });
+  const sidebar = await openConversations(page);
+  const dock = sidebar.getByRole('navigation', { name: 'App' });
+  await expect(dock.getByRole('button')).toHaveText(['Chats', 'Browser', 'Workspace', 'Settings']);
+  await expect(dock.getByRole('button', { name: 'Chats' })).toHaveAttribute('aria-current', 'page');
+  await expect(sidebar.getByRole('status').filter({ hasText: /^Mac$/ })).toBeVisible();
+  const pin = sidebar.locator(`[data-session-id="${SESSION_A}"]`);
+  await expect(pin.getByRole('img', { name: 'Pinned' })).toBeVisible();
+  await expect(pin).not.toContainText('Pinned', { useInnerText: true });
+  await expect(pin.locator('time')).toBeVisible();
+  expect(await sidebar.evaluate(element => element.scrollWidth - element.clientWidth)).toBe(0);
+});
+
+test('model picker prioritizes everyday models, preserves the current choice and supports arrow keys', async ({ page, mockAside }) => {
+  const names = ['Preview', 'Claude Opus 5.5', 'Other selected', 'Gemini 3.8 Flash', 'Gemini 4 Neon'];
+  const items = names.map((name, index) => ({
+    id: 'catalog-' + index, provider: 'aside', name, thinkingLevels: ['low', 'high'], supportsFastMode: false,
+  }));
+  await page.route('**/api/models?session_id=' + SESSION_A, route => route.fulfill({ json: {
+    items, current: { provider: 'aside', modelId: 'catalog-2', thinkingLevel: 'retired', fastMode: false },
+  } }));
+  await page.setViewportSize({ width: 320, height: 640 });
+  await page.reload();
+  await page.getByRole('button', { name: /Model, Other selected/ }).click();
+  const models = page.getByRole('dialog', { name: 'Models' });
+  const pinned = models.getByRole('region', { name: 'Pinned / Everyday' });
+  await expect(pinned.getByRole('button')).toHaveText([
+    'Gemini 4 NeonDaily default', 'Claude Opus 5.5Deep reasoning & judgment',
+    'Gemini 3.8 FlashFast lightweight tasks', 'Other selectedCurrent selection',
+  ]);
+  await expect(pinned.getByRole('button', { name: /Other selected/ })).toHaveAttribute('aria-pressed', 'true');
+  const more = models.getByRole('button', { name: 'Preview, aside' });
+  await expect(more).toBeHidden();
+  await models.getByText('All models & previews').click();
+  await expect(more).toBeVisible();
+  const effort = models.getByRole('radiogroup', { name: 'Reasoning effort' });
+  const low = effort.getByRole('radio', { name: 'Low' });
+  const high = effort.getByRole('radio', { name: 'High' });
+  await expect(low).toHaveAttribute('tabindex', '0');
+  const release = mockAside.holdNextRequest('PUT', `/api/sessions/${SESSION_A}/model`);
+  try {
+    await low.press('ArrowRight');
+    await expect(high).toHaveAttribute('aria-disabled', 'true');
+    await expect(high).toBeFocused();
+  } finally { release(); }
+  await expect(high).toBeEnabled();
+  await expect(high).toBeChecked();
+  await high.press('ArrowLeft');
+  await expect(effort.getByRole('radio', { name: 'Low' })).toBeChecked();
+  expect(await models.evaluate(element => element.scrollWidth - element.clientWidth)).toBe(0);
 });

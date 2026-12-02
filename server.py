@@ -27,21 +27,26 @@ import httpx
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse, Response
 
+import bb_push
 import browser
 import cfaccess
 import config
 import daemondb
+import devices
 import fonts
 import followups
+import home_brief
 import uploads
 import runner
 import sessions
+import usage_routes
 import web_push
 import native_sessions
 import native_files
 import native_browser
 import native_queue
 import native_workspace
+import ota
 from daemon import ACCOUNT_ID, daemon
 from mcp_client import ReplError, mcp
 
@@ -56,17 +61,20 @@ class _StripQuery(logging.Filter):
 
     def filter(self, record: logging.LogRecord) -> bool:
         args = record.args
-        if isinstance(args, tuple) and len(args) >= 3 and isinstance(args[1], str):
-            path = args[1].split("?", 1)
-            if len(path) == 2:
-                record.args = (args[0], path[0] + "?…", *args[2:])
+        if isinstance(args, tuple):
+            record.args = tuple(
+                arg.split("?", 1)[0] + "?…" if isinstance(arg, str) and arg.startswith("/") and "?" in arg else arg
+                for arg in args
+            )
         return True
 
 
-logging.getLogger("uvicorn.access").addFilter(_StripQuery())
+for logger_name in ("uvicorn.access", "uvicorn.error"):
+    logging.getLogger(logger_name).addFilter(_StripQuery())
 log = logging.getLogger(config.APP_NAME)
 
 STARTED_AT = time.time()
+_SUSPENSION_POLL_SEC = 2.0
 app = FastAPI(title=config.APP_NAME, docs_url=None, redoc_url=None)
 _http: httpx.AsyncClient | None = None
 push_notifications = web_push.WebPushStore(config.WEB_PUSH_DIR)
@@ -74,34 +82,70 @@ push_notifications = web_push.WebPushStore(config.WEB_PUSH_DIR)
 
 # ------------------------------------------------------------------ 인증
 COOKIE = "ar_token"
+device_store = devices.DeviceStore(config.DEVICES_FILE)
 
 
-def _token_of(request: Request) -> str:
-    auth = request.headers.get("authorization", "")
-    if auth.lower().startswith("bearer "):
-        return auth[7:].strip()
-    # cookie fallback: <img>/WS cannot attach headers. Never a query string —
-    # tokens in URLs leak into access logs and Referer headers.
-    return request.cookies.get(COOKIE, "")
+def _set_login_cookie(response: Response, token: str, *, secure: bool) -> None:
+    """Issue or renew the same credential with a sliding six-month lifetime."""
+    response.set_cookie(COOKIE, token, max_age=180 * 24 * 60 * 60,
+                        httponly=True, samesite="lax", secure=secure, path="/")
 
 
-def _is_valid_token(token: str) -> bool:
-    return secrets.compare_digest(token.encode(), config.BEARER.encode())
+@app.middleware("http")
+async def renew_login_cookie(request: Request, call_next):
+    """Apply renewal to the final response, including file and error responses."""
+    response = await call_next(request)
+    token = getattr(request.state, "renew_cookie", None)
+    if (response.status_code == 401 and COOKIE in request.cookies) or (token and not _current_token(token)):
+        response.delete_cookie(COOKIE, path="/", httponly=True, secure=request.url.scheme == "https", samesite="lax")
+        response.headers["Cache-Control"] = "private, no-store"
+    elif token:
+        _set_login_cookie(response, token, secure=request.url.scheme == "https")
+        policy = ", ".join(response.headers.getlist("Cache-Control"))
+        response.headers["Cache-Control"] = (
+            re.sub(r"(^|,\s*)public(?=\s*(?:,|$))", r"\1private", policy, flags=re.IGNORECASE)
+            if policy else "private, no-store"
+        )
+    return response
 
 
-async def require_auth(request: Request) -> None:
-    if not config.BEARER:          # 토큰 미설정 = 로컬 개발 모드
-        return
-    if not _is_valid_token(_token_of(request)):
+def _master_token_matches(token: str) -> bool:
+    return bool(config.BEARER) and secrets.compare_digest(token.encode(), config.BEARER.encode())
+
+
+def _current_token(token: str) -> bool:
+    return _master_token_matches(token) or device_store.device_id(devices.token_digest(token)) is not None
+
+
+async def _is_valid_token(token: str) -> bool:
+    return _master_token_matches(token) or await device_store.authenticate(devices.token_digest(token))
+
+
+def _header_token(connection: Request | WebSocket) -> str | None:
+    header = connection.headers.get("authorization", "")
+    return header[7:].strip() if header.lower().startswith("bearer ") else None
+
+
+async def require_auth(request: Request) -> str:
+    """Return the credential used so exchanges and renewals preserve its identity."""
+    header = _header_token(request)
+    supplied = request.cookies.get(COOKIE, "") if header is None else header
+    if config.BEARER and not await _is_valid_token(supplied):
         raise HTTPException(status_code=401, detail="unauthorized")
+    if header is None:
+        request.state.renew_cookie = supplied
+    return supplied
 
 
 Auth = Depends(require_auth)
+app.add_api_route("/install", ota.install, methods=["GET"], dependencies=[Auth], include_in_schema=False)
+app.include_router(ota.downloads)
 app.include_router(native_sessions.router, dependencies=[Auth])
 app.include_router(native_sessions.projects_router, dependencies=[Auth])
 app.include_router(native_files.router, dependencies=[Auth])
 app.include_router(native_browser.router, dependencies=[Auth])
 app.include_router(native_workspace.router, dependencies=[Auth])
+app.include_router(usage_routes.attach(require_auth))
 
 
 @app.exception_handler(native_queue.NativeQueueError)
@@ -229,6 +273,11 @@ async def _tab_asleep_handler(_request: Request, exc: browser.TabAsleep):
     }, status_code=409)
 
 
+@app.exception_handler(browser.TabNotClosable)
+async def _tab_not_closable_handler(_request: Request, exc: browser.TabNotClosable):
+    return JSONResponse({"error": "tab_not_closable", "targetId": str(exc)}, status_code=422)
+
+
 @app.exception_handler(browser.TabNotFound)
 async def _tab_missing_handler(_request: Request, exc: browser.TabNotFound):
     return JSONResponse({"error": "tab_not_found", "targetId": str(exc)}, status_code=404)
@@ -346,18 +395,61 @@ async def push_presence(payload: dict):
     return {"ok": True}
 
 
+@app.post("/api/pair/start")
+async def start_pairing(request: Request):
+    """Allow only an explicitly presented master bearer to issue a code."""
+    if not _master_token_matches(_header_token(request) or ""):
+        raise HTTPException(401, "unauthorized")
+    try:
+        result = await asyncio.to_thread(device_store.start)
+    except devices.PairingLimit:
+        raise HTTPException(429, "Three pairing codes are already open.")
+    return JSONResponse(result, headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/pair/claim")
+async def claim_pairing(payload: dict):
+    """Exchange a single-use code for the only plaintext copy of a device token."""
+    code = payload.get("code")
+    name = payload.get("name")
+    try:
+        result = await asyncio.to_thread(device_store.claim, code if isinstance(code, str) else "",
+                                         name.strip() if isinstance(name, str) else "")
+    except devices.PairingLimit:
+        raise HTTPException(429, "Pairing is temporarily locked.")
+    except devices.InvalidCode:
+        raise HTTPException(401, "Invalid or expired pairing code.")
+    except OSError:
+        raise HTTPException(503, "Device registry unavailable.")
+    except devices.InvalidDeviceName:
+        raise HTTPException(400, "Provide a device name of 1 to 128 characters.")
+    return JSONResponse(result, headers={"Cache-Control": "no-store"})
+
+
+@app.get("/api/devices", dependencies=[Auth])
+async def list_devices():
+    """List paired devices without credential material."""
+    return JSONResponse({"devices": device_store.list_devices()}, headers={"Cache-Control": "no-store"})
+
+
+@app.delete("/api/devices/{device_id}")
+async def revoke_device(device_id: str, token: str = Auth):
+    """Allow owners to revoke any device and paired devices to revoke themselves."""
+    if not _master_token_matches(token) and device_store.device_id(devices.token_digest(token)) != device_id:
+        raise HTTPException(403, "Devices can revoke only themselves.")
+    digest = await asyncio.to_thread(device_store.revoke, device_id)
+    if digest is None:
+        raise HTTPException(404, "Unknown device.")
+    await asyncio.gather(*(hub.close_revoked(ws) for ws, key in list(hub.socket_digests.items()) if key == digest))
+    return Response(status_code=204)
+
+
 @app.get("/api/web-token")
 async def web_token(request: Request):
-    """웹 UI 부트스트랩: Access 를 통과한 브라우저에만 브리지 토큰을 내준다.
-
-    헤더 문자열을 믿지 않고 `cf-access-jwt-assertion` 을 Cloudflare 공개키로 서명 검증한다.
-    로컬(127.0.0.1)에서 직접 부르는 경우는 이미 이 맥 안이라 그대로 허용한다.
-    """
-    host = request.url.hostname or ""
-    client_host = request.client.host if request.client else ""
-    loopback_hosts = ("127.0.0.1", "localhost", "::1")
-    if host in loopback_hosts and client_host in loopback_hosts:
-        return _token_response(request, "loopback", None)
+    """Bootstrap from an existing credential or a verified Cloudflare Access identity."""
+    if _header_token(request) is not None or _current_token(request.cookies.get(COOKIE, "")):
+        token = await require_auth(request)
+        return _token_response(request, token, "bearer", None)
 
     assertion = request.headers.get("cf-access-jwt-assertion")
     if not assertion:
@@ -373,25 +465,21 @@ async def web_token(request: Request):
     if not email:
         raise HTTPException(403, "Access assertion rejected")
     log.info("web-token issued to %s", email)
-    return _token_response(request, "cf-access", email)
+    return _token_response(request, config.BEARER, "cf-access", email)
 
 
-@app.post("/api/auth", dependencies=[Auth])
-async def api_auth(request: Request):
+@app.post("/api/auth")
+async def api_auth(request: Request, token: str = Auth):
     """검증된 수동 bearer token 을 브라우저의 HttpOnly WebSocket 쿠키로 옮긴다."""
-    return _token_response(request, "bearer", None)
+    return _token_response(request, token, "bearer", None)
 
 
-def _token_response(request: Request, via: str, email: str | None) -> JSONResponse:
-    body = {"token": config.BEARER, "via": via}
+def _token_response(request: Request, token: str, via: str, email: str | None) -> JSONResponse:
+    body = {"token": token, "via": via}
     if email:
         body["email"] = email
     r = JSONResponse(body, headers={"Cache-Control": "no-store"})
-    r.set_cookie(
-        COOKIE, config.BEARER,
-        max_age=60 * 60 * 24 * 30, httponly=True, samesite="lax",
-        secure=request.url.scheme == "https", path="/",
-    )
+    request.state.renew_cookie = token
     return r
 
 
@@ -501,6 +589,56 @@ async def api_sessions(
     q: str | None = Query(None, description="제목·미리보기 전체 검색 (로드된 페이지가 아니라 전 구간)"),
 ):
     return await sessions.list_sessions(_http, limit=limit, cursor=cursor, q=q)
+
+
+async def _home_brief_payload() -> dict:
+    from datetime import datetime, timezone
+    page = await sessions.list_sessions(_http, limit=100, cursor=None, q=None)
+    session_items = page.get("items") if isinstance(page, dict) else []
+    try:
+        routines = await native_workspace.list_routines()
+    except Exception:
+        log.exception("home brief: routines unavailable")
+        routines = []
+    if isinstance(routines, dict):
+        routines = routines.get("routines") or routines.get("items") or []
+    today = datetime.now(timezone.utc).astimezone().date()
+    entries = home_brief.load_entries(config.BASAL_BRIEF_FILE, day=today)
+    seen = home_brief.load_seen(config.BRIEF_SEEN_FILE)
+    return home_brief.build_brief(
+        entries=entries,
+        sessions=session_items if isinstance(session_items, list) else [],
+        routines=routines if isinstance(routines, list) else [],
+        seen=seen,
+        day=today,
+    )
+
+
+@app.get("/api/home/brief", dependencies=[Auth])
+async def api_home_brief():
+    return await _home_brief_payload()
+
+
+@app.post("/api/home/brief/dismiss", dependencies=[Auth])
+async def api_home_brief_dismiss(request: Request):
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    if not isinstance(body, dict):
+        raise HTTPException(400, "expected a JSON object")
+    raw_ids = body.get("ids")
+    if raw_ids is None and body.get("id"):
+        raw_ids = [body.get("id")]
+    if not isinstance(raw_ids, list) or not raw_ids:
+        raise HTTPException(400, "ids required")
+    ids = [str(item).strip() for item in raw_ids if str(item).strip()]
+    if not ids:
+        raise HTTPException(400, "ids required")
+    seen = home_brief.load_seen(config.BRIEF_SEEN_FILE)
+    seen.update(ids)
+    home_brief.save_seen(config.BRIEF_SEEN_FILE, seen)
+    return await _home_brief_payload()
 
 
 @app.delete("/api/sessions/{session_id}", dependencies=[Auth])
@@ -807,6 +945,7 @@ async def api_upload(request: Request):
     async for chunk in request.stream():
         size += len(chunk)
         if size > config.UPLOAD_MAX_BYTES:
+            log.warning("upload rejected: over %d bytes", config.UPLOAD_MAX_BYTES)
             raise HTTPException(413, "File is too large.")
         chunks.append(chunk)
     raw = b"".join(chunks)
@@ -823,6 +962,7 @@ async def api_upload(request: Request):
     try:
         return uploads.save(raw, name)
     except ValueError as exc:
+        log.warning("upload rejected: %s (%d bytes, starts %s)", exc, len(raw), raw[:12].hex())
         raise HTTPException(415, str(exc))
 
 
@@ -908,12 +1048,22 @@ class Hub:
     """세션별 tail 태스크를 소켓들이 공유한다."""
 
     def __init__(self) -> None:
+        self.bb_alerts = bb_push.RunAlerts()
         self.clients: set[WebSocket] = set()
+        self.socket_digests: dict[WebSocket, str] = {}
         self._subs: dict[str, set[WebSocket]] = {}
         self._tasks: dict[str, asyncio.Task] = {}
         self._subscription_locks: dict[str, asyncio.Lock] = {}
         self._stream_tasks: dict[str, asyncio.Task] = {}
         self._committed_assistants: dict[str, list[tuple[object, object]]] = {}
+
+    async def close_revoked(self, ws: WebSocket) -> None:
+        """Stop all outbound subscriptions before closing a revoked connection."""
+        if self.socket_digests.pop(ws, None) is not None:
+            self.clients.discard(ws)
+            self.unsubscribe(ws)
+            with contextlib.suppress(WebSocketDisconnect, RuntimeError, OSError):
+                await ws.close(code=4401)
 
     async def subscribe(self, ws: WebSocket, session_id: str, from_seq: int, from_offset: int) -> None:
         is_dead = False
@@ -1046,8 +1196,17 @@ class Hub:
         sid = run.session_id
         if not sid:
             return
-        while run.running:
-            await asyncio.sleep(0.4)
+        tracker = bb_push.SuspensionTracker()
+        monitor = (asyncio.create_task(self._watch_suspension(sid, run, tracker))
+                   if config.BB_PUSH and run.running else None)
+        try:
+            while run.running:
+                await asyncio.sleep(0.4)
+        finally:
+            if monitor:
+                monitor.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await monitor
         await asyncio.sleep(config.JSONL_POLL_SEC * 3)
         sessions.invalidate_index()   # 목록 캐시(TTL 4s)를 기다리지 않고 즉시 반영
         payload = {
@@ -1058,11 +1217,27 @@ class Hub:
             payload["message"] = runner.safe_run_error(run.error or run.output)
         notifications = [push_ntfy(sid, run)]
         if not run.is_aborted:
-            notifications.append(self._push_answer(sid, run))
+            notifications.append(self._push_answer(sid, run, tracker))
         await asyncio.gather(self.broadcast(sid, payload), *notifications)
         log.info("run.done broadcast session=%s", sid)
 
-    async def _push_answer(self, session_id: str, run: "runner.Run") -> None:
+    async def _watch_suspension(self, session_id: str, run: "runner.Run",
+                                tracker: bb_push.SuspensionTracker) -> None:
+        """Observe native suspensions even when the phone is closed and the CLI is still alive."""
+        while run.running and not run.is_aborted:
+            try:
+                session = await daemon.call("sessions.get", {"accountId": ACCOUNT_ID, "sessionId": session_id})
+                event_id = tracker.observe(session)
+                if event_id and run.running and not run.is_aborted:
+                    self.bb_alerts.notify(session_id, run.stream_id, "Needs you",
+                                          session.get("title") or "Conversation", "Your input is needed.",
+                                          event_id=event_id)
+            except Exception as exc:
+                log.debug("Suspension lookup unavailable (%s)", type(exc).__name__)
+            await asyncio.sleep(_SUSPENSION_POLL_SEC)
+
+    async def _push_answer(self, session_id: str, run: "runner.Run",
+                           tracker: bb_push.SuspensionTracker) -> None:
         try:
             deadline = time.monotonic() + 2
             while not run.stream_complete and time.monotonic() < deadline:
@@ -1078,16 +1253,40 @@ class Hub:
                              and message["ts"] <= run.finished_at * 1000), "")
             if not run.is_aborted:
                 title = "New response"
+                session = {}
                 try:
                     session = await daemon.call("sessions.get", {"accountId": ACCOUNT_ID, "sessionId": session_id})
                     title = session.get("title") or title
                 except Exception:
                     log.warning("notification title unavailable session=%s", session_id, exc_info=True)
+                if config.BB_PUSH and not run.is_aborted:
+                    try:
+                        self._notify_bb_completion(session_id, run, tracker, session, title, text)
+                    except Exception:
+                        log.warning("Could not prepare bb completion alert.", exc_info=True)
                 await push_notifications.complete(session_id, run.stream_id, text=text,
                                                   title=title,
                                                   has_error=bool(run.error or run.exit_code))
         except Exception:
             log.exception("Could not prepare response notification.")
+
+    def _notify_bb_completion(self, session_id: str, run: "runner.Run", tracker: bb_push.SuspensionTracker,
+                              session: dict, title: str, text: str) -> None:
+        """Correlate the last daemon observation and completed answer with this run."""
+        current = runner.get_run(session_id)
+        event_id = tracker.observe(session) if current is None or current.stream_id == run.stream_id else None
+        if event_id:
+            self.bb_alerts.notify(session_id, run.stream_id, "Needs you", title,
+                                  "Your input is needed.", event_id=event_id)
+        if run.error or run.exit_code:
+            if not event_id:
+                self.bb_alerts.notify(session_id, run.stream_id, "Failed", title,
+                                      run.error or runner.safe_run_error(run.output))
+        elif bb_push.has_draft(text or run.output):
+            self.bb_alerts.notify(session_id, run.stream_id, "Needs you", title,
+                                  "A draft is ready for approval.", event_id="draft")
+        elif not event_id:
+            self.bb_alerts.notify(session_id, run.stream_id, "Done", title, text or "Finished")
 
 
 async def push_ntfy(session_id: str, run: "runner.Run") -> None:
@@ -1327,10 +1526,11 @@ async def api_run_request(request_id: str):
 
 @app.websocket("/ws")
 async def ws_endpoint(ws: WebSocket):
+    headers = []
     if config.BEARER:
-        header = ws.headers.get("authorization", "")
-        has_bearer = header.lower().startswith("bearer ")
-        supplied = header[7:].strip() if has_bearer else ws.cookies.get(COOKIE, "")
+        header = _header_token(ws)
+        has_bearer = header is not None
+        supplied = header if has_bearer else ws.cookies.get(COOKIE, "")
         origin = ws.headers.get("origin")
         host = ws.headers.get("host", "")
         is_origin_allowed = True
@@ -1339,16 +1539,28 @@ async def ws_endpoint(ws: WebSocket):
                 is_origin_allowed = urlsplit(origin).netloc.lower() == host.lower()
             except ValueError:
                 is_origin_allowed = False
-        if not _is_valid_token(supplied) or not is_origin_allowed:
+        if not is_origin_allowed or not await _is_valid_token(supplied):
             await ws.close(code=4401)
             return
-    await ws.accept()
+        if not has_bearer:
+            renewal = Response()
+            _set_login_cookie(renewal, supplied, secure=ws.url.scheme == "wss")
+            headers.append((b"set-cookie", renewal.headers["set-cookie"].encode("latin-1")))
+    await ws.accept(headers=headers)
+    if config.BEARER:
+        hub.socket_digests[ws] = devices.token_digest(supplied)
+        if not _current_token(supplied):
+            await hub.close_revoked(ws)
+            return
     hub.clients.add(ws)
     hb = asyncio.create_task(_heartbeat(ws))
     try:
         await ws.send_text(json.dumps({"op": "hello", "running": runner.running_ids()}))
         while True:
             raw = await ws.receive_text()
+            if config.BEARER and not _current_token(supplied):
+                await hub.close_revoked(ws)
+                return
             try:
                 msg = json.loads(raw)
             except json.JSONDecodeError:
@@ -1370,6 +1582,7 @@ async def ws_endpoint(ws: WebSocket):
         log.exception("ws error")
     finally:
         hb.cancel()
+        hub.socket_digests.pop(ws, None)
         hub.clients.discard(ws)
         hub.unsubscribe(ws)
         with contextlib.suppress(Exception):
@@ -1381,6 +1594,13 @@ async def _heartbeat(ws: WebSocket) -> None:
     try:
         while True:
             await asyncio.sleep(config.WS_HEARTBEAT_SEC)
+            if config.BEARER:
+                digest = hub.socket_digests.get(ws)
+                if digest is None:
+                    return
+                if digest != devices.token_digest(config.BEARER) and not await device_store.authenticate(digest):
+                    await hub.close_revoked(ws)
+                    return
             await ws.send_text(json.dumps({"op": "ping", "t": int(time.time())}))
     except (asyncio.CancelledError, Exception):
         return
@@ -1395,7 +1615,11 @@ async def _handle_ws(ws: WebSocket, msg: dict) -> None:
     op = msg.get("op")
     rid = msg.get("requestId")
 
-    if op in ("pong", "ping"):
+    if op == "pong":
+        return
+
+    if op == "ping":
+        await _send(ws, {"op": "pong"})
         return
 
     if op == "sub":

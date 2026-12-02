@@ -14,6 +14,7 @@ SESSION_ID = "TESTSESSION000001"
 
 os.environ.update({
     "ASIDE_RELAY_TOKEN": TEST_TOKEN,
+    "ASIDE_RELAY_DEVICES_FILE": str(TEST_ROOT / "devices.json"),
     "ASIDE_RELAY_TOKEN_FILE": str(TEST_ROOT / "token"),
     "ASIDE_USER_DIR": str(TEST_ROOT / "aside"),
     "ASIDE_BIN": str(TEST_ROOT / "unavailable-aside"),

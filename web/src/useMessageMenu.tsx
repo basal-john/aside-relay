@@ -28,7 +28,7 @@ export type MessageMenuOptions = {
 export function useMessageMenu({ textForMessage, notify, ...options }: MessageMenuOptions) {
   const menuRef = useRef<HTMLDivElement>(null);
   const selectedRef = useRef<SelectedMessage | undefined>(undefined);
-  const pressRef = useRef<{ x: number; y: number; timer: ReturnType<typeof setTimeout> } | undefined>(undefined);
+  const pressRef = useRef<{ x: number; y: number; timer: ReturnType<typeof setTimeout>; cue: ReturnType<typeof setTimeout>; article?: HTMLElement } | undefined>(undefined);
   const [selectableId, setSelectableId] = useState<string>();
   const [selectedMessage, setSelectedMessage] = useState<SelectedMessage>();
   const [editTarget, setEditTarget] = useState<SelectedMessage>();
@@ -36,7 +36,7 @@ export function useMessageMenu({ textForMessage, notify, ...options }: MessageMe
   const [isSaving, setSaving] = useState(false);
 
   function cancelPress() {
-    if (pressRef.current) clearTimeout(pressRef.current.timer);
+    if (pressRef.current) { clearTimeout(pressRef.current.timer); clearTimeout(pressRef.current.cue); delete pressRef.current.article?.dataset.pressing; }
     pressRef.current = undefined;
   }
 
@@ -101,7 +101,8 @@ export function useMessageMenu({ textForMessage, notify, ...options }: MessageMe
       if (!message) return;
       setSelectableId(undefined);
       const { clientX: x, clientY: y } = event;
-      pressRef.current = { x, y, timer: setTimeout(() => openMenu(message, x, y), LONG_PRESS_MS) };
+      const article = event.target instanceof Element ? event.target.closest<HTMLElement>('article[data-message-id]') ?? undefined : undefined;
+      pressRef.current = { x, y, article, cue: setTimeout(() => { if (article && event.pointerType === 'touch') article.dataset.pressing = ''; }, 150), timer: setTimeout(() => { cancelPress(); openMenu(message, x, y); }, LONG_PRESS_MS) };
     },
     onPointerMove(event: ReactPointerEvent<HTMLDivElement>) {
       const press = pressRef.current;
@@ -236,7 +237,7 @@ function readSessionId(value: unknown) {
 }
 
 const styles = stylex.create({
-  menu: { position: 'fixed', inset: 'auto', margin: 0, width: 'min(240px, calc(100vw - 16px))', padding: 6, borderWidth: 1, borderStyle: 'solid', borderColor: tokens.border, borderRadius: 22, backgroundColor: tokens.surface, color: tokens.text, boxShadow: '0 8px 32px rgb(0 0 0 / .22)', overflowY: 'auto' },
+  menu: { position: 'fixed', inset: 'auto', margin: 0, width: 'min(240px, calc(100vw - 16px))', padding: 6, borderWidth: 1, borderStyle: 'solid', borderColor: tokens.glassBorder, borderRadius: 16, backgroundColor: 'color-mix(in srgb, var(--surface) 86%, transparent)', backdropFilter: 'blur(24px) saturate(180%)', WebkitBackdropFilter: 'blur(24px) saturate(180%)', color: tokens.text, boxShadow: '0 8px 32px rgb(0 0 0 / .22)', overflowY: 'auto' },
   item: { display: 'flex', alignItems: 'center', gap: 14, width: '100%', minHeight: 48, padding: '0 14px', borderWidth: 0, borderRadius: 16, fontFamily: tokens.font, fontSize: '1rem', color: tokens.text, backgroundColor: { default: 'transparent', ':hover': tokens.hover }, textAlign: 'left' },
   editor: { width: '100%', minHeight: 132, resize: 'vertical', lineHeight: 1.5 },
 });

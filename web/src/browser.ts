@@ -30,11 +30,19 @@ export type BrowserLibraryItem = {
   detail?: string
 }
 
+export function parseUrl(value: string, base?: string) {
+  try { return new URL(value, base) } catch { return undefined }
+}
+
 export function getWebsiteUrl(value: string) {
-  try {
-    const url = new URL(value.trim())
-    if (url.protocol === "https:" || url.protocol === "http:") return url.href
-  } catch { }
+  const url = parseUrl(value)
+  if (!url) return
+  if (url.protocol === "https:" || url.protocol === "http:") return url.href
+}
+
+/** Keeps tab metadata on a single line inside a quoted prompt or Markdown reference. */
+export function escapeTabField(value: string) {
+  return value.replace(/[\\"()[\]]/g, "\\$&").replace(/\r\n|[\r\n]/g, "\\n")
 }
 
 export function isTabResponse(value: unknown): value is { tabs: BrowserTab[] } {

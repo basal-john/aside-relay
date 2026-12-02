@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import {
+  escapeTabField,
   getBrowserStreamUrl,
   getWebsiteUrl,
   isTabResponse,
@@ -12,6 +13,11 @@ import {
   GENERIC_ERROR_MESSAGE,
   formatRequestError,
 } from '../../web/src/errors.ts'
+
+test('tab titles and URLs keep quoted and Markdown delimiters on one prompt line', () => {
+  assert.equal(escapeTabField('Docs "A"] (v2)\\notes\r\nnext'), String.raw`Docs \"A\"\] \(v2\)\\notes\nnext`)
+  assert.equal(escapeTabField('https://example.test/a)b?q=x'), String.raw`https://example.test/a\)b?q=x`)
+})
 
 test('website links only expose HTTP and HTTPS destinations', () => {
   assert.equal(getWebsiteUrl('https://example.com/path?q=one two'), 'https://example.com/path?q=one%20two')

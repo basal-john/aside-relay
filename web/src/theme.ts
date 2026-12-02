@@ -27,13 +27,13 @@ export function applyTheme(theme: Theme, appearance = loadAppearance()) {
   root.style.colorScheme = theme;
   document.body.style.backgroundColor = background;
   document.querySelector('meta[name="color-scheme"]')?.setAttribute('content', theme);
-  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', background);
+  document.querySelectorAll('meta[name="theme-color"]').forEach(meta => { meta.setAttribute('content', background); meta.removeAttribute('media'); });
 }
 
 export type ThemeMode = Theme | 'system';
 export const APPEARANCE_STORAGE_KEY = 'asideRelayAppearance';
-export const DEFAULT_ACCENT = '#a34dff';
-export const ACCENT_COLORS = [DEFAULT_ACCENT, '#3a83f7', '#00a240', '#f0b429', '#f97316', '#ef476f', '#00a6a6', '#888888'];
+export const DEFAULT_ACCENT = { light: '#111111', dark: '#ffffff' };
+export const ACCENT_COLORS = ['#a34dff', '#3a83f7', '#00a240', '#f0b429', '#f97316', '#ef476f', '#00a6a6', '#888888'];
 export const UI_FONTS = [
   { id: 'wanted-sans', name: 'Wanted Sans', family: '"Wanted Sans Variable", "Wanted Sans", sans-serif' },
   { id: 'system', name: 'System', family: 'system-ui, -apple-system, sans-serif' },
@@ -54,11 +54,12 @@ export type Appearance = {
   lightPreset: string; darkPreset: string; accent: string;
   uiFont: string; contentFont: string; codeFont: string;
 };
-const DEFAULT_APPEARANCE: Appearance = { lightPreset: 'relay', darkPreset: 'relay', accent: '', uiFont: 'wanted-sans', contentFont: 'wanted-sans', codeFont: 'd2coding' };
+const DEFAULT_APPEARANCE: Appearance = { lightPreset: 'relay', darkPreset: 'relay', accent: '', uiFont: 'system', contentFont: 'system', codeFont: 'd2coding' };
 
 export function loadThemeMode(): ThemeMode {
   try {
     const value = localStorage.getItem(THEME_STORAGE_KEY);
+    if (value === null && window.__ASIDE_NATIVE_IOS__) return 'dark';
     return value === 'dark' || value === 'system' ? value : 'light';
   } catch { return 'light'; }
 }
@@ -71,7 +72,11 @@ export function loadAppearance(): Appearance {
   try {
     const value: unknown = JSON.parse(localStorage.getItem(APPEARANCE_STORAGE_KEY) ?? '{}');
     if (!value || typeof value !== 'object') return { ...DEFAULT_APPEARANCE };
-    const preset = (key: 'lightPreset' | 'darkPreset', scheme: Theme) => THEME_PRESETS.some(item => item.id === Reflect.get(value, key) && item.scheme === scheme) ? String(Reflect.get(value, key)) : 'relay';
+    const preset = (key: 'lightPreset' | 'darkPreset', scheme: Theme) => {
+      const id = Reflect.get(value, key);
+      if (scheme === 'dark' && id === 'relay-wallpaper') return id;
+      return THEME_PRESETS.some(item => item.id === id && item.scheme === scheme) ? String(id) : 'relay';
+    };
     const font = (key: 'uiFont' | 'contentFont' | 'codeFont', choices: readonly { id: string }[]) => choices.some(item => item.id === Reflect.get(value, key)) ? String(Reflect.get(value, key)) : DEFAULT_APPEARANCE[key];
     const accent = Reflect.get(value, 'accent');
     return { lightPreset: preset('lightPreset', 'light'), darkPreset: preset('darkPreset', 'dark'), accent: typeof accent === 'string' && /^#[\da-f]{6}$/i.test(accent) ? accent : '', uiFont: font('uiFont', UI_FONTS), contentFont: font('contentFont', UI_FONTS), codeFont: font('codeFont', CODE_FONTS) };
@@ -91,6 +96,7 @@ function applyAppearance(theme: Theme, appearance: Appearance) {
   const root = document.documentElement;
   const preset = THEME_PRESETS.find(item => item.id === (theme === 'light' ? appearance.lightPreset : appearance.darkPreset) && item.scheme === theme);
   const values: Record<string, string> = preset ? {
+    '--sheet': 'var(--surface)', '--tile': 'var(--bubble)',
     '--canvas': preset.background, '--text': preset.foreground,
     '--surface': 'color-mix(in srgb, var(--canvas) 94%, var(--text))',
     '--bubble': 'color-mix(in srgb, var(--canvas) 90%, var(--text))',
@@ -99,14 +105,15 @@ function applyAppearance(theme: Theme, appearance: Appearance) {
     '--hover': 'color-mix(in srgb, var(--canvas) 86%, var(--text))',
     '--control-border': 'var(--border)', '--glass': 'color-mix(in srgb, var(--surface) 85%, transparent)',
   } : {};
-  for (const key of ['--canvas', '--text', '--surface', '--bubble', '--muted', '--border', '--hover', '--control-border', '--glass']) root.style.removeProperty(key);
-  const accent = appearance.accent || preset?.accent || DEFAULT_ACCENT;
+  for (const key of ['--sheet', '--tile', '--canvas', '--text', '--surface', '--bubble', '--muted', '--border', '--hover', '--control-border', '--glass']) root.style.removeProperty(key);
+  const accent = appearance.accent || preset?.accent || DEFAULT_ACCENT[theme];
   values['--primary'] = accent;
   values['--primary-foreground'] = contrastForeground(accent);
   values['--font-sans'] = (UI_FONTS.find(font => font.id === appearance.uiFont) ?? UI_FONTS[0]).family;
   values['--font-content'] = (UI_FONTS.find(font => font.id === appearance.contentFont) ?? UI_FONTS[0]).family;
   values['--font-code'] = (CODE_FONTS.find(font => font.id === appearance.codeFont) ?? CODE_FONTS[0]).family;
   Object.entries(values).forEach(([name, value]) => root.style.setProperty(name, value));
+  root.dataset.wallpaper = theme === 'dark' && appearance.darkPreset === 'relay-wallpaper' ? 'on' : 'off';
   const fontIds = [...new Set([appearance.uiFont, appearance.contentFont, appearance.codeFont])].filter(id => !['system', 'system-mono', 'd2coding'].includes(id));
   root.dataset.fontStylesheets = JSON.stringify(fontIds.map(id => '/api/font/css/' + id));
   for (const id of fontIds) {

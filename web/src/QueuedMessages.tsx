@@ -106,7 +106,7 @@ export function QueuedBubble({ message, index, chat, isEditing, isAnotherEditing
 const styles = stylex.create({
   message: { display: 'flex', flexDirection: 'column', alignItems: 'flex-end', alignSelf: 'flex-end', minWidth: 0, maxWidth: '88%', gap: 8 },
   meta: { display: 'flex', alignItems: 'center', gap: 6, color: tokens.muted, fontSize: '0.8125rem', paddingRight: 3 },
-  menuTrigger: { display: 'grid', placeItems: 'center', width: 32, height: 32, borderWidth: 0, borderRadius: 12, padding: 0, color: tokens.muted, backgroundColor: { default: 'transparent', ':hover': tokens.hover } },
+  menuTrigger: { display: 'grid', placeItems: 'center', width: 44, height: 44, borderWidth: 0, borderRadius: 12, padding: 0, color: tokens.muted, backgroundColor: { default: 'transparent', ':hover': tokens.hover } },
   bubble: { backgroundColor: tokens.bubble, borderRadius: 24, padding: '12px 18px', minWidth: 0, maxWidth: '100%', fontSize: '1rem', lineHeight: 1.55, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' },
   editBubble: { width: 'min(540px, 100%)' },
   editInput: { display: 'block', width: '100%', maxHeight: 160, minHeight: 72, resize: 'none', padding: 0, borderWidth: 0, color: tokens.text, backgroundColor: 'transparent', fontFamily: tokens.font, fontSize: '1rem', lineHeight: 1.55, overflowWrap: 'anywhere' },
@@ -115,7 +115,7 @@ const styles = stylex.create({
   image: { width: 100, maxWidth: '100%', height: 100, objectFit: 'cover', borderRadius: 16 },
   file: { display: 'flex', alignItems: 'center', gap: 8, minHeight: 44, maxWidth: '100%', padding: '8px 10px', borderRadius: 12, color: tokens.text, backgroundColor: tokens.surface, overflowWrap: 'anywhere' },
   error: { margin: 0, fontSize: '0.8125rem', color: tokens.danger, overflowWrap: 'anywhere' },
-  menu: { position: 'fixed', inset: 'auto', margin: 0, width: 'min(268px, calc(100vw - 16px))', padding: 8, borderWidth: 1, borderStyle: 'solid', borderColor: tokens.border, borderRadius: 24, backgroundColor: tokens.surface, color: tokens.text, boxShadow: '0 10px 40px rgb(0 0 0 / .24)', overflowY: 'auto', overflowX: 'hidden' },
+  menu: { position: 'fixed', inset: 'auto', margin: 0, width: 'min(268px, calc(100vw - 16px))', padding: 8, borderWidth: 1, borderStyle: 'solid', borderColor: tokens.glassBorder, borderRadius: 16, backgroundColor: 'color-mix(in srgb, var(--surface) 86%, transparent)', backdropFilter: 'blur(24px) saturate(180%)', WebkitBackdropFilter: 'blur(24px) saturate(180%)', color: tokens.text, boxShadow: '0 10px 40px rgb(0 0 0 / .24)', overflowY: 'auto', overflowX: 'hidden' },
   menuTitle: { margin: '4px 12px 8px', maxWidth: '100%', overflow: 'hidden', whiteSpace: 'nowrap', textOverflow: 'ellipsis', color: tokens.muted, fontSize: '0.8125rem' },
   menuItem: { display: 'flex', alignItems: 'center', gap: 14, width: '100%', minHeight: 48, padding: '0 12px', borderWidth: 0, borderRadius: 16, fontFamily: tokens.font, fontSize: '1rem', color: tokens.text, backgroundColor: { default: 'transparent', ':hover': tokens.hover }, textAlign: 'left' },
   danger: { color: tokens.danger },

@@ -1,14 +1,19 @@
 import type { Page, Route } from '@playwright/test';
 import type { BrowserControl } from '../../web/src/browser';
-import { BROWSER_TAB_ID, BROWSER_TAB_TITLE, BROWSER_TAB_URL, SESSION_A, expect, test } from './fixture';
+import { BROWSER_TAB_ID, BROWSER_TAB_TITLE, BROWSER_TAB_URL, SESSION_A, expect, isPhoneLayout, test } from './fixture';
+
+test.use({ serviceWorkers: 'block' });
 
 const CONTROL_ROUTE = `**/api/native/browser/tabs/${BROWSER_TAB_ID}/control?*`;
 
 async function openControlledTab(page: Page) {
   await page.goto(`/c/${SESSION_A}`);
-  await page.getByRole('button', { name: 'Expand browser preview', exact: true }).click();
+  if (await isPhoneLayout(page)) {
+    await page.locator('#header').getByRole('button', { name: 'Open browser' }).click();
+    await page.getByRole('dialog', { name: 'Browser', exact: true }).locator(`[data-browser-tab="${BROWSER_TAB_ID}"]`).click();
+  } else await page.getByRole('button', { name: 'Expand browser preview', exact: true }).click();
   const browser = page.getByRole('dialog', { name: 'Browser', exact: true });
-  await expect(browser.getByRole('heading', { name: BROWSER_TAB_TITLE })).toBeVisible();
+  await expect(browser.getByRole('button', { name: 'Edit website address' })).toHaveText(BROWSER_TAB_TITLE);
   return browser;
 }
 
@@ -38,6 +43,7 @@ test('opening a PiP tab enables direct page clicks and text input immediately', 
   if (click.action !== 'click') throw new Error('Expected a page click.');
   expect(Math.abs(click.x - .5)).toBeLessThan(.01);
   expect(Math.abs(click.y - .5)).toBeLessThan(.01);
+  await browser.getByRole('button', { name: 'Switch to Type in page' }).click();
   await browser.getByRole('textbox', { name: 'Text to type in browser' }).fill('직접 입력');
   await browser.getByRole('button', { name: 'Type', exact: true }).click();
   await expect.poll(() => commands).toContainEqual({ action: 'type', text: '직접 입력' });
@@ -90,6 +96,7 @@ test('sleeping tabs expose their state without accepting page input', async ({ p
   const browser = await openControlledTab(page);
   await expect(browser.getByText('This tab is asleep', { exact: true })).toBeVisible();
   await expect(browser.getByRole('button', { name: 'Control browser page', exact: true })).toHaveCount(0);
+  await browser.getByRole('button', { name: 'Edit website address' }).click();
   await expect(browser.getByRole('button', { name: 'Go to address', exact: true })).toBeDisabled();
   expect(commands).toEqual([]);
 });
@@ -100,11 +107,15 @@ test('the selected control view receives finite snapshots without relying on a s
     shots += 1;
     await route.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="320" height="240"><rect width="320" height="240" fill="blue"/></svg>' });
   });
-  await page.goto(`/c/${SESSION_A}`);
+  if (test.info().project.name === 'mobile-webkit') await openControlledTab(page);
+  else {
+    await page.goto(`/c/${SESSION_A}`);
+    await expect.poll(() => shots).toBeGreaterThan(0);
+    const before = shots;
+    await page.getByRole('button', { name: 'Expand browser preview', exact: true }).click();
+    await expect.poll(() => shots).toBeGreaterThan(before);
+  }
   await expect.poll(() => shots).toBeGreaterThan(0);
-  const before = shots;
-  await page.getByRole('button', { name: 'Expand browser preview', exact: true }).click();
-  await expect.poll(() => shots).toBeGreaterThan(before);
   const image = page.getByRole('dialog', { name: 'Browser', exact: true }).getByRole('img', { name: `Current view of ${BROWSER_TAB_TITLE}` });
   await expect(image).toHaveAttribute('src', /^blob:/);
 });
@@ -121,12 +132,14 @@ test('failed text delivery retains the draft and address navigation uses the sam
     return acceptControl(route);
   });
   const browser = await openControlledTab(page);
+  await browser.getByRole('button', { name: 'Switch to Type in page' }).click();
   const input = browser.getByRole('textbox', { name: 'Text to type in browser' });
   await expect(input).toBeVisible();
   await input.fill('Keep my draft');
   await browser.getByRole('button', { name: 'Type', exact: true }).click();
   await expect.poll(() => commands).toContainEqual({ action: 'type', text: 'Keep my draft' });
   await expect(input).toHaveValue('Keep my draft');
+  await browser.getByRole('button', { name: 'Edit website address' }).click();
   await browser.getByRole('textbox', { name: 'Website address' }).fill('  https://example.com/next  ');
   await browser.getByRole('button', { name: 'Go to address' }).click();
   await expect.poll(() => commands).toContainEqual({ action: 'navigate', url: 'https://example.com/next' });
@@ -136,7 +149,7 @@ test('browser page control is permanent without a view-only toggle', async ({ pa
   const browser = await openControlledTab(page);
   await expect(browser.getByRole('button', { name: 'Control', exact: true })).toHaveCount(0);
   await expect(browser.getByRole('button', { name: 'Control browser page', exact: true })).toBeVisible();
-  await expect(browser.getByRole('textbox', { name: 'Text to type in browser' })).toBeVisible();
+  await expect(browser.getByRole('textbox', { name: 'Instructions for this tab' })).toBeVisible();
 });
 
 test('fullscreen controls the selected page while ordinary scrolling leaves local zoom unchanged', async ({ page, isMobile }) => {

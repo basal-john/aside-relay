@@ -1,27 +1,30 @@
-import { APP_NAME } from './brand';
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { VirtuosoHandle } from 'react-virtuoso';
 import * as stylex from '@stylexjs/stylex';
-import { ArrowDown, Check, CircleAlert, Ellipsis, Menu, SquarePen, X } from 'lucide-react';
+import { ArrowDown, Check, ChevronDown, CircleAlert, PanelLeft, SquarePen, WifiOff, X } from 'lucide-react';
 import { AnimatePresence, MotionConfig, motion, usePresence, useReducedMotion } from 'motion/react';
-import { useChat } from './chat';
+import { getRouteSessionId, panelsByPath, useChat, type Panel } from './chat';
+import { readComposerDraft, saveComposerDraft } from './composerDraft';
 import { isRecord } from './responses';
 import { usePushNotifications } from './notifications';
 import type { ChatSession, Toast, RunOptions } from './types';
+import portraitUrl from './assets/saul-goodman-noir-ink.webp';
 import { tokens } from './tokens.stylex';
 import { Sidebar } from './Sidebar';
-import { Composer } from './Composer';
+import { Composer, type Starter } from './Composer';
 import { Button } from './Button';
 import { Dialog, DialogActions, DialogDescription } from './Dialog';
 import { BrowserLive } from './BrowserLive';
 import { BrowserPanel } from './BrowserPanel';
 import { ImagePreview } from './ImagePreview';
 import { Settings } from './Settings';
+import { ModelSheet, modelLabel, modelName, useModelSelection } from './ModelPicker';
+import { useIsPhone } from './TabBar';
 import { SessionWorkspace, type SessionWorkspaceState } from './SessionWorkspace';
 import { RenameConversation, SessionMenu, type SessionMenuTarget } from './SessionMenu';
 import { applyTheme, loadThemeMode, resolveTheme, loadAppearance, APPEARANCE_STORAGE_KEY, type Appearance, type ThemeMode, THEME_STORAGE_KEY, applyTextSize, loadTextSize, TEXT_SIZE_STORAGE_KEY, type Theme } from './theme';
-import { ICON_STROKE, SESSION_MENU_LABEL, DELETE_CONVERSATION_TITLE, OPEN_DIALOG_SELECTOR, Sheet, DialogBackdropReset, IconButton, focusDialogSurface, resolveDialogReturnFocus, trapDialogFocus, styles as ui } from './ui';
+import { ICON_STROKE, SESSION_MENU_LABEL, DELETE_CONVERSATION_TITLE, OPEN_DIALOG_SELECTOR, Sheet, DialogBackdropReset, IconButton, BrowserIcon, focusDialogSurface, resolveDialogReturnFocus, trapDialogFocus, styles as ui } from './ui';
 
 const Messages = lazy(() => import('./Messages').then(module => ({ default: module.Messages })));
 const Workspace = lazy(() => import('./Workspace').then(module => ({ default: module.Workspace })));
@@ -35,8 +38,61 @@ const latestMessage = { index: 'LAST', align: 'end' } as const;
 const SWIPE_AXIS_THRESHOLD = 10;
 const DRAWER_SWIPE_DISTANCE = 48;
 const HORIZONTAL_GESTURE_RATIO = 1.25;
-type Panel = 'settings' | 'browser' | 'workspace' | 'files';
-const panelsByPath: Record<string, Panel | undefined> = { '/settings': 'settings', '/tabs': 'browser', '/workspace': 'workspace', '/files': 'files' };
+const RESUME_BLANK_AFTER_MS = 2 * 60_000;
+const NOTIFICATION_OPEN_GRACE_MS = 5_000;
+const OFFLINE_BANNER_DELAY_MS = 2_000;
+type StarterCard = { title: string; text: string; skill?: string };
+const WORK_STARTERS: StarterCard[] = [
+  { title: 'Slack', text: 'Handle this Slack message or thread: ' },
+  { title: 'Daily brief', text: 'Brief me for the Daily', skill: 'basal-brief' },
+  { title: '1:1', text: '', skill: 'one-on-one-prep' },
+  { title: 'Meetings', text: 'Action items and Slack drafts from my meeting with ', skill: 'meeting-actions' },
+];
+const PERSONAL_STARTERS: StarterCard[] = [
+  { title: 'Discord', text: 'Discord sweep', skill: 'discord-sweep' },
+  { title: 'Trakt', text: '', skill: 'tweakstreams-jellyfin' },
+  { title: 'Review link', text: 'Review this link: ' },
+  { title: 'Device code', text: 'Approve this device code: ' },
+];
+
+function recentTicket(sessions: ChatSession[]) {
+  const recent = sessions.filter(session => !session.archived).sort((a, b) => b.mtime - a.mtime);
+  const candidates = [...recent.filter(session => session.status === 'running'), ...recent.slice(0, 5)];
+  for (const session of candidates) {
+    const key = session.title.match(/\b[A-Z][A-Z0-9]+-\d+\b/)?.[0];
+    if (key) return key;
+  }
+}
+
+function scheduledSet() {
+  const now = new Date();
+  return now.getDay() >= 1 && now.getDay() <= 5 && now.getHours() >= 8 && now.getHours() < 17 ? 'Work' : 'Personal';
+}
+
+function StarterCards({ sessions, onChoose }: { sessions: ChatSession[]; onChoose: (card: StarterCard) => void }) {
+  const [scheduled, setScheduled] = useState(scheduledSet);
+  useEffect(() => {
+    let timer: number;
+    function update() {
+      window.clearTimeout(timer);
+      setScheduled(scheduledSet());
+      const nextHour = new Date();
+      nextHour.setHours(nextHour.getHours() + 1, 0, 0, 0);
+      timer = window.setTimeout(update, nextHour.getTime() - Date.now());
+    }
+    update();
+    document.addEventListener('visibilitychange', update);
+    return () => { window.clearTimeout(timer); document.removeEventListener('visibilitychange', update); };
+  }, []);
+  const ticket = recentTicket(sessions);
+  const scheduledCards = scheduled === 'Work' ? WORK_STARTERS : PERSONAL_STARTERS;
+  const cards = ticket ? [{ title: ticket, text: `Continue on ${ticket}: ` }, ...scheduledCards] : scheduledCards;
+  return <div role="group" aria-label="Starter prompts" {...stylex.props(styles.starters)}>
+    {cards.slice(0, 4).map(card => <button key={card.title} type="button" {...stylex.props(styles.starter)} onClick={() => onChoose(card)}>
+      <span {...stylex.props(styles.pill)}>{card.title}</span>
+    </button>)}
+  </div>;
+}
 
 export function App() {
   const chat = useChat();
@@ -48,6 +104,7 @@ export function App() {
   const [announcement, setAnnouncement] = useState('');
   const announcedRunRef = useRef({ sessionId: chat.sessionId, isRunning: false });
   const [isDrawer, setDrawer] = useState(false);
+  const drawerInstantRef = useRef(false);
   const [menuSession, setMenuSession] = useState<SessionMenuTarget>();
   const [renameTarget, setRenameTarget] = useState<Pick<ChatSession, 'id' | 'title'>>();
   const [panel, setPanel] = useState<Panel | undefined>(() => panelsByPath[location.pathname]);
@@ -59,8 +116,31 @@ export function App() {
   const [isStartingSidechat, setStartingSidechat] = useState(false);
   const [browserTarget, setBrowserTarget] = useState<string>();
   const [deleteTarget, setDeleteTarget] = useState<Pick<ChatSession, 'id' | 'title'>>();
+  const [clearConfirm, setClearConfirm] = useState(false);
+  const [isClearing, setClearing] = useState(false);
   const [zoom, setZoom] = useState<string>();
-  const [draft, setDraft] = useState(''); const [revision, setRevision] = useState(0);
+  const [draft, setDraft] = useState(() => readComposerDraft(chat.sessionId));
+  const draftBootRef = useRef({ sessionId: chat.sessionId, ready: false });
+  useLayoutEffect(() => {
+    if (!chat.isReady) return;
+    if (!draftBootRef.current.ready) {
+      draftBootRef.current.ready = true;
+      if (draftBootRef.current.sessionId !== chat.sessionId) {
+        setDraft('');
+        saveComposerDraft(chat.sessionId, '');
+        return;
+      }
+    }
+    saveComposerDraft(chat.sessionId, runOptions?.mode === 'incognito' ? '' : draft);
+  }, [chat.isReady, chat.sessionId, draft, runOptions?.mode]);
+  const [starter, setStarter] = useState<Starter>();
+  const [isOffline, setOffline] = useState(false);
+  const isDisconnected = chat.isReady && !chat.isConnected && !chat.authError;
+  useEffect(() => {
+    if (!isDisconnected) { setOffline(false); return; }
+    const timer = window.setTimeout(() => setOffline(true), OFFLINE_BANNER_DELAY_MS);
+    return () => window.clearTimeout(timer);
+  }, [isDisconnected]); const [revision, setRevision] = useState(0);
   const [isKeyboardOpen, setKeyboardOpen] = useState(false);
   const [localToasts, setLocalToasts] = useState<Toast[]>([]);
   const localToastIdRef = useRef(0);
@@ -70,6 +150,9 @@ export function App() {
   const headerRef = useRef<HTMLElement>(null);
   const effectiveFilesSessionId = filesSessionId ?? chat.sessionId;
   const sessionTitle = chat.sessions.find(session => session.id === chat.sessionId)?.title || (chat.sessionId ? 'Conversation' : 'New chat');
+  const hasSessionMenu = !!chat.sessionId && !chat.authError;
+  const hasConversation = !!(chat.sessionId || chat.messages.length || chat.pendingPrompt !== undefined || chat.isRunning || chat.liveAssistant?.text);
+  const headerStatus = runOptions?.mode === 'incognito' && !chat.sessionId ? 'Incognito' : workspaceState && workspaceState.sessionId === chat.sessionId && workspaceState.suspension ? workspaceState.suspension.title : chat.isRunning ? 'Working…' : workspaceState?.sessionId === chat.sessionId && workspaceState?.status === 'errored' ? 'Task failed' : '';
   const toasts = [...chat.toasts, ...localToasts].sort((first, second) => first.createdAt - second.createdAt);
 
   function changeAtBottom(isAtBottom: boolean) { setCanJump(!isAtBottom); }
@@ -78,6 +161,12 @@ export function App() {
     const id = `local:${++localToastIdRef.current}`; setLocalToasts(current => [...current, { id, createdAt: Date.now(), message, tone: kind }]);
   }, []);
   const notifications = usePushNotifications(chat, notify);
+  const modelSelection = useModelSelection(chat, notify, starter);
+  const [isChoosingModel, setChoosingModel] = useState(false);
+  const chooseModel = () => { modelSelection.reload(); setChoosingModel(true); };
+  const isPhone = useIsPhone();
+  const resumeStateRef = useRef({ hasSession: false, hasDraft: false, hasPanel: false, notificationOpenedAt: 0 });
+  useEffect(() => { Object.assign(resumeStateRef.current, { hasSession: !!chat.sessionId, hasDraft: !!draft.trim(), hasPanel: !!panel }); }, [chat.sessionId, draft, panel]);
   const dismissToast = useCallback((id: string) => { chat.dismissToast(id); setLocalToasts(current => current.filter(toast => toast.id !== id)); }, [chat.dismissToast]);
   function changeTextSize(size: number) {
     applyTextSize(size); setTextSize(size);
@@ -102,11 +191,50 @@ export function App() {
     media.addEventListener('change', update);
     return () => media.removeEventListener('change', update);
   }, [themeMode, appearance]);
-  function newChat() { chat.newChat(); setRunOptions(undefined); setDraft(''); setRevision(value => value + 1); setDrawer(false); setMenuSession(undefined); changeAtBottom(true); }
+  const newChatRef = useRef<() => void>(() => undefined);
+  useEffect(() => { newChatRef.current = newChat; });
+  useEffect(() => {
+    function openSharedPrompt() {
+      if (location.pathname !== '/' || !location.hash.startsWith('#prompt=')) return;
+      const prompt = new URLSearchParams(location.hash.slice(1)).get('prompt');
+      history.replaceState(history.state, '', location.pathname + location.search);
+      if (!prompt?.trim()) return;
+      newChatRef.current();
+      setDraft(prompt);
+    }
+    openSharedPrompt();
+    window.addEventListener('hashchange', openSharedPrompt);
+    return () => window.removeEventListener('hashchange', openSharedPrompt);
+  }, []);
+  function newChat() { chat.newChat(); setRunOptions(undefined); setStarter(undefined); setDraft(''); setRevision(value => value + 1); setDrawer(false); setMenuSession(undefined); changeAtBottom(true); }
+  async function clearChatMessages() {
+    if (!chat.sessionId || isClearing) return;
+    setClearing(true);
+    try {
+      await chat.request(`/api/native/sessions/${encodeURIComponent(chat.sessionId)}/command`, {
+        method: 'POST', body: JSON.stringify({ command: 'clear-messages' }),
+      });
+      setClearConfirm(false);
+      await chat.refreshMessages();
+      notify('Chat cleared.', 'success');
+    } catch { notify('Could not clear this chat.', 'error'); }
+    finally { setClearing(false); }
+  }
   function newIncognitoChat() { newChat(); setRunOptions({ mode: 'incognito' }); }
-  function openSession(id: string) { void chat.openSession(id); setRunOptions(undefined); setDraft(''); setRevision(value => value + 1); setDrawer(false); setMenuSession(undefined); changeAtBottom(true); }
-  function openPanel(next: Panel, targetId?: string) { const sessionId = targetId ?? chat.sessionId; const path = next === 'browser' ? '/tabs' : next === 'files' && sessionId ? '/files?session=' + encodeURIComponent(sessionId) : '/' + next; setBrowserTarget(next === 'browser' ? targetId : undefined); if (next === 'files') setFilesSessionId(sessionId); setPanel(next); setDrawer(false); if (panel) history.replaceState({ panel: next }, '', path); else history.pushState({ panel: next }, '', path); }
+  function openSession(id: string) { void chat.openSession(id); setRunOptions(undefined); setStarter(undefined); setDraft(''); setRevision(value => value + 1); setDrawer(false); setMenuSession(undefined); changeAtBottom(true); }
+  function openPanel(next: Panel, targetId?: string) {
+    const sessionId = targetId ?? chat.sessionId;
+    const path = next === 'browser' ? '/tabs' : next === 'files' && sessionId ? '/files?session=' + encodeURIComponent(sessionId) : '/' + next;
+    const state = { panel: next, sessionId: chat.sessionId };
+    setBrowserTarget(next === 'browser' ? targetId : undefined);
+    if (next === 'files') setFilesSessionId(sessionId);
+    setPanel(next);
+    setDrawer(false);
+    if (panel) history.replaceState(state, '', path);
+    else history.pushState(state, '', path);
+  }
   function closePanel() { setPanel(undefined); setBrowserTarget(undefined); history.replaceState({}, '', chat.sessionId ? '/c/' + encodeURIComponent(chat.sessionId) : '/'); }
+  function prefill(text: string) { setDraft(text); requestAnimationFrame(() => { const area = document.querySelector<HTMLTextAreaElement>('#draft'); area?.focus({ preventScroll: true }); area?.setSelectionRange(text.length, text.length); }); }
   function composeContext({ text }: { messageId: string; text: string }) { setDraft(current => `${text.split('\n').map(line => '> ' + line).join('\n')}\n\n${current}`); requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>('#draft')?.focus({ preventScroll: true })); }
   function askSidechat(context: { messageId: string; text: string }) { setSidechatPrompt(''); setSidechat(context); }
   async function startSidechat() {
@@ -142,7 +270,7 @@ export function App() {
       swipe = undefined;
       const target = event.target;
       if (event.touches.length !== 1 || !(target instanceof Element) || !matchMedia('(max-width: 820px)').matches) return;
-      if (target.closest('input, textarea, select, [contenteditable="true"], [data-selectable="true"], [aria-label="Live browser preview"], [popover]') || horizontalScroller(target)) return;
+      if (target.closest('input, textarea, select, [contenteditable="true"], [data-selectable="true"], [aria-label="Live browser preview"], [popover], [data-swipe-row]') || horizontalScroller(target)) return;
       const dialog = target.closest('dialog, [data-app-dialog]');
       if (dialog ? dialog.getAttribute('aria-label') !== 'Conversation menu' : !target.closest('main[aria-label="Chat"]')) return;
       const touch = event.touches[0];
@@ -197,8 +325,32 @@ export function App() {
     };
   }, [isDrawer]);
   useEffect(() => {
-    const onPop = () => { setPanel(panelsByPath[location.pathname]); setFilesSessionId(new URLSearchParams(location.search).get('session') ?? undefined); setDrawer(false); setMenuSession(undefined); setDraft(''); setRevision(value => value + 1); changeAtBottom(true); };
+    const onPop = () => {
+      setPanel(panelsByPath[location.pathname]);
+      setFilesSessionId(new URLSearchParams(location.search).get('session') ?? undefined);
+      setDrawer(false);
+      setMenuSession(undefined);
+      if (getRouteSessionId() !== chat.sessionId) {
+        setStarter(undefined);
+        setDraft('');
+        setRevision(value => value + 1);
+      }
+      changeAtBottom(true);
+    };
     window.addEventListener('popstate', onPop); return () => window.removeEventListener('popstate', onPop);
+  }, [chat.sessionId]);
+  useEffect(() => {
+    let hiddenAt = document.visibilityState === 'hidden' ? Date.now() : 0;
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') { hiddenAt = Date.now(); return; }
+      const awayFor = hiddenAt ? Date.now() - hiddenAt : 0;
+      hiddenAt = 0;
+      const state = resumeStateRef.current;
+      if (awayFor < RESUME_BLANK_AFTER_MS || !state.hasSession || state.hasDraft || state.hasPanel || Date.now() - state.notificationOpenedAt < NOTIFICATION_OPEN_GRACE_MS) return;
+      newChatRef.current();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => document.removeEventListener('visibilitychange', onVisibility);
   }, []);
   useEffect(() => {
     if (!chat.isReady || !('serviceWorker' in navigator)) return;
@@ -211,6 +363,7 @@ export function App() {
       if (target.origin !== location.origin || !/^\/c\/[A-Za-z0-9]{12,32}$/.test(target.pathname)) return;
       if (location.pathname !== target.pathname) history.pushState({}, '', target.pathname);
       setPanel(undefined); setBrowserTarget(undefined); setDrawer(false); setMenuSession(undefined); setRenameTarget(undefined); setDeleteTarget(undefined); setZoom(undefined);
+      resumeStateRef.current.notificationOpenedAt = Date.now();
       openSession(target.pathname.slice(3));
       event.ports[0]?.postMessage(target.pathname);
     }
@@ -229,7 +382,7 @@ export function App() {
   useLayoutEffect(() => {
     const hasWorkspace = workspaceState?.sessionId === chat.sessionId && !!workspaceState && (workspaceState.agents.length > 0 || workspaceState.todos.length > 0 || workspaceState.outputs.length > 0 || !!workspaceState.summary);
     const hasSuspension = workspaceState?.sessionId === chat.sessionId && !!workspaceState?.suspension;
-    viewportRef.current?.style.setProperty('--workspace-height', `${(hasWorkspace ? 40 : 0) + (hasSuspension ? 44 : 0)}px`);
+    viewportRef.current?.style.setProperty('--workspace-height', `${(hasWorkspace ? 44 : 0) + (hasSuspension ? 44 : 0)}px`);
   }, [workspaceState, chat.sessionId]);
   useEffect(() => {
     const viewport = window.visualViewport;
@@ -248,8 +401,16 @@ export function App() {
       const isKeyboardVisible = hasDraftFocus && matchMedia('(pointer: coarse)').matches && expandedHeight - viewport.height > 150;
       setKeyboardOpen(isKeyboardVisible);
       if (isKeyboardVisible) {
-        root.style.height = viewport.height + 'px';
-        root.style.top = viewport.offsetTop + 'px';
+        // interactive-widget=resizes-content already shrinks the layout. Using only
+        // visualViewport.height then leaves a dead band above the keyboard. When the
+        // layout has not been panned (offsetTop ~ 0) and still ends below the visual
+        // viewport, fill to the layout bottom. Otherwise pin to the visual viewport.
+        const top = viewport.offsetTop;
+        const layoutBottom = window.innerHeight;
+        const vvBottom = top + viewport.height;
+        const fillLayout = top <= 0 && layoutBottom > vvBottom + 1;
+        root.style.top = `${top}px`;
+        root.style.height = `${fillLayout ? layoutBottom - top : viewport.height}px`;
       } else {
         root.style.removeProperty('height');
         root.style.removeProperty('top');
@@ -295,27 +456,43 @@ export function App() {
 
   return <MotionConfig reducedMotion="user"><div ref={viewportRef} {...stylex.props(styles.app)}><DialogBackdropReset />
     <div {...stylex.props(styles.desktopSidebar)}><Sidebar chat={chat} onNew={newChat} onNewIncognito={newIncognitoChat} onOpen={openSession} onSettings={() => openPanel('settings')} onBrowser={() => openPanel('browser')} onMenu={setMenuSession} /></div>
-    <main aria-label="Chat" {...stylex.props(styles.main)}>
+    <main aria-label="Chat" data-chat-main="" data-chat-view={hasConversation ? 'conversation' : 'start'} {...stylex.props(styles.main)}>
       <div className="sr-only" role="status" aria-atomic="true">{announcement}</div>
-      <header ref={headerRef} id="header" {...stylex.props(styles.header)}>
-        <div {...stylex.props(styles.headerLeft)}><span {...stylex.props(ui.glass, styles.mobileMenu)}><IconButton label="Open conversations" style={{ width: 40, height: 40 }} aria-haspopup="dialog" aria-expanded={isDrawer} onClick={() => setDrawer(true)}><Menu size={24} strokeWidth={ICON_STROKE} aria-hidden="true" /></IconButton></span><div {...stylex.props(styles.heading)}><span title={sessionTitle} {...stylex.props(styles.title)}>{sessionTitle}</span><span {...stylex.props(styles.subtitle)}>{runOptions?.mode === 'incognito' && !chat.sessionId ? 'Incognito' : workspaceState && workspaceState.sessionId === chat.sessionId && workspaceState.suspension ? workspaceState.suspension.title : chat.isRunning ? `${APP_NAME} · Working…` : workspaceState?.sessionId === chat.sessionId && workspaceState?.status === 'errored' ? `${APP_NAME} · Task failed` : APP_NAME}</span></div></div>
-        <div {...stylex.props(ui.glass, styles.headerActions)}><IconButton label="New chat" style={{ height: 40 }} onClick={newChat}><SquarePen size={23} strokeWidth={ICON_STROKE} aria-hidden="true" /></IconButton>{chat.sessionId && !chat.authError && <IconButton disabled={!chat.isReady || chat.isOpening} label={SESSION_MENU_LABEL} style={{ height: 40 }} aria-haspopup="menu" aria-expanded={menuSession?.id === chat.sessionId} onClick={event => { const id = chat.sessionId; if (menuSession) setMenuSession(undefined); else if (id) setMenuSession({ id, title: sessionTitle, anchor: event.currentTarget }); }}><Ellipsis aria-hidden="true" size={23} strokeWidth={ICON_STROKE} /></IconButton>}</div>
+      <header ref={headerRef} id="header" {...stylex.props(styles.header, hasSessionMenu && styles.conversationHeader)}>
+        <div {...stylex.props(styles.headerSide)}><span {...stylex.props(styles.mobileMenu)}><IconButton label="Open conversations" isGlass aria-haspopup="dialog" aria-expanded={isDrawer} onClick={() => { drawerInstantRef.current = false; setDrawer(true); }}><PanelLeft size={20} strokeWidth={ICON_STROKE} aria-hidden="true" /></IconButton></span></div>
+        <div {...stylex.props(styles.heading)}>
+          {hasSessionMenu && <>
+            <h1 className="sr-only">{sessionTitle}</h1>
+            <button type="button" title={SESSION_MENU_LABEL} aria-label={SESSION_MENU_LABEL} aria-haspopup="menu" aria-expanded={menuSession?.id === chat.sessionId} disabled={!chat.isReady || chat.isOpening} {...stylex.props(styles.titleButton, styles.sessionButton)} onClick={event => {
+              if (menuSession) setMenuSession(undefined);
+              else if (chat.sessionId) setMenuSession({ id: chat.sessionId, title: sessionTitle, anchor: event.currentTarget });
+            }}><span {...stylex.props(styles.title)}>{headerStatus || sessionTitle}</span></button>
+          </>}
+          <button type="button" aria-label={'Model, ' + modelLabel(modelSelection)} aria-haspopup="dialog" aria-expanded={isChoosingModel} disabled={!!chat.authError} {...stylex.props(styles.titleButton, hasSessionMenu ? styles.modelSubtitle : styles.homeModel)} onClick={chooseModel}>
+            <span {...stylex.props(hasSessionMenu ? styles.subtitle : styles.title)}>{hasSessionMenu ? modelLabel(modelSelection) : modelName(modelSelection) ?? 'Aside'}</span>
+            <ChevronDown size={12} strokeWidth={ICON_STROKE} aria-hidden="true" {...stylex.props(styles.titleChevron)} />
+          </button>
+          {!hasSessionMenu && headerStatus && <span {...stylex.props(styles.subtitle)}>{headerStatus}</span>}
+        </div>
+        <div {...stylex.props(styles.headerSide, styles.headerActions)}>{isPhone && <IconButton label="Open browser" isGlass aria-haspopup="dialog" onClick={() => openPanel('browser')}><BrowserIcon size={20} /></IconButton>}<IconButton label="New chat" isGlass onClick={newChat}><SquarePen size={19} strokeWidth={ICON_STROKE} aria-hidden="true" /></IconButton></div>
       </header>
       {chat.authError && <div role="alert" {...stylex.props(styles.notice)}><span>Connect to load your conversations.</span><button {...stylex.props(styles.noticeAction)} onClick={() => openPanel('settings')}>Settings</button></div>}
-      {chat.isReady && !chat.isConnected && !chat.authError && <div role="status" {...stylex.props(styles.connectionIndicator)}><span className="sr-only">Reconnecting…</span><motion.span aria-hidden="true" {...stylex.props(styles.connectionSpinner)} animate={shouldReduceMotion ? undefined : { rotate: 360 }} transition={{ duration: .8, repeat: Infinity, ease: 'linear' }} /></div>}
+      {isOffline && <div role="status" {...stylex.props(styles.offline)}><WifiOff size={16} strokeWidth={ICON_STROKE} aria-hidden="true" {...stylex.props(styles.offlineIcon)} /><span>Mac disconnected. Reconnecting…</span><motion.span aria-hidden="true" {...stylex.props(styles.connectionSpinner)} animate={shouldReduceMotion ? undefined : { rotate: 360 }} transition={{ duration: .8, repeat: Infinity, ease: 'linear' }} /></div>}
       <div {...stylex.props(styles.scrollRegion)}>
-        {chat.isOpening || !chat.isReady ? <ConversationLoading /> : chat.messages.length || chat.pendingPrompt !== undefined || chat.isRunning || chat.liveAssistant?.text ? <Suspense fallback={<ConversationLoading />}><Messages key={chat.sessionId} chat={chat} listRef={listRef} onAtBottomChange={changeAtBottom} notify={notify} onZoom={setZoom} onOpenSession={openSession} onComposeContext={composeContext} onAskSidechat={askSidechat} agentIds={workspaceState?.sessionId === chat.sessionId ? workspaceState?.agents.map(agent => agent.id) : undefined} /></Suspense> : <div {...stylex.props(styles.empty)}><h1 {...stylex.props(styles.emptyTitle)}>What’s on your mind?</h1></div>}
+        {chat.isOpening || !chat.isReady ? <ConversationLoading /> : hasConversation ? <Suspense fallback={<ConversationLoading />}><Messages key={chat.sessionId} chat={chat} listRef={listRef} onAtBottomChange={changeAtBottom} notify={notify} onZoom={setZoom} onOpenSession={openSession} onComposeContext={composeContext} onPrefill={prefill} onAskSidechat={askSidechat} agentIds={workspaceState?.sessionId === chat.sessionId ? workspaceState?.agents.map(agent => agent.id) : undefined} /></Suspense> : <div {...stylex.props(styles.empty)}><div {...stylex.props(styles.emptyCopy)}><img className="saul-portrait" src={portraitUrl} alt="" width={448} height={448} /><h1 {...stylex.props(styles.emptyTitle)}>Hey, this is Saul Goodman.</h1><p {...stylex.props(styles.emptySubtitle)}>Tell me what you want me to get done.</p></div>{!chat.authError && <StarterCards sessions={chat.sessions} onChoose={card => setStarter({ ...card, id: Date.now() })} />}</div>}
         <AnimatePresence>{canJump && !chat.isOpening && <motion.button key="jump" aria-label="Scroll to latest message" {...stylex.props(styles.jump, ui.glass)} initial={{ opacity: 0, scale: .86, y: 8 }} animate={{ opacity: 1, scale: 1, y: 0 }} exit={{ opacity: 0, scale: .9, y: 6 }} transition={{ duration: .16 }} whileTap={{ scale: .9 }} onClick={() => listRef.current?.scrollToIndex(latestMessage)}><ArrowDown size={19} strokeWidth={ICON_STROKE} /></motion.button>}</AnimatePresence>
-        {chat.sessionId && chat.isReady && !chat.isOpening && !chat.authError && <BrowserLive key={chat.sessionId} sessionId={chat.sessionId} request={chat.request} isBrowserOpen={panel === 'browser'} isVisible={!panel && !isDrawer && !menuSession && !deleteTarget && !zoom} onOpen={targetId => openPanel('browser', targetId)} />}
+        {!isPhone && chat.sessionId && chat.isReady && !chat.isOpening && !chat.authError && <BrowserLive key={chat.sessionId} sessionId={chat.sessionId} request={chat.request} isBrowserOpen={panel === 'browser'} isVisible={!panel && !isDrawer && !menuSession && !deleteTarget && !zoom} onOpen={targetId => openPanel('browser', targetId)} />}
       </div>
       {chat.isReady && !chat.isOpening && !chat.authError && <SessionWorkspace chat={chat} notify={notify} onOpenSession={openSession} onOutputs={() => openPanel('files')} onStateChange={setWorkspaceState} />}
-      <Composer runOptions={runOptions} chat={chat} onBrowser={() => openPanel('browser')} draft={draft} setDraft={setDraft} revision={revision} notify={notify} textSize={textSize} uiFont={appearance.uiFont} isKeyboardOpen={isKeyboardOpen} />
+      <Composer runOptions={runOptions} chat={chat} modelSelection={modelSelection} starter={starter} onBrowser={() => openPanel('browser')} draft={draft} setDraft={setDraft} revision={revision} notify={notify} textSize={textSize} uiFont={appearance.uiFont} isKeyboardOpen={isKeyboardOpen} onNewChat={newChat} onConfirmClear={() => setClearConfirm(true)} />
     </main>
-    <AnimatePresence>{isDrawer && <Drawer key="drawer" onClose={() => { setMenuSession(undefined); setDrawer(false); }}><Sidebar chat={chat} isDrawer onClose={() => { setMenuSession(undefined); setDrawer(false); }} onNew={newChat} onNewIncognito={newIncognitoChat} onOpen={openSession} onSettings={() => openPanel('settings')} onBrowser={() => openPanel('browser')} onMenu={setMenuSession} /></Drawer>}</AnimatePresence>
-    <AnimatePresence mode="wait">{panel === 'settings' ? <Dialog key="settings" title="Settings" onClose={closePanel}><Settings chat={chat} notifications={notifications} notify={notify} isDarkMode={theme === 'dark'} onThemeToggle={() => changeThemeMode(theme === 'light' ? 'dark' : 'light')} themeMode={themeMode} onThemeModeChange={changeThemeMode} appearance={appearance} onAppearanceChange={changeAppearance} textSize={textSize} onTextSizeChange={changeTextSize} onWorkspace={() => openPanel('workspace')} /></Dialog> : panel === 'browser' ? <Sheet key={`browser:${chat.sessionId ?? "new"}:${browserTarget ?? "all"}`} title="Browser" isWide onClose={closePanel}><BrowserPanel initialTargetId={browserTarget} sessionId={chat.sessionId} request={chat.request} notify={notify} onClose={closePanel} onStart={prompt => { closePanel(); if (!chat.sessionId) newChat(); setDraft(prompt); }} /></Sheet> : panel === 'workspace' ? <Suspense key="workspace" fallback={<Dialog title="Workspace & preferences" onClose={closePanel}><DialogDescription>Loading workspace…</DialogDescription></Dialog>}><Workspace chat={chat} notify={notify} onClose={closePanel} onOpenSession={id => { closePanel(); openSession(id); }} onNewProjectChat={projectId => { closePanel(); newChat(); setRunOptions({ projectId }); }} /></Suspense> : panel === 'files' && effectiveFilesSessionId ? <Suspense key={effectiveFilesSessionId} fallback={<Dialog title="Files & outputs" onClose={closePanel}><DialogDescription>Loading files…</DialogDescription></Dialog>}><Artifacts sessionId={effectiveFilesSessionId} request={chat.request} notify={notify} onZoom={setZoom} onClose={closePanel} /></Suspense> : undefined}</AnimatePresence>
-    {menuSession && !chat.authError && <SessionMenu key={menuSession.id} target={menuSession} chat={chat} onClose={() => setMenuSession(undefined)} notify={notify} onRename={setRenameTarget} onDelete={setDeleteTarget} onFiles={id => openPanel('files', id)} />}
+    <AnimatePresence>{isDrawer && <Drawer key="drawer" instantRef={drawerInstantRef} onClose={() => { setMenuSession(undefined); setDrawer(false); }}><Sidebar chat={chat} isDrawer onClose={() => { setMenuSession(undefined); setDrawer(false); }} onNew={newChat} onNewIncognito={newIncognitoChat} onOpen={openSession} onSettings={() => openPanel('settings')} onBrowser={() => openPanel('browser')} onWorkspace={() => openPanel('workspace')} onMenu={setMenuSession} onDelete={setDeleteTarget} /></Drawer>}</AnimatePresence>
+    <AnimatePresence>{panel === 'settings' ? <Dialog key="settings" title="Settings" onClose={closePanel}><Settings chat={chat} notifications={notifications} notify={notify} isDarkMode={theme === 'dark'} themeMode={themeMode} onThemeModeChange={changeThemeMode} appearance={appearance} onAppearanceChange={changeAppearance} textSize={textSize} onTextSizeChange={changeTextSize} onWorkspace={() => openPanel('workspace')} /></Dialog> : panel === 'browser' ? <Sheet key={`browser:${chat.sessionId ?? "new"}:${browserTarget ?? "all"}`} title="Browser" isWide onClose={closePanel}><BrowserPanel initialTargetId={browserTarget} sessionId={chat.sessionId} request={chat.request} notify={notify} onClose={closePanel} onStart={prompt => { closePanel();  if (!chat.sessionId) newChat(); setDraft(prompt); }} /></Sheet> : panel === 'workspace' ? <Suspense key="workspace" fallback={<Dialog title="Workspace & preferences" onClose={closePanel}><DialogDescription>Loading workspace…</DialogDescription></Dialog>}><Workspace chat={chat} notify={notify} onClose={closePanel} onOpenSession={id => { closePanel(); openSession(id); }} onNewProjectChat={projectId => { closePanel(); newChat(); setRunOptions({ projectId }); }} /></Suspense> : panel === 'files' && effectiveFilesSessionId ? <Suspense key={effectiveFilesSessionId} fallback={<Dialog title="Files & outputs" onClose={closePanel}><DialogDescription>Loading files…</DialogDescription></Dialog>}><Artifacts sessionId={effectiveFilesSessionId} request={chat.request} notify={notify} onZoom={setZoom} onClose={closePanel} /></Suspense> : undefined}</AnimatePresence>
+    {menuSession && !chat.authError && <SessionMenu key={menuSession.id} target={menuSession} chat={chat} onClose={() => setMenuSession(undefined)} notify={notify} onRename={setRenameTarget} onDelete={setDeleteTarget} onFiles={id => openPanel('files', id)} onModel={menuSession.id === chat.sessionId ? chooseModel : undefined} />}
+    <AnimatePresence>{isChoosingModel && <ModelSheet selection={modelSelection} disabled={!chat.isReady || chat.isOpening || chat.isSending || !!chat.authError} isRunning={chat.isRunning} onClose={() => setChoosingModel(false)} />}</AnimatePresence>
     <AnimatePresence>{sidechat && <Dialog key="sidechat" title="Ask in side chat" onClose={() => { if (!isStartingSidechat) setSidechat(undefined); }}><blockquote {...stylex.props(styles.sidechatQuote)}>{sidechat.text}</blockquote><label {...stylex.props(styles.sidechatLabel)}>Message<textarea autoFocus rows={3} value={sidechatPrompt} disabled={isStartingSidechat} onChange={event => setSidechatPrompt(event.currentTarget.value)} {...stylex.props(ui.field)} /></label><DialogActions><Button disabled={isStartingSidechat} onClick={() => setSidechat(undefined)}>Cancel</Button><Button variant="primary" disabled={isStartingSidechat || !sidechatPrompt.trim()} onClick={() => { void startSidechat(); }}>{isStartingSidechat ? 'Starting…' : 'Send'}</Button></DialogActions></Dialog>}</AnimatePresence>
     <AnimatePresence>{renameTarget && <RenameConversation key={renameTarget.id} session={renameTarget} chat={chat} onClose={() => setRenameTarget(undefined)} />}</AnimatePresence>
+    <AnimatePresence>{clearConfirm && <Dialog key="clear-chat" title="Clear chat?" initialFocus={() => document.querySelector<HTMLElement>('[data-app-dialog] button[data-cancel]')} onClose={() => { if (!isClearing) setClearConfirm(false); }}><DialogDescription>This will permanently delete all messages in this chat.</DialogDescription><DialogActions><Button data-cancel="" disabled={isClearing} onClick={() => setClearConfirm(false)}>Cancel</Button><Button variant="danger" disabled={isClearing} onClick={() => { void clearChatMessages(); }}>{isClearing ? 'Clearing…' : 'Clear'}</Button></DialogActions></Dialog>}</AnimatePresence>
     <AnimatePresence>{deleteTarget && <Dialog key={deleteTarget.id} title={DELETE_CONVERSATION_TITLE} initialFocus={() => document.querySelector<HTMLElement>('[data-app-dialog] button[data-cancel]')} onClose={() => setDeleteTarget(undefined)}><p {...stylex.props(styles.deleteTitle)}>{deleteTarget.title}</p><DialogDescription>This also deletes the original conversation and its files in Aside. This cannot be undone.</DialogDescription><DialogActions><Button data-cancel="" onClick={() => setDeleteTarget(undefined)}>Cancel</Button><Button variant="danger" onClick={() => { setDeleteTarget(undefined); setDrawer(false); void chat.deleteSession(deleteTarget.id); }}>Delete</Button></DialogActions></Dialog>}</AnimatePresence>
     <AnimatePresence>{zoom && <ImagePreview key={zoom} src={zoom} onClose={() => setZoom(undefined)} />}</AnimatePresence>
     <ToastStack toasts={toasts} onDismiss={dismissToast} />
@@ -368,11 +545,13 @@ function ToastStack({ toasts, onDismiss }: { toasts: Toast[]; onDismiss: (id: st
   })}</AnimatePresence></div>, portalTarget);
 }
 
-function Drawer({ children, onClose }: { children: React.ReactNode; onClose: () => void }) {
+function Drawer({ children, onClose, instantRef }: { children: React.ReactNode; onClose: () => void; instantRef: { current: boolean } }) {
+  const [isInstantOpen] = useState(() => instantRef.current);
   const ref = useRef<HTMLDialogElement>(null);
   const returnFocusRef = useRef<HTMLElement | null>(null); const closeRequestedRef = useRef(false); const shouldReduceMotion = useReducedMotion(); const [isPresent, safeToRemove] = usePresence();
   useLayoutEffect(() => { if (isPresent) closeRequestedRef.current = false; else ref.current?.close(); }, [isPresent]);
-  useEffect(() => { if (isPresent || !safeToRemove) return; const timer = window.setTimeout(safeToRemove, shouldReduceMotion ? 120 : 240); return () => window.clearTimeout(timer); }, [isPresent, safeToRemove, shouldReduceMotion]);
+  useEffect(() => { if (isPresent || !safeToRemove) return; const timer = window.setTimeout(safeToRemove, instantRef.current ? 0 : shouldReduceMotion ? 120 : 240); return () => window.clearTimeout(timer); }, [isPresent, safeToRemove, shouldReduceMotion, instantRef]);
+  const isInstant = isPresent ? isInstantOpen : instantRef.current;
   useLayoutEffect(() => {
     const dialog = ref.current; returnFocusRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     if (dialog && !dialog.open) { dialog.showModal(); focusDialogSurface(dialog); }
@@ -381,7 +560,7 @@ function Drawer({ children, onClose }: { children: React.ReactNode; onClose: () 
   function requestClose() { if (!isPresent || closeRequestedRef.current) return; closeRequestedRef.current = true; onClose(); }
   return <motion.dialog ref={ref} tabIndex={-1} data-motion-overlay="" style={{ pointerEvents: isPresent ? 'auto' : 'none' }} aria-label="Conversation menu" {...stylex.props(styles.drawer)} onKeyDown={trapDialogFocus} onCancel={event => { event.preventDefault(); requestClose(); }}>
     <motion.button type="button" tabIndex={-1} data-overlay-backdrop="" aria-label="Close conversation menu" {...stylex.props(styles.drawerBackdrop)} initial={{ opacity: 0 }} animate={{ opacity: isPresent ? 1 : 0 }} transition={{ duration: shouldReduceMotion ? .1 : .2 }} onClick={requestClose} />
-    <motion.div data-dialog-surface="" {...stylex.props(styles.drawerContent)} initial={shouldReduceMotion ? { opacity: 0 } : { x: -340 }} animate={isPresent ? shouldReduceMotion ? { opacity: 1 } : { x: 0 } : shouldReduceMotion ? { opacity: 0 } : { x: -340 }} transition={shouldReduceMotion ? { duration: .12 } : { duration: .22, ease: [0.22, 1, 0.36, 1] }}>{children}</motion.div>
+    <motion.div data-dialog-surface="" {...stylex.props(styles.drawerContent)} initial={isInstantOpen ? false : shouldReduceMotion ? { opacity: 0 } : { x: '-100%' }} animate={isPresent ? shouldReduceMotion ? { opacity: 1 } : { x: 0 } : isInstant ? { opacity: 1 } : shouldReduceMotion ? { opacity: 0 } : { x: '-100%' }} transition={isInstant ? { duration: 0 } : shouldReduceMotion ? { duration: .12 } : { duration: .22, ease: [0.22, 1, 0.36, 1] }}>{children}</motion.div>
   </motion.dialog>;
 }
 
@@ -391,31 +570,43 @@ const styles = stylex.create({
   app: { display: 'flex', width: '100%', height: '100dvh', overflow: 'hidden', position: 'fixed', top: 0, left: 0, color: tokens.text, backgroundColor: tokens.canvas },
   desktopSidebar: { width: 288, flexShrink: 0, height: '100%', borderRightWidth: 1, borderRightStyle: 'solid', borderRightColor: tokens.border, '@media (max-width: 820px)': { display: 'none' } },
   main: { display: 'flex', flexDirection: 'column', position: 'relative', height: '100%', minHeight: 0, minWidth: 0, flex: 1 },
-  header: { position: 'absolute', top: 0, left: 0, width: '100%', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, minHeight: 68, padding: 'calc(12px + env(safe-area-inset-top)) max(18px, env(safe-area-inset-right)) 12px max(18px, env(safe-area-inset-left))', backgroundImage: 'linear-gradient(to bottom, var(--canvas), color-mix(in srgb, var(--canvas) 80%, transparent) 60%, transparent)', backdropFilter: 'blur(10px)', zIndex: 3, pointerEvents: 'none' },
-  headerLeft: { display: 'flex', alignItems: 'center', gap: 12, minWidth: 0, flex: 1 },
-  heading: { display: 'flex', flexDirection: 'column', gap: 3, minWidth: 0 },
-  headerActions: { display: 'flex', alignItems: 'center', gap: 0, padding: 0, borderRadius: 28, flexShrink: 0, pointerEvents: 'auto' },
-  mobileMenu: { display: 'none', borderRadius: '50%', pointerEvents: 'auto', '@media (max-width: 820px)': { display: 'inline-flex' } },
-  title: { fontSize: '.9375rem', lineHeight: 1.25, fontWeight: 650, letterSpacing: '-.2px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' },
-  subtitle: { color: tokens.muted, fontSize: '.75rem', lineHeight: 1.25, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' },
+  header: { position: 'absolute', top: 0, left: 0, width: '100%', display: 'grid', gridTemplateColumns: 'minmax(96px, 1fr) minmax(0, auto) minmax(96px, 1fr)', alignItems: 'center', gap: 4, minHeight: 56, padding: 'calc(4px + env(safe-area-inset-top)) max(10px, env(safe-area-inset-right)) 4px max(10px, env(safe-area-inset-left))', backgroundColor: 'var(--header-bg, var(--canvas))', backdropFilter: 'var(--header-blur, blur(14px))', WebkitBackdropFilter: 'var(--header-blur, blur(14px))', borderBottomWidth: 1, borderBottomStyle: 'solid', borderBottomColor: 'var(--header-border, var(--border))', zIndex: 3 },
+  conversationHeader: { '@media (max-width: 420px)': { gridTemplateColumns: '44px minmax(0, 1fr) auto' } },
+  headerSide: { display: 'flex', alignItems: 'center', minWidth: 0 },
+  heading: { display: 'flex', flexDirection: 'column', alignItems: 'center', minWidth: 0 },
+  headerActions: { justifyContent: 'flex-end', gap: 4 },
+  titleButton: { display: 'flex', alignItems: 'center', gap: 4, maxWidth: '100%', minWidth: 0, minHeight: 44, padding: '0 8px', borderWidth: 0, borderRadius: 12, backgroundColor: { default: 'transparent', ':hover': tokens.hover }, color: tokens.text, fontFamily: tokens.font },
+  titleChevron: { color: tokens.muted, flexShrink: 0 },
+  homeModel: { borderRadius: 999 },
+  sessionButton: { alignItems: 'flex-end', paddingBottom: 2 },
+  modelSubtitle: { alignItems: 'flex-start', paddingTop: 2 },
+  title: { margin: 0, maxWidth: '100%', fontSize: '1.0625rem', fontWeight: 650, letterSpacing: '-.2px', lineHeight: 1.3, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' },
+  mobileMenu: { display: 'none', '@media (max-width: 820px)': { display: 'inline-flex' } },
+  subtitle: { color: tokens.muted, fontSize: '.75rem', lineHeight: 1.2, marginTop: 1, paddingBottom: 2, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: '100%' },
   scrollRegion: { position: 'relative', flex: 1, minHeight: 0, minWidth: 0 },
-  empty: { display: 'flex', height: '100%', flex: 1, alignItems: 'center', justifyContent: 'center', paddingBottom: 'calc(var(--composer-height) + 70px)', textAlign: 'center' },
-  emptyTitle: { fontSize: '1.6875rem', lineHeight: 1.3, letterSpacing: '-.7px', fontWeight: 600, margin: 0, '@media (max-width: 375px)': { fontSize: '1.5rem' } },
+  empty: { display: 'flex', flexDirection: 'column', height: '100%', flex: 1, alignItems: 'stretch', overflowY: 'auto', gap: 6, padding: 'var(--header-height) max(12px, env(safe-area-inset-right)) calc(var(--composer-height) + 2px) max(12px, env(safe-area-inset-left))', textAlign: 'center' },
+  emptyCopy: { flex: '1 0 auto', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 8, padding: '12px 0' },
+  emptyTitle: { margin: 0, fontSize: 'clamp(1.25rem, 5vw, 1.625rem)', fontWeight: 650, lineHeight: 1.15, letterSpacing: '-.035em' },
+  emptySubtitle: { margin: 0, maxWidth: '26ch', color: tokens.muted, fontSize: '1rem', lineHeight: 1.4 },
+  starters: { display: 'flex', flexWrap: 'nowrap', justifyContent: 'center', columnGap: 5, maxWidth: 768, width: '100%', margin: '0 auto' },
+  starter: { display: 'grid', alignItems: 'center', minWidth: 44, minHeight: 44, maxWidth: '100%', padding: 0, borderWidth: 0, backgroundColor: 'transparent', color: tokens.muted, fontSize: '.8125rem' },
+  pill: { display: 'block', overflow: 'hidden', textOverflow: 'ellipsis', padding: '5px 10px', borderRadius: 999, borderWidth: 1, borderStyle: 'solid', borderColor: 'var(--starter-border, var(--control-border))', backgroundColor: { default: 'var(--starter-bg, transparent)', ':hover': tokens.hover }, whiteSpace: 'nowrap' },
   conversationLoading: { display: 'flex', height: '100%', alignItems: 'flex-end', padding: '20px max(20px, env(safe-area-inset-right)) calc(var(--composer-height) + 28px) max(20px, env(safe-area-inset-left))', minWidth: 0 },
   messageSkeleton: { display: 'flex', flexDirection: 'column', gap: 12, width: '100%', maxWidth: 736, margin: '0 auto' },
   skeletonLine: { height: 12, borderRadius: 6, backgroundColor: tokens.bubble },
-  jump: { position: 'absolute', left: '50%', marginLeft: -20, bottom: 'calc(var(--composer-height) + var(--workspace-height, 0px) + 10px)', width: 40, height: 40, borderRadius: '50%', borderWidth: 1, borderStyle: 'solid', borderColor: tokens.border, backgroundColor: tokens.canvas, color: tokens.text, display: 'flex', alignItems: 'center', justifyContent: 'center', boxShadow: '0 2px 6px rgb(0 0 0 / .06)' },
+  jump: { position: 'absolute', right: 'max(16px, env(safe-area-inset-right))', bottom: 'calc(var(--composer-height) + var(--workspace-height, 0px) + 12px)', width: 44, height: 44, zIndex: 2, borderRadius: '50%', borderWidth: 1, borderStyle: 'solid', borderColor: tokens.border, backgroundColor: tokens.canvas, color: tokens.text, display: 'flex', alignItems: 'center', justifyContent: 'center', boxShadow: '0 2px 6px rgb(0 0 0 / .06)' },
   notice: { display: 'flex', position: 'absolute', top: 'var(--header-height)', right: 16, left: 16, zIndex: 3, alignItems: 'center', justifyContent: 'space-between', gap: 10, margin: 0, padding: '10px 14px', borderRadius: 14, backgroundColor: tokens.surface, fontSize: '0.8125rem', lineHeight: 1.5, flexShrink: 0 },
   noticeAction: { backgroundColor: 'transparent', color: tokens.text, borderWidth: 0, minHeight: 32, fontSize: '0.8125rem', textDecoration: 'underline' },
-  connectionIndicator: { position: 'absolute', top: 'calc(var(--header-height) + 4px)', left: '50%', marginLeft: -7, width: 14, height: 14, zIndex: 3, pointerEvents: 'none' },
-  connectionSpinner: { display: 'block', width: '100%', height: '100%', borderRadius: '50%', borderWidth: 2, borderStyle: 'solid', borderColor: tokens.muted, borderTopColor: 'transparent' },
+  offline: { display: 'flex', position: 'absolute', top: 'var(--header-height)', left: 0, right: 0, zIndex: 3, alignItems: 'center', gap: 8, minHeight: 44, padding: '0 max(16px, env(safe-area-inset-right)) 0 max(16px, env(safe-area-inset-left))', backgroundColor: tokens.surface, color: tokens.text, borderBottomWidth: 1, borderBottomStyle: 'solid', borderBottomColor: tokens.border, fontSize: '.875rem' },
+  offlineIcon: { flexShrink: 0 },
+  connectionSpinner: { display: 'block', marginLeft: 'auto', width: 14, height: 14, flexShrink: 0, borderRadius: '50%', borderWidth: 2, borderStyle: 'solid', borderColor: tokens.muted, borderTopColor: 'transparent' },
   drawer: { display: 'block', position: 'fixed', inset: 0, padding: 0, margin: 0, borderWidth: 0, backgroundColor: 'transparent', width: '100%', height: '100dvh', maxWidth: '100%', maxHeight: '100%', overflow: 'hidden' },
   drawerBackdrop: { position: 'absolute', inset: 0, width: '100%', height: '100%', padding: 0, borderWidth: 0, backgroundColor: 'rgb(0 0 0 / .28)' },
-  drawerContent: { position: 'relative', zIndex: 1, width: 'min(320px, 87vw)', height: '100%', boxShadow: '8px 0 32px rgb(0 0 0 / .08)' },
+  drawerContent: { position: 'relative', zIndex: 1, width: '100%', height: '100%' },
   deleteTitle: { fontSize: '1rem', fontWeight: 550, lineHeight: 1.5, overflowWrap: 'anywhere' },
   toasts: { position: 'fixed', top: 'calc(env(safe-area-inset-top) + 72px)', right: 16, left: 16, bottom: 'auto', margin: 0, width: 'auto', height: 'auto', borderWidth: 0, padding: 0, overflow: 'visible', backgroundColor: 'transparent', display: 'grid', justifyItems: 'center', zIndex: 10, pointerEvents: 'none' },
   toast: { gridArea: '1 / 1', transformOrigin: 'top center', display: 'flex', alignItems: 'center', gap: 10, padding: '10px 12px 10px 16px', minHeight: 48, width: '100%', maxWidth: 440, boxSizing: 'border-box', backgroundColor: tokens.text, color: tokens.canvas, borderRadius: 18, boxShadow: '0 4px 20px rgb(0 0 0 / .14)', pointerEvents: 'none' },
   toastMessage: { flex: 1, fontSize: '0.8125rem', lineHeight: 1.45, overflowWrap: 'anywhere', minWidth: 0, display: '-webkit-box', WebkitBoxOrient: 'vertical', WebkitLineClamp: 3, overflow: 'hidden' },
   toastIcon: { display: 'flex', flexShrink: 0 },
-  toastClose: { backgroundColor: 'transparent', color: 'inherit', borderWidth: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', width: 36, height: 36, flexShrink: 0, pointerEvents: 'auto' },
+  toastClose: { backgroundColor: 'transparent', color: 'inherit', borderWidth: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', width: 44, height: 44, flexShrink: 0, pointerEvents: 'auto' },
 });

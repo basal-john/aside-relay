@@ -8,6 +8,9 @@
 Cloudflare 의 공개키로 서명 검증한다 — 위조하려면 Cloudflare 개인키가 있어야 한다.
 
 PyJWT 가 없어서 cryptography 로 직접 RS256 을 검증한다.
+
+Without an Access team domain, bootstrap requires an existing relay credential,
+including on loopback connections.
 """
 from __future__ import annotations
 
@@ -26,8 +29,6 @@ log = logging.getLogger("aside-relay.cfaccess")
 
 import config
 
-# Team domain comes from config (ASIDE_RELAY_ACCESS_TEAM). Empty = feature off;
-# verify() then rejects everything, and only loopback token bootstrap works.
 TEAM_DOMAIN = config.ACCESS_TEAM_DOMAIN
 CERTS_URL = f"https://{TEAM_DOMAIN}/cdn-cgi/access/certs" if TEAM_DOMAIN else ""
 ISSUER = f"https://{TEAM_DOMAIN}" if TEAM_DOMAIN else ""

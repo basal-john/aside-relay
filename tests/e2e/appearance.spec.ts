@@ -1,15 +1,20 @@
-import { test, expect, SESSION_A } from './fixture';
+import { test, expect, SESSION_A, minimizeBrowserPreview } from './fixture';
+
+test.use({ serviceWorkers: 'block' });
 
 test('appearance responds immediately, persists fonts and colors and syncs the HTML preview', async ({ page, mockAside }) => {
   mockAside.messages.get(SESSION_A)!.push({ seq: 2, role: 'assistant', ts: Date.now(), responseId: 'appearance-visual', blocks: [{ type: 'text', text: '```visual\n<html><body><h1>Theme preview</h1></body></html>\n```' }] });
   await page.goto(`/c/${SESSION_A}`);
   await expect(page.getByTitle('HTML visual')).toBeVisible();
-  await page.getByRole('button', { name: 'Minimize browser preview' }).click();
+  await minimizeBrowserPreview(page);
   const drawer = page.getByRole('button', { name: 'Open conversations' });
   if (await drawer.isVisible()) await drawer.click();
   await page.getByRole('button', { name: /Settings/ }).click();
   const settings = page.getByRole('dialog', { name: 'Settings' });
-  await settings.getByLabel('Theme mode', { exact: true }).selectOption('dark');
+  await expect(settings.getByLabel('Primary color', { exact: true })).toHaveValue('#111111');
+  await expect(settings.getByRole('button', { name: 'Primary color #111111' })).toBeVisible();
+  await settings.getByRole('radiogroup', { name: 'Theme mode' }).getByRole('radio', { name: 'Dark' }).click();
+  await expect(settings.getByLabel('Primary color', { exact: true })).toHaveValue('#ffffff');
   await settings.getByLabel('Dark theme', { exact: true }).selectOption('dracula-dark');
   await settings.getByRole('button', { name: 'Primary color #f0b429', exact: true }).click();
   await settings.getByLabel('UI font', { exact: true }).selectOption('inter');
@@ -26,10 +31,29 @@ test('appearance responds immediately, persists fonts and colors and syncs the H
   await settings.getByRole('button', { name: 'Theme default', exact: true }).click();
   await expect(settings.getByLabel('Primary color', { exact: true })).toHaveValue('#ff79c6');
   await settings.getByLabel('Dark theme', { exact: true }).selectOption('relay');
-  await settings.getByLabel('Theme mode', { exact: true }).selectOption('system');
+  await settings.getByRole('radiogroup', { name: 'Theme mode' }).getByRole('radio', { name: 'System' }).click();
   await page.emulateMedia({ colorScheme: 'light' });
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
   await page.emulateMedia({ colorScheme: 'dark' });
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+});
+
+test('Relay dark paints the OLED palette and a monochrome composer', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('asideTheme', 'dark'));
+  await page.goto('/');
+  const form = page.locator('#composer form');
+  await expect(form).toHaveCSS('background-color', 'rgb(20, 20, 20)');
+  await expect(form).toHaveCSS('border-radius', '28px');
+  await expect(page.locator('body')).toHaveCSS('background-color', 'rgb(0, 0, 0)');
+  await expect(page.getByRole('heading', { name: 'Hey, this is Saul Goodman.' })).toHaveCSS('color', 'rgb(255, 255, 255)');
+  await expect(page.getByText('Tell me what you want me to get done.')).toHaveCSS('color', 'rgb(154, 154, 154)');
+  await expect(page.locator('#send')).toHaveCSS('background-color', 'rgb(36, 36, 36)');
+  await page.getByRole('textbox', { name: 'Message' }).fill('Hello');
+  await expect(page.locator('#send')).toHaveCSS('background-color', 'rgb(255, 255, 255)');
+  await expect(page.locator('#send')).toHaveCSS('color', 'rgb(0, 0, 0)');
+  await page.getByRole('button', { name: 'Add to message' }).click();
+  const surface = page.getByRole('dialog', { name: 'Add to message' }).locator('[data-dialog-surface]');
+  await expect(surface).toHaveCSS('background-color', 'rgb(18, 18, 18)');
+  await expect(surface).toHaveCSS('border-top-color', 'rgba(255, 255, 255, 0.1)');
 });

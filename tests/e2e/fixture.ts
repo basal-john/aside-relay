@@ -64,6 +64,9 @@ export class MockAside {
   workspace: Record<string, unknown> = { status: 'idle', summary: 'Two files changed.', agents: [], todos: [], outputs: [] };
   preferences: Record<string, unknown> = { followUpBehavior: 'queue', sidebarRecentChatLimit: 3, defaultProjectId: null };
   tabs = [{ targetId: BROWSER_TAB_ID, title: BROWSER_TAB_TITLE, url: BROWSER_TAB_URL, active: true, loaded: true, lastAccessed: Date.now() }];
+  skills: Array<{ name: string; path: string; description?: string; enabled?: boolean }> = [];
+  socketConnections = 0;
+  answerPings = true;
   private socket?: WebSocketRoute;
   private pendingRun?: { payload: Record<string, unknown>; gate: Gate };
   private delayedNativePage?: { cursor: string; gate: Gate };
@@ -75,6 +78,7 @@ export class MockAside {
   async install() {
     await this.page.routeWebSocket('**/ws', ws => {
       this.socket = ws;
+      this.socketConnections += 1;
       ws.send(JSON.stringify({ op: 'hello', running: [...this.running] }));
       ws.onMessage(message => this.onSocketMessage(String(message)));
     });
@@ -116,6 +120,7 @@ export class MockAside {
   private onSocketMessage(raw: string) {
     const payload = JSON.parse(raw) as Record<string, unknown>;
     this.socketMessages.push(payload);
+    if (payload.op === 'ping' && this.answerPings) this.socket?.send(JSON.stringify({ op: 'pong' }));
     if (payload.op !== 'run' && payload.op !== 'continue') return;
     const pending = { payload, gate: gate() };
     if (this.pauseRuns) {
@@ -202,8 +207,9 @@ export class MockAside {
     if (followups) return this.handleFollowups(route, method, decodeURIComponent(followups[1]), followups[2] && decodeURIComponent(followups[2]), followups[3], body);
     if (method === 'POST' && /^\/api\/sessions\/[^/]+\/abort$/.test(url.pathname)) return json(route, { aborted: true });
     if (method === 'GET' && /^\/api\/sessions\/[^/]+\/status$/.test(url.pathname)) return json(route, { running: this.running.has(decodeURIComponent(url.pathname.split('/')[3])) });
-    if (method === 'GET' && url.pathname === '/api/models') return json(route, { items: [{ id: 'gpt-6.1-sol', name: 'GPT-6.1 Sol', provider: 'openai-codex', thinkingLevels: ['low', 'high'], supportsFastMode: true }, { id: 'gpt-6-luna', name: 'GPT-6 Luna', provider: 'openai-codex', thinkingLevels: ['low'], supportsFastMode: true }], current: { provider: 'openai-codex', modelId: 'gpt-6.1-sol', thinkingLevel: 'high', fastMode: false } });
+    if (method === 'GET' && url.pathname === '/api/models') return json(route, { items: [{ id: 'claude-opus-5-5', name: 'Claude Opus 5.5', provider: 'claude-code', thinkingLevels: ['low', 'high'], supportsFastMode: false }, { id: 'gpt-6.1-sol', name: 'GPT-6.1 Sol', provider: 'openai-codex', thinkingLevels: ['low', 'high'], supportsFastMode: true }, { id: 'gpt-6-luna', name: 'GPT-6 Luna', provider: 'openai-codex', thinkingLevels: ['low'], supportsFastMode: true }], current: { provider: 'openai-codex', modelId: 'gpt-6.1-sol', thinkingLevel: 'high', fastMode: false } });
     if (method === 'PUT' && /^\/api\/sessions\/[^/]+\/model$/.test(url.pathname)) return json(route, body);
+    if (method === 'GET' && url.pathname === '/api/usage') return json(route, { providerId: url.searchParams.get('provider'), state: 'ok', windows: [] });
     if (method === 'GET' && url.pathname === '/api/native/workspace/preferences') return json(route, this.preferences);
     if (method === 'PATCH' && url.pathname === '/api/native/workspace/preferences') { Object.assign(this.preferences, body); return json(route, this.preferences); }
     if (method === 'GET' && url.pathname === '/api/native/projects') return json(route, { items: [{ id: 'project-one-01', name: 'Project One', archivedAt: null }] });
@@ -221,7 +227,7 @@ export class MockAside {
     if (/\/artifact-preview$/.test(url.pathname)) return json(route, { content: 'E2E file content' });
     if (/\/artifacts\/result.txt$/.test(url.pathname)) return route.fulfill({ status: 200, contentType: 'text/plain', body: 'E2E file content' });
     if (method === 'GET' && url.pathname === '/api/native/files/roots') return json(route, { items: [] });
-    if (method === 'GET' && url.pathname === '/api/native/workspace/skills') return json(route, { items: [] });
+    if (method === 'GET' && url.pathname === '/api/native/workspace/skills') return json(route, { items: this.skills });
 
     const signature = `${method} ${url.pathname}${url.search}`;
     this.unexpected.push(signature);
@@ -300,7 +306,7 @@ export const test = base.extend<Fixtures>({
       if (message.type() !== 'error') return;
       const text = message.text();
       if (browserName === 'webkit' && text === 'Viewport argument key "interactive-widget" not recognized and ignored.') return;
-      if (/Failed to load resource: the server responded with a status of 503/.test(text)) return;
+      if (/Failed to load resource: the server responded with a status of 50[13]/.test(text)) return;
       if (mock.allowedConsoleErrors.some(pattern => pattern.test(text))) return;
       runtimeErrors.push(`console: ${text}`);
     });
@@ -310,5 +316,16 @@ export const test = base.extend<Fixtures>({
     expect(runtimeErrors, `Unhandled browser errors:\n${runtimeErrors.join('\n')}`).toEqual([]);
   }, { auto: true }],
 });
+
+/** Minimizes the floating browser preview where it exists. Phones have no floating preview in the chat. */
+export async function minimizeBrowserPreview(page: Page) {
+  if (await isPhoneLayout(page)) return;
+  await page.getByRole('button', { name: 'Minimize browser preview' }).click();
+}
+
+/** True when the app renders its phone layout (tab bar pages, no floating browser preview). */
+export function isPhoneLayout(page: Page) {
+  return page.evaluate(() => matchMedia('(max-width: 820px)').matches);
+}
 
 export { expect };

@@ -68,10 +68,8 @@ test('artifact previews use their path without unused MIME or preview URL fields
   }] } }));
   await page.goto(`/files?session=${SESSION_A}`);
   const files = page.getByRole('dialog', { name: 'Files', exact: true });
-  const artifact = files.getByRole('button', { name: /result\.txt/ });
-  await expect(artifact).toBeVisible();
-  await artifact.click();
-  await expect(files).toContainText('E2E file content');
+  await expect(files.getByText('result.txt', { exact: true })).toBeVisible();
+  await expect(files.locator('pre')).toHaveText('E2E file content');
   await expect(files.getByRole('link', { name: 'Download', exact: true })).toHaveAttribute('href', new RegExp(`/artifacts/result\\.txt\\?download=true$`));
 });
 
