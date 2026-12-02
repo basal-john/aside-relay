@@ -88,7 +88,7 @@ function StarterCards({ sessions, onChoose }: { sessions: ChatSession[]; onChoos
   const scheduledCards = scheduled === 'Work' ? WORK_STARTERS : PERSONAL_STARTERS;
   const cards = ticket ? [{ title: ticket, text: `Continue on ${ticket}: ` }, ...scheduledCards] : scheduledCards;
   return <div role="group" aria-label="Starter prompts" {...stylex.props(styles.starters)}>
-    {cards.map(card => <button key={card.title} type="button" {...stylex.props(styles.starter)} onClick={() => onChoose(card)}>
+    {cards.slice(0, 4).map(card => <button key={card.title} type="button" {...stylex.props(styles.starter)} onClick={() => onChoose(card)}>
       <span {...stylex.props(styles.pill)}>{card.title}</span>
     </button>)}
   </div>;
@@ -588,7 +588,7 @@ const styles = stylex.create({
   emptyCopy: { flex: '1 0 auto', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 8, padding: '12px 0' },
   emptyTitle: { margin: 0, fontSize: 'clamp(1.25rem, 5vw, 1.625rem)', fontWeight: 650, lineHeight: 1.15, letterSpacing: '-.035em' },
   emptySubtitle: { margin: 0, maxWidth: '26ch', color: tokens.muted, fontSize: '1rem', lineHeight: 1.4 },
-  starters: { display: 'flex', flexWrap: 'wrap', justifyContent: 'center', columnGap: 5, maxWidth: 768, width: '100%', margin: '0 auto' },
+  starters: { display: 'flex', flexWrap: 'nowrap', justifyContent: 'center', columnGap: 5, maxWidth: 768, width: '100%', margin: '0 auto' },
   starter: { display: 'grid', alignItems: 'center', minWidth: 44, minHeight: 44, maxWidth: '100%', padding: 0, borderWidth: 0, backgroundColor: 'transparent', color: tokens.muted, fontSize: '.8125rem' },
   pill: { display: 'block', overflow: 'hidden', textOverflow: 'ellipsis', padding: '5px 10px', borderRadius: 999, borderWidth: 1, borderStyle: 'solid', borderColor: 'var(--starter-border, var(--control-border))', backgroundColor: { default: 'var(--starter-bg, transparent)', ':hover': tokens.hover }, whiteSpace: 'nowrap' },
   conversationLoading: { display: 'flex', height: '100%', alignItems: 'flex-end', padding: '20px max(20px, env(safe-area-inset-right)) calc(var(--composer-height) + 28px) max(20px, env(safe-area-inset-left))', minWidth: 0 },
@@ -597,8 +597,8 @@ const styles = stylex.create({
   jump: { position: 'absolute', right: 'max(16px, env(safe-area-inset-right))', bottom: 'calc(var(--composer-height) + var(--workspace-height, 0px) + 12px)', width: 44, height: 44, zIndex: 2, borderRadius: '50%', borderWidth: 1, borderStyle: 'solid', borderColor: tokens.border, backgroundColor: tokens.canvas, color: tokens.text, display: 'flex', alignItems: 'center', justifyContent: 'center', boxShadow: '0 2px 6px rgb(0 0 0 / .06)' },
   notice: { display: 'flex', position: 'absolute', top: 'var(--header-height)', right: 16, left: 16, zIndex: 3, alignItems: 'center', justifyContent: 'space-between', gap: 10, margin: 0, padding: '10px 14px', borderRadius: 14, backgroundColor: tokens.surface, fontSize: '0.8125rem', lineHeight: 1.5, flexShrink: 0 },
   noticeAction: { backgroundColor: 'transparent', color: tokens.text, borderWidth: 0, minHeight: 32, fontSize: '0.8125rem', textDecoration: 'underline' },
-  offline: { display: 'flex', position: 'absolute', top: 'var(--header-height)', left: 0, right: 0, zIndex: 3, alignItems: 'center', gap: 8, minHeight: 44, padding: '0 max(16px, env(safe-area-inset-right)) 0 max(16px, env(safe-area-inset-left))', backgroundColor: 'color-mix(in srgb, #c27c0e 14%, var(--canvas))', borderBottomWidth: 1, borderBottomStyle: 'solid', borderBottomColor: tokens.border, fontSize: '.875rem' },
-  offlineIcon: { color: '#c27c0e', flexShrink: 0 },
+  offline: { display: 'flex', position: 'absolute', top: 'var(--header-height)', left: 0, right: 0, zIndex: 3, alignItems: 'center', gap: 8, minHeight: 44, padding: '0 max(16px, env(safe-area-inset-right)) 0 max(16px, env(safe-area-inset-left))', backgroundColor: tokens.surface, color: tokens.text, borderBottomWidth: 1, borderBottomStyle: 'solid', borderBottomColor: tokens.border, fontSize: '.875rem' },
+  offlineIcon: { flexShrink: 0 },
   connectionSpinner: { display: 'block', marginLeft: 'auto', width: 14, height: 14, flexShrink: 0, borderRadius: '50%', borderWidth: 2, borderStyle: 'solid', borderColor: tokens.muted, borderTopColor: 'transparent' },
   drawer: { display: 'block', position: 'fixed', inset: 0, padding: 0, margin: 0, borderWidth: 0, backgroundColor: 'transparent', width: '100%', height: '100dvh', maxWidth: '100%', maxHeight: '100%', overflow: 'hidden' },
   drawerBackdrop: { position: 'absolute', inset: 0, width: '100%', height: '100%', padding: 0, borderWidth: 0, backgroundColor: 'rgb(0 0 0 / .28)' },

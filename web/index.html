@@ -37,6 +37,14 @@
     <link rel="apple-touch-startup-image" media="(prefers-color-scheme: light) and (device-width: 375px) and (device-height: 667px) and (-webkit-device-pixel-ratio: 2) and (orientation: portrait)" href="/icons/splash-750x1334.png" />
     <link rel="apple-touch-startup-image" media="(prefers-color-scheme: dark) and (device-width: 375px) and (device-height: 667px) and (-webkit-device-pixel-ratio: 2) and (orientation: portrait)" href="/icons/splash-750x1334-dark.png" />
     <!-- splash:end -->
+    <script>
+      if (window.__ASIDE_NATIVE_IOS__) {
+        try {
+          const mode = localStorage.getItem('asideTheme') || 'dark';
+          if (mode === 'light' || mode === 'dark') document.documentElement.dataset.bootTheme = mode;
+        } catch {}
+      }
+    </script>
     <style>
       #boot { position: fixed; inset: 0; z-index: 2147483647; background: #ffffff; pointer-events: none; transition: opacity .32s ease-out; }
       #boot svg { position: absolute; inset: 0; width: 100%; height: 100%; }
@@ -44,6 +52,10 @@
       #boot.boot-out { opacity: 0; }
       #boot .boot-paint { position: absolute; inset: 0; margin: 0; overflow: hidden; font-size: 1px; line-height: 1; color: transparent; user-select: none; }
       @media (prefers-color-scheme: dark) { #boot { background: #000000; } #boot .boot-light { display: none; } #boot .boot-dark { display: block; } }
+      html[data-boot-theme="dark"] #boot { background: #000000; }
+      html[data-boot-theme="dark"] #boot .boot-light, html[data-boot-theme="light"] #boot .boot-dark { display: none; }
+      html[data-boot-theme="dark"] #boot .boot-dark, html[data-boot-theme="light"] #boot .boot-light { display: block; }
+      html[data-boot-theme="light"] #boot { background: #ffffff; }
       #boot .boot-dot { transform-box: fill-box; transform-origin: center; animation: boot-wave 1.4s ease-in-out infinite; }
       @keyframes boot-wave { 0%, 40%, 100% { opacity: .16; transform: scale(1); } 14% { opacity: 1; transform: scale(1.9); } }
       @media (prefers-reduced-motion: reduce) { #boot { transition: none; } #boot .boot-dot { animation: none; } }

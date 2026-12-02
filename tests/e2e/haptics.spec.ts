@@ -68,6 +68,7 @@ test.describe('haptics', () => {
     await page.goto('/');
     await page.getByRole('button', { name: 'Open conversations' }).tap();
     await expect(page.getByRole('heading', { name: 'Chats', level: 1 })).toBeVisible();
+    mockAside.messages.set('sessioncharlie03', [{ seq: 0, role: 'user', ts: Date.now(), blocks: [{ type: 'text', text: 'Open Charlie' }] }]);
     const row = page.locator('[data-swipe-row]').filter({ hasText: 'Charlie conversation' });
     await expect(row).toBeVisible();
     const openButton = row.locator('button[data-session-id]');

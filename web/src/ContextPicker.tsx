@@ -1,3 +1,4 @@
+import { escapeTabField, parseUrl } from './browser';
 import { isRecord } from './responses';
 import { formatBytes } from './format';
 import type { UseChat } from './types';
@@ -17,7 +18,7 @@ type Tab = { targetId: string; title: string; url: string };
 type PickerLocation = { root: NativeRoot; path: string; sessionId?: string };
 
 function tabReference(tab: Tab): ContextReference {
-  return { kind: 'tab', label: tab.title || tab.url, value: `[@tab "${tab.title || 'Untitled tab'}"](${tab.url})` };
+  return { kind: 'tab', label: tab.title || tab.url, value: `[@tab "${escapeTabField(tab.title || 'Untitled tab')}"](${escapeTabField(tab.url)})` };
 }
 
 function requestTabs(request: UseChat['request'], sessionId: string | undefined, signal: AbortSignal) {
@@ -70,12 +71,12 @@ export function AttachSheet({ hasCamera, request, sessionId, onSelectContext, on
       <div {...stylex.props(styles.liveTabs)}>{tabs.map(tab => <div key={tab.targetId} {...stylex.props(styles.tabRow)}>
         <Globe2 size={18} strokeWidth={ICON_STROKE} aria-hidden="true" />
         <span {...stylex.props(styles.rowText)}><strong {...stylex.props(styles.rowTitle)}>{tab.title || 'Untitled tab'}</strong>
-          <small {...stylex.props(styles.rowMeta)}>{URL.canParse(tab.url) ? new URL(tab.url).hostname : ''}</small>
+          <small {...stylex.props(styles.rowMeta)}>{parseUrl(tab.url)?.hostname}</small>
         </span>
         <Button size="compact" variant="primary" aria-label={'Add ' + (tab.title || tab.url)} onClick={() => { onSelectContext(tabReference(tab)); onClose(); }}>+ Add</Button>
       </div>)}</div>
     </section>}
-    <button type="button" aria-label="All Tabs, Mac files & skills" {...stylex.props(styles.browse)} onClick={onContext}>
+    <button type="button" {...stylex.props(styles.browse)} onClick={onContext}>
       <AtSign size={20} strokeWidth={ICON_STROKE} aria-hidden="true" />All tabs, Mac files &amp; skills<ChevronRight size={16} aria-hidden="true" {...stylex.props(styles.attachChevron)} />
     </button>
   </Sheet>;

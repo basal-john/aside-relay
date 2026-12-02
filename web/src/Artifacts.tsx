@@ -183,7 +183,7 @@ const styles = stylex.create({
   download: { gridColumn: '1 / -1', display: 'inline-flex', alignItems: 'center', justifyContent: 'center', minHeight: 44, padding: '8px 16px', gap: 6, borderRadius: 999, backgroundColor: tokens.primary, color: tokens.primaryForeground, fontSize: '.875rem', fontWeight: 600, textDecoration: 'none' },
   media: { width: '100%', height: '100%', minHeight: 0, objectFit: 'contain' },
   mediaButton: { display: 'block', flex: 1, minHeight: 0, width: '100%', padding: 0, overflow: 'hidden', borderWidth: 0, backgroundColor: 'transparent' },
-  frame: { width: '100%', flex: 1, minHeight: 0, borderWidth: 0, backgroundColor: '#fff' },
+  frame: { width: '100%', flex: 1, minHeight: 0, borderWidth: 0, backgroundColor: tokens.surface },
   code: { flex: 1, minHeight: 0, margin: 0, padding: 14, overflow: 'auto', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', fontFamily: 'var(--font-code)', fontSize: '.75rem', lineHeight: 1.45, color: tokens.text },
   tableWrap: { flex: 1, minHeight: 0, overflow: 'auto' },
   table: { borderCollapse: 'collapse', minWidth: '100%', color: tokens.text, fontFamily: 'var(--font-code)', fontSize: '.75rem' },

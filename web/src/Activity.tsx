@@ -1,3 +1,4 @@
+import { parseUrl } from './browser';
 import * as stylex from '@stylexjs/stylex';
 import { ChevronDown, ChevronRight, CodeXml, ExternalLink, File, FilePenLine, Globe, History, ListTodo, NotebookPen, Search, Terminal } from 'lucide-react';
 import type { ChatMessage, ToolCallBlock } from './types';
@@ -69,7 +70,7 @@ function Action({ call, result, onZoom, isExpanded, onExpandedChange, onOpenSess
   const isSkipped = /\b(?:was skipped|not a completed search)\b/i.test(output);
   const status = result?.isError ? 'Failed' : isSkipped ? 'Unavailable' : result?.role === 'system' ? 'Notice' : isSubagent && args?.action === 'spawn' ? 'Started' : result ? 'Completed' : 'Started';
   const page = output.match(/(?:^|\n)[+-]?\s*-\s*title:\s*"([^"\n]+)"\s*\[url=(https?:\/\/[^\]]+)\]/) ?? output.match(/→\s*([^\n]+?)\s*\((https?:\/\/[^\s)]+)\)/);
-  const pageUrl = page && URL.canParse(page[2]) ? new URL(page[2]) : undefined;
+  const pageUrl = page && parseUrl(page[2]);
   const queries = Array.isArray(args?.queries) ? args.queries.filter((query): query is string => typeof query === 'string') : typeof args?.query === 'string' ? [args.query] : [];
   const isSnapshot = /(?:^|\n)(?:[+-]?\s*-\s*(?:title|generic|text|link|button)|@@)/.test(output);
   const observed = output.split('\n').flatMap(line => {

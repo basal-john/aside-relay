@@ -45,6 +45,17 @@ for (const scheme of ['light', 'dark'] as const) {
   });
 }
 
+test('fresh native iOS paints a dark splash even when the device uses light mode', async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== 'mobile-webkit', 'The native shell uses WebKit.');
+  await page.emulateMedia({ colorScheme: 'light' });
+  await page.addInitScript(() => { window.__ASIDE_NATIVE_IOS__ = true; });
+  await page.route('**/assets/*.js', route => route.abort());
+  await page.goto('/');
+  await expect(page.locator('#boot')).toHaveCSS('background-color', 'rgb(0, 0, 0)');
+  await expect(page.locator('#boot .boot-dark')).toBeVisible();
+  await expect(page.locator('#boot .boot-light')).toBeHidden();
+});
+
 test('the dot ripple plays while the app scripts are still loading', async ({ page }, testInfo) => {
   test.skip(testInfo.project.name !== 'mobile-webkit', 'WebKit holds the first paint of a page without text.');
   await page.route('**/assets/*.js', async route => {
@@ -69,7 +80,8 @@ relayTest('Home ranks local starters, focuses a fresh draft and fits a 320px pho
   await page.goto('/');
   const group = page.getByRole('group', { name: 'Starter prompts' });
   const pills = group.getByRole('button');
-  await expect(pills).toHaveText(['QE-4978', 'Slack', 'Daily brief', '1:1', 'Meetings']);
+  await expect(pills).toHaveText(['QE-4978', 'Slack', 'Daily brief', '1:1']);
+  expect(await pills.evaluateAll(items => new Set(items.map(item => item.getBoundingClientRect().top)).size)).toBe(1);
   const portrait = page.locator('.saul-portrait');
   const pixels = await portrait.evaluate(async element => {
     const image = element as HTMLImageElement;

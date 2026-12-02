@@ -76,6 +76,18 @@ test('theme and text-size storage use safe defaults and retain supported choices
   }
 })
 
+test('fresh native iOS sessions default to dark and respect a saved light preference', () => {
+  const environment = installDom()
+  try {
+    window.__ASIDE_NATIVE_IOS__ = true
+    assert.equal(loadTheme(), 'dark')
+    localStorage.setItem(THEME_STORAGE_KEY, 'light')
+    assert.equal(loadTheme(), 'light')
+  } finally {
+    environment.restore()
+  }
+})
+
 test('applying a theme updates both the page palette and iOS status-bar metadata', () => {
   const environment = installDom()
   try {

@@ -214,7 +214,7 @@ const styles = stylex.create({
   rowValue: { display: 'inline-flex', alignItems: 'baseline', gap: 2, flexShrink: 0, fontVariantNumeric: 'tabular-nums' },
   rowPercent: { fontSize: '1.25rem', fontWeight: 650, lineHeight: 1 },
   rowUsed: { color: tokens.muted, fontSize: '0.75rem' },
-  track: { position: 'relative', height: 8, marginTop: 6, marginBottom: 4, borderRadius: 999, backgroundColor: '#1c1c1f', overflow: 'hidden' },
+  track: { position: 'relative', height: 8, marginTop: 6, marginBottom: 4, borderRadius: 999, backgroundColor: tokens.surface, overflow: 'hidden' },
   fill: { position: 'absolute', insetBlock: 0, left: 0, borderRadius: 999 },
   fillOk: { backgroundColor: 'color-mix(in srgb, #f5f5f5 72%, transparent)' },
   fillWarn: { backgroundColor: '#e0a23a' },
@@ -223,7 +223,7 @@ const styles = stylex.create({
   meta: { display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', gap: '2px 8px', color: tokens.muted, fontSize: '0.6875rem', fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' },
   budget: { marginTop: 2, color: tokens.muted, fontSize: '0.6875rem', fontVariantNumeric: 'tabular-nums' },
   footer: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, marginTop: 16, paddingTop: 12, borderTopWidth: 1, borderTopStyle: 'solid', borderTopColor: tokens.border, color: tokens.muted, fontSize: '0.6875rem' },
-  refresh: { minHeight: 36, padding: '0 12px', borderWidth: 0, borderRadius: 10, backgroundColor: { default: '#1c1c1f', ':hover': '#26262a' }, color: tokens.text, fontSize: '0.75rem', flexShrink: 0 },
+  refresh: { minHeight: 36, padding: '0 12px', borderWidth: 0, borderRadius: 10, backgroundColor: { default: tokens.surface, ':hover': tokens.hover }, color: tokens.text, fontSize: '0.75rem', flexShrink: 0 },
   warn: { color: '#e0a23a' },
   critical: { color: '#e5534b' },
 });

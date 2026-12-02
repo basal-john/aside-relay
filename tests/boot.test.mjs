@@ -71,7 +71,7 @@ const startupLinks = [...document.querySelectorAll('link[rel="apple-touch-startu
 check('every launch screen has a light and a dark image that exists on disk', startupLinks.length > 0 && ['light', 'dark'].every(scheme => startupLinks.filter(link => link.media.includes(`(prefers-color-scheme: ${scheme})`)).length === startupLinks.length / 2) && startupLinks.every(link => fs.existsSync(path.join(dist, new URL(link.href).pathname))));
 check('iOS Home Screen app avoids the black-translucent status bar that shortens the page by the status-bar height', !fs.readFileSync(path.join(root, 'web/index.html'), 'utf8').includes('black-translucent'));
 check('conversation list rendered', document.querySelectorAll('aside[aria-label="Conversations"]').length === 1);
-check('launch opens a blank chat behind settings instead of the remembered one', location.pathname === '/settings' && !document.querySelector('[aria-current="page"]') && document.body.textContent.includes('What can I help with?'));
+check('launch opens a blank chat behind settings instead of the remembered one', location.pathname === '/settings' && !document.querySelector('[aria-current="page"]') && document.body.textContent.includes('Hey, this is Saul Goodman.'));
 click(document.querySelector('[role="dialog"][data-app-dialog] button[aria-label="Close"]'));
 await waitFor(() => location.pathname === '/');
 click([...document.querySelectorAll('aside[aria-label="Conversations"] button')].find(button => button.textContent.includes('Beta conversation')));

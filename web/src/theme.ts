@@ -32,8 +32,8 @@ export function applyTheme(theme: Theme, appearance = loadAppearance()) {
 
 export type ThemeMode = Theme | 'system';
 export const APPEARANCE_STORAGE_KEY = 'asideRelayAppearance';
-export const DEFAULT_ACCENT = '#ffffff';
-export const ACCENT_COLORS = [DEFAULT_ACCENT, '#a34dff', '#3a83f7', '#00a240', '#f0b429', '#f97316', '#ef476f', '#00a6a6', '#888888'];
+export const DEFAULT_ACCENT = { light: '#111111', dark: '#ffffff' };
+export const ACCENT_COLORS = ['#a34dff', '#3a83f7', '#00a240', '#f0b429', '#f97316', '#ef476f', '#00a6a6', '#888888'];
 export const UI_FONTS = [
   { id: 'wanted-sans', name: 'Wanted Sans', family: '"Wanted Sans Variable", "Wanted Sans", sans-serif' },
   { id: 'system', name: 'System', family: 'system-ui, -apple-system, sans-serif' },
@@ -59,6 +59,7 @@ const DEFAULT_APPEARANCE: Appearance = { lightPreset: 'relay', darkPreset: 'rela
 export function loadThemeMode(): ThemeMode {
   try {
     const value = localStorage.getItem(THEME_STORAGE_KEY);
+    if (value === null && window.__ASIDE_NATIVE_IOS__) return 'dark';
     return value === 'dark' || value === 'system' ? value : 'light';
   } catch { return 'light'; }
 }
@@ -105,7 +106,7 @@ function applyAppearance(theme: Theme, appearance: Appearance) {
     '--control-border': 'var(--border)', '--glass': 'color-mix(in srgb, var(--surface) 85%, transparent)',
   } : {};
   for (const key of ['--sheet', '--tile', '--canvas', '--text', '--surface', '--bubble', '--muted', '--border', '--hover', '--control-border', '--glass']) root.style.removeProperty(key);
-  const accent = appearance.accent || preset?.accent || (theme === 'dark' ? DEFAULT_ACCENT : '#111111');
+  const accent = appearance.accent || preset?.accent || DEFAULT_ACCENT[theme];
   values['--primary'] = accent;
   values['--primary-foreground'] = contrastForeground(accent);
   values['--font-sans'] = (UI_FONTS.find(font => font.id === appearance.uiFont) ?? UI_FONTS[0]).family;

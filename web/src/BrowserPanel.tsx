@@ -25,7 +25,7 @@ import { tokens } from "./tokens.stylex"
 import { focusDialogSurface, styles as ui } from "./ui"
 import { useAutoRefresh } from "./useAutoRefresh"
 import type { BrowserTab, UseChat } from "./types"
-import { getWebsiteUrl, isTabResponse, OPEN_IN_BROWSER_LABEL, parseBrowserLibrary, type BrowserControl, type BrowserLibraryItem } from "./browser"
+import { escapeTabField, getWebsiteUrl, isTabResponse, OPEN_IN_BROWSER_LABEL, parseBrowserLibrary, type BrowserControl, type BrowserLibraryItem } from "./browser"
 import { ImagePreview } from "./ImagePreview"
 import { useBrowserInput } from "./useBrowserInput"
 import { Button } from "./Button"
@@ -86,7 +86,7 @@ export function BrowserPanel({ request, notify, onStart, onClose, sessionId, ini
   const controlTailRef = useRef<Promise<boolean | void>>(Promise.resolve())
   const backButtonRef = useRef<HTMLButtonElement>(null)
   const searchInputRef = useRef<HTMLInputElement>(null)
-  const closeButtonRef = useRef<HTMLButtonElement>(null)
+  const actionsButtonRef = useRef<HTMLButtonElement>(null)
   const cancelCloseRef = useRef<HTMLButtonElement>(null)
   const wasClosingRef = useRef(false)
   const selectedTargetRef = useRef<string | undefined>(undefined)
@@ -116,7 +116,7 @@ export function BrowserPanel({ request, notify, onStart, onClose, sessionId, ini
   }, [selectedTab?.targetId])
 
   useLayoutEffect(() => {
-    if (wasClosingRef.current && !isClosingTab) closeButtonRef.current?.focus({ preventScroll: true })
+    if (wasClosingRef.current && !isClosingTab) actionsButtonRef.current?.focus({ preventScroll: true })
     wasClosingRef.current = isClosingTab
   }, [isClosingTab])
 
@@ -387,7 +387,14 @@ export function BrowserPanel({ request, notify, onStart, onClose, sessionId, ini
   </form>
 
   return (
-    <section ref={panelRef} {...stylex.props(styles.panel)} aria-label="Browser tabs">
+    <section ref={panelRef} {...stylex.props(styles.panel)} aria-label="Browser tabs" onKeyDown={event => {
+      if (actionsOpen && event.key === "Escape") {
+        event.preventDefault()
+        event.stopPropagation()
+        setActionsOpen(false)
+        actionsButtonRef.current?.focus()
+      }
+    }}>
       <header {...stylex.props(styles.header, selectedTab && styles.detailHeader)}>
         {selectedTab ? <button
           ref={backButtonRef}
@@ -400,11 +407,11 @@ export function BrowserPanel({ request, notify, onStart, onClose, sessionId, ini
           <ArrowLeft size={ICON_SIZE} strokeWidth={ICON_STROKE} />
         </button> : <span aria-hidden="true" />}
         {selectedTab ? <>
-          <button type="button" aria-label="Edit website address" aria-expanded={editingAddress} title={selectedTab.url} {...stylex.props(styles.titlePill)}
+          <button type="button" aria-label={`${selectedTab.title || websiteUrl || "Untitled tab"}, Edit website address`} aria-expanded={editingAddress} title={selectedTab.url} {...stylex.props(styles.titlePill)}
             onClick={() => { setAddress(selectedTab.url); setEditingAddress(!editingAddress); setActionsOpen(false) }}>
             {selectedTab.title || websiteUrl || "Untitled tab"}
           </button>
-          <button type="button" {...stylex.props(styles.iconButton)} aria-label="Tab actions" aria-expanded={actionsOpen}
+          <button ref={actionsButtonRef} type="button" {...stylex.props(styles.iconButton)} aria-label="Tab actions" aria-expanded={actionsOpen}
             onClick={() => { setActionsOpen(!actionsOpen); setEditingAddress(false) }}><Ellipsis size={20} /></button>
         </> : <h2 {...stylex.props(styles.heading)}>Browser</h2>}
         <button {...stylex.props(styles.iconButton)} type="button" aria-label="Close browser" onClick={onClose}>
@@ -426,7 +433,7 @@ export function BrowserPanel({ request, notify, onStart, onClose, sessionId, ini
           {actionsOpen && <div role="group" aria-label="Tab actions" {...stylex.props(styles.actions)}>
             <Button disabled={!canControl || !!busyAction || previewStatus === "missing"} onClick={() => { setActionsOpen(false); void runTabAction("focus") }}><Focus size={16} />Focus</Button>
             <Button disabled={!!busyAction} onClick={() => { setActionsOpen(false); void runTabAction("open") }}><ExternalLink size={16} />Open copy</Button>
-            <Button ref={closeButtonRef} disabled={!!busyAction} aria-haspopup="dialog" onClick={() => setIsConfirmingClose(true)}><Trash2 size={16} />Close tab</Button>
+            <Button disabled={!!busyAction} aria-haspopup="dialog" onClick={() => { setActionsOpen(false); actionsButtonRef.current?.focus(); setIsConfirmingClose(true) }}><Trash2 size={16} />Close tab</Button>
           </div>}
           <div {...stylex.props(styles.previewFrame)}>
             {previewSource && !isSelectedTabAsleep && !isSelectedTabMissing && <button
@@ -446,13 +453,13 @@ export function BrowserPanel({ request, notify, onStart, onClose, sessionId, ini
             {websiteUrl && <a aria-label={OPEN_IN_BROWSER_LABEL} href={websiteUrl} target="_blank" rel="noopener noreferrer external" {...stylex.props(styles.smallIconButton)}><ExternalLink size={18} /></a>}
           </div>
           {!isPreviewExpanded && <div {...stylex.props(styles.composer)}>
-            {canControl && <button type="button" {...stylex.props(styles.modeSwitch)} aria-label={typingInPage ? "Switch to Ask Aside" : "Switch to Type in page"} onClick={() => setTypingInPage(!typingInPage)}>
+            {canControl && <button type="button" {...stylex.props(styles.modeSwitch)} aria-label={typingInPage ? "Type in page, Switch to Ask Aside" : "Ask Aside, Switch to Type in page"} onClick={() => setTypingInPage(!typingInPage)}>
               {typingInPage ? "Type in page" : "Ask Aside"}<ChevronsUpDown size={14} />
             </button>}
             {typingInPage && canControl ? browserTypeForm : <form {...stylex.props(styles.typeBar)} onSubmit={event => {
               event.preventDefault()
               if (instruction.trim() && canControl && !busyAction && previewStatus !== "asleep" && previewStatus !== "missing")
-                onStart(`Use browser tab targetId=${selectedTab.targetId} (${selectedTab.title}, ${selectedTab.url}) and follow these instructions:\n\n${instruction.trim()}`)
+                onStart(`Use browser tab targetId=${escapeTabField(selectedTab.targetId)} (${escapeTabField(selectedTab.title)}, ${escapeTabField(selectedTab.url)}) and follow these instructions:\n\n${instruction.trim()}`)
             }}>
               <input {...stylex.props(styles.typeInput)} value={instruction} aria-label="Instructions for this tab" placeholder="Ask Aside about this page..." onChange={event => setInstruction(event.target.value)} />
               <button type="submit" {...stylex.props(styles.smallIconButton, styles.selectedSegment)} aria-label="Start in chat"
@@ -471,7 +478,7 @@ export function BrowserPanel({ request, notify, onStart, onClose, sessionId, ini
           <div {...stylex.props(styles.searchRow)}>
             <label {...stylex.props(styles.searchBox)}>
               <Search size={18} strokeWidth={ICON_STROKE} />
-              <span {...stylex.props(styles.srOnly)}>Search tabs</span>
+              <span {...stylex.props(styles.srOnly)}>Search {listMode}</span>
               <input ref={searchInputRef} {...stylex.props(styles.searchInput)} value={query} placeholder={`Search ${listMode}`} onChange={(event) => setQuery(event.target.value)} />
             </label>
           </div>
@@ -605,7 +612,7 @@ const styles = stylex.create({
   modeTabs: { display: "flex", padding: 3, margin: "10px 12px 0", borderRadius: 24, backgroundColor: tokens.surface },
   segment: { flex: 1, minHeight: 44, minWidth: 44, borderWidth: 0, borderRadius: 22, padding: "0 6px", color: tokens.muted, backgroundColor: "transparent", fontWeight: 600 },
   typeSubmit: { minWidth: 44, minHeight: 44, borderWidth: 0, borderRadius: 22, padding: "0 8px" },
-  selectedSegment: { color: "light-dark(#ffffff, #000000)", backgroundColor: "light-dark(#171717, #ffffff)" },
+  selectedSegment: { color: tokens.primaryForeground, backgroundColor: tokens.primary },
   searchBox: { minWidth: 0, flex: 1, height: 44, display: "flex", alignItems: "center", gap: 9, padding: "0 13px", borderRadius: 14, backgroundColor: tokens.surface, color: tokens.muted },
   searchInput: { minWidth: 0, width: "100%", height: "100%", padding: 0, borderWidth: 0, outline: 0, backgroundColor: "transparent", color: tokens.text, fontFamily: tokens.font, fontSize: '1rem' },
   meta: { padding: "2px 18px 9px", color: tokens.muted, fontSize: '0.75rem' },
@@ -615,7 +622,7 @@ const styles = stylex.create({
   tabCardWrap: { minWidth: 0, alignSelf: "start", overflow: "hidden", borderWidth: 1, borderStyle: "solid", borderColor: tokens.border, borderRadius: 16, backgroundColor: tokens.surface },
   tabCardClose: { width: 44, height: 44, flexShrink: 0, display: "grid", placeItems: "center", borderWidth: 0, borderLeftWidth: 1, borderLeftStyle: "solid", borderLeftColor: tokens.border, backgroundColor: "transparent", color: tokens.muted },
   tabCard: { display: "block", width: "100%", padding: 0, borderWidth: 0, backgroundColor: tokens.surface },
-  activeTabCard: { borderWidth: 2, borderColor: tokens.text },
+  activeTabCard: { borderColor: tokens.primary, boxShadow: "0 0 0 1px var(--primary)" },
   cardFooter: { display: "flex", alignItems: "center", minHeight: 48 },
   tabCardCopy: { flex: 1, minWidth: 0, display: "grid", gap: 2, padding: "4px 8px" },
   cardTitle: { WebkitLineClamp: 1, fontSize: '0.8125rem', fontWeight: 650 },

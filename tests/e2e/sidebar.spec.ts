@@ -209,16 +209,16 @@ test('phone Chats keeps Mac status in the header and four destinations in the do
   expect(await sidebar.evaluate(element => element.scrollWidth - element.clientWidth)).toBe(0);
 });
 
-test('model picker prioritizes everyday models, preserves the current choice and supports arrow keys', async ({ page }) => {
+test('model picker prioritizes everyday models, preserves the current choice and supports arrow keys', async ({ page, mockAside }) => {
   const names = ['Preview', 'Claude Opus 5.5', 'Other selected', 'Gemini 3.8 Flash', 'Gemini 4 Neon'];
   const items = names.map((name, index) => ({
     id: 'catalog-' + index, provider: 'aside', name, thinkingLevels: ['low', 'high'], supportsFastMode: false,
   }));
-  await page.route('**/api/models', route => route.fulfill({ json: {
-    items, current: { provider: 'aside', modelId: 'catalog-2', thinkingLevel: 'high', fastMode: false },
+  await page.route('**/api/models?session_id=' + SESSION_A, route => route.fulfill({ json: {
+    items, current: { provider: 'aside', modelId: 'catalog-2', thinkingLevel: 'retired', fastMode: false },
   } }));
   await page.setViewportSize({ width: 320, height: 640 });
-  await page.goto('/');
+  await page.reload();
   await page.getByRole('button', { name: /Model, Other selected/ }).click();
   const models = page.getByRole('dialog', { name: 'Models' });
   const pinned = models.getByRole('region', { name: 'Pinned / Everyday' });
@@ -232,7 +232,18 @@ test('model picker prioritizes everyday models, preserves the current choice and
   await models.getByText('All models & previews').click();
   await expect(more).toBeVisible();
   const effort = models.getByRole('radiogroup', { name: 'Reasoning effort' });
-  await effort.getByRole('radio', { name: 'High' }).press('ArrowLeft');
+  const low = effort.getByRole('radio', { name: 'Low' });
+  const high = effort.getByRole('radio', { name: 'High' });
+  await expect(low).toHaveAttribute('tabindex', '0');
+  const release = mockAside.holdNextRequest('PUT', `/api/sessions/${SESSION_A}/model`);
+  try {
+    await low.press('ArrowRight');
+    await expect(high).toHaveAttribute('aria-disabled', 'true');
+    await expect(high).toBeFocused();
+  } finally { release(); }
+  await expect(high).toBeEnabled();
+  await expect(high).toBeChecked();
+  await high.press('ArrowLeft');
   await expect(effort.getByRole('radio', { name: 'Low' })).toBeChecked();
   expect(await models.evaluate(element => element.scrollWidth - element.clientWidth)).toBe(0);
 });

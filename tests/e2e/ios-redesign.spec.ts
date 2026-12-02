@@ -17,7 +17,7 @@ async function setVisibility(page: Page, state: 'hidden' | 'visible') {
 }
 
 async function expectBlankChat(page: Page) {
-  await expect(page.getByRole('heading', { name: 'What can I help with?' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Hey, this is Saul Goodman.' })).toBeVisible();
   await expect(page.getByRole('article', { name: 'Response' })).toHaveCount(0);
   await expect(page).toHaveURL(/\/$/);
 }
@@ -37,7 +37,8 @@ test.describe('smoke', () => {
     await rememberLastChat(page);
     await openWorkHome(page);
     await expectBlankChat(page);
-    await expect(page.getByRole('group', { name: 'Starter prompts' }).getByRole('button')).toHaveCount(6);
+    const pills = page.getByRole('group', { name: 'Starter prompts' }).getByRole('button');
+    await expect(pills).toHaveText(['Slack', 'Daily brief', '1:1', 'Meetings']);
   });
 
   test('personal and work cards select Opus 5.5 High over a saved Low preference', async ({ page }) => {
@@ -46,10 +47,11 @@ test.describe('smoke', () => {
     await page.goto('/');
     const cards = page.getByRole('group', { name: 'Starter prompts' });
     await expect(cards.getByRole('button')).toHaveCount(4);
-    await cards.getByRole('button', { name: /Review a link/ }).click();
+    await cards.getByRole('button', { name: 'Review link', exact: true }).click();
     await expect(page.getByRole('button', { name: 'Model, Claude Opus 5.5 · High' })).toBeVisible();
-    await page.getByRole('button', { name: 'Work', exact: true }).click();
-    await cards.getByRole('button', { name: /Handle Slack/ }).click();
+    await expect(page.getByRole('button', { name: /^(Work|Personal)$/ })).toHaveCount(0);
+    await openWorkHome(page);
+    await cards.getByRole('button', { name: 'Slack', exact: true }).click();
     await expect(page.getByRole('button', { name: 'Model, Claude Opus 5.5 · High' })).toBeVisible();
   });
 
@@ -65,13 +67,13 @@ test.describe('smoke', () => {
   test('a chat link still opens that chat', async ({ page }) => {
     await page.goto(`/c/${SESSION_A}`);
     await expect(page.getByRole('article', { name: 'Response' })).toContainText('Hello from the assistant.');
-    await expect(page.getByRole('heading', { name: 'What can I help with?' })).toHaveCount(0);
+    await expect(page.getByRole('heading', { name: 'Hey, this is Saul Goodman.' })).toHaveCount(0);
   });
 
   test('a starter fills the composer, keeps the cursor at the end and sends nothing', async ({ page, mockAside }) => {
     await openWorkHome(page);
-    await expect(page.getByRole('group', { name: 'Starter prompts' }).getByRole('button')).toHaveCount(6);
-    await page.getByRole('button', { name: /Handle Slack/ }).click();
+    await expect(page.getByRole('group', { name: 'Starter prompts' }).getByRole('button')).toHaveCount(4);
+    await page.getByRole('button', { name: 'Slack', exact: true }).click();
     const composer = page.getByRole('textbox', { name: 'Message' });
     await expect(composer).toHaveValue('Handle this Slack message or thread: ');
     await expect(composer).toBeFocused();
@@ -83,21 +85,22 @@ test.describe('smoke', () => {
   test('the 1:1 starter attaches the one-on-one-prep skill as a chip', async ({ page, mockAside }) => {
     mockAside.skills = [{ name: 'one-on-one-prep', path: 'user/one-on-one-prep', description: '1:1 prep' }];
     await openWorkHome(page);
-    await page.getByRole('button', { name: /1:1 prep/ }).click();
+    await page.getByRole('button', { name: '1:1', exact: true }).click();
     await expect(page.locator('#composer').getByText('one-on-one-prep')).toBeVisible();
     await expect(page.getByRole('textbox', { name: 'Message' })).toHaveValue('');
   });
 
-  test('the + sheet shows only upload actions, and the top bar and chat menu open the model picker', async ({ page }, testInfo) => {
+  test('the + sheet shows device uploads and Mac context, and the top bar and chat menu open the model picker', async ({ page }, testInfo) => {
     await page.goto(`/c/${SESSION_A}`);
     await expect(page.locator('#composer').getByRole('button', { name: 'Add to message' })).toBeVisible();
     await expect(page.locator('#composer').getByRole('button', { name: /Choose model|GPT-6/ })).toHaveCount(0);
     await page.locator('#composer').getByRole('button', { name: 'Add to message' }).click();
     const attach = page.getByRole('dialog', { name: 'Add to message' });
-    for (const name of ['Photos', 'Files Documents, PDFs, zip', 'Folder', 'Tabs, Mac files and skills']) await expect(attach.getByRole('button', { name })).toBeVisible();
+    for (const name of ['Photos', 'Files', 'Folder', 'All tabs, Mac files & skills']) await expect(attach.getByRole('button', { name, exact: true })).toBeVisible();
+    await expect(attach.getByRole('button', { name: 'Camera', exact: true })).toHaveCount(isPhone(testInfo.project.name) ? 1 : 0);
     await expect(attach.getByRole('button', { name: /^Model/ })).toHaveCount(0);
     await expect(attach.getByPlaceholder('Search tabs, files, and skills')).toHaveCount(0);
-    await attach.getByRole('button', { name: 'Tabs, Mac files and skills' }).click();
+    await attach.getByRole('button', { name: 'All tabs, Mac files & skills' }).click();
     const picker = page.getByRole('dialog', { name: 'Tabs, Mac files and skills' });
     await expect(picker.getByPlaceholder('Search tabs, files, and skills')).toBeVisible();
     await page.keyboard.press('Escape');
@@ -148,22 +151,22 @@ test.describe('edge cases', () => {
   test('the 1:1 starter falls back to text when the skill is missing', async ({ page, mockAside }) => {
     mockAside.skills = [];
     await openWorkHome(page);
-    await page.getByRole('button', { name: /1:1 prep/ }).click();
+    await page.getByRole('button', { name: '1:1', exact: true }).click();
     await expect(page.getByRole('textbox', { name: 'Message' })).toHaveValue('Use my one-on-one-prep skill. ');
   });
 
   test('tapping the same starter twice does not stack text', async ({ page }) => {
     await openWorkHome(page);
-    await page.getByRole('button', { name: /Handle Slack/ }).click();
-    await page.getByRole('button', { name: /Handle Slack/ }).click();
+    await page.getByRole('button', { name: 'Slack', exact: true }).click();
+    await page.getByRole('button', { name: 'Slack', exact: true }).click();
     await expect(page.getByRole('textbox', { name: 'Message' })).toHaveValue('Handle this Slack message or thread: ');
   });
 
-  test('the move a meeting starter falls back to text when the skill is missing', async ({ page, mockAside }) => {
+  test('the meetings starter falls back to text when the skill is missing', async ({ page, mockAside }) => {
     mockAside.skills = [];
     await openWorkHome(page);
-    await page.getByRole('button', { name: /Move a meeting/ }).click();
-    await expect(page.getByRole('textbox', { name: 'Message' })).toHaveValue('Use my schedule-meeting skill. ');
+    await page.getByRole('button', { name: 'Meetings', exact: true }).click();
+    await expect(page.getByRole('textbox', { name: 'Message' })).toHaveValue('Use my meeting-actions skill. Action items and Slack drafts from my meeting with ');
   });
 
   test('a brief socket drop shows no banner, a lasting one does', async ({ page, mockAside }) => {
@@ -255,7 +258,9 @@ test.describe('edge cases', () => {
     await page.goto('/');
     await openChats(page);
     const card = page.getByRole('dialog', { name: 'Conversation menu' }).locator('button[data-session-id="sessionalpha01"]');
-    await expect(card).toContainText('Pinned');
+    await expect(card).toHaveAccessibleName(/Alpha conversation/);
+    await expect(card.getByRole('img', { name: 'Pinned' })).toBeVisible();
+    await expect(card).not.toContainText('Pinned', { useInnerText: true });
     await card.click();
     await expect(page.getByRole('article', { name: 'Response' })).toContainText('Hello from the assistant.');
   });
@@ -269,12 +274,12 @@ test.describe('edge cases', () => {
     await expect(settings.getByLabel('Dark theme', { exact: true })).toHaveValue('dracula-dark');
   });
 
-  test('returning after 30 minutes away starts a blank chat', async ({ page }) => {
+  test('returning after two minutes away starts a blank chat', async ({ page }) => {
     await page.clock.install();
     await page.goto(`/c/${SESSION_A}`);
     await expect(page.getByRole('article', { name: 'Response' })).toContainText('Hello from the assistant.');
     await setVisibility(page, 'hidden');
-    await page.clock.fastForward('31:00');
+    await page.clock.fastForward('02:01');
     await setVisibility(page, 'visible');
     await expectBlankChat(page);
   });
@@ -284,7 +289,7 @@ test.describe('edge cases', () => {
     await page.goto(`/c/${SESSION_A}`);
     await expect(page.getByRole('article', { name: 'Response' })).toContainText('Hello from the assistant.');
     await setVisibility(page, 'hidden');
-    await page.clock.fastForward('05:00');
+    await page.clock.fastForward('01:59');
     await setVisibility(page, 'visible');
     await expect(page).toHaveURL(new RegExp(`/c/${SESSION_A}$`));
     await expect(page.getByRole('article', { name: 'Response' })).toContainText('Hello from the assistant.');
@@ -350,7 +355,11 @@ test.describe('visual capture', () => {
     test(`phone screens in ${theme} mode`, async ({ page, mockAside }, testInfo) => {
       test.skip(!isPhone(testInfo.project.name), 'Captured on the phone project only.');
       const folder = process.env.REDESIGN_SHOTS ?? '';
-      const shot = (name: string) => page.screenshot({ path: `${folder}/${theme}-${name}.png` });
+      const shot = async (name: string) => {
+        await expect(page.locator('#boot')).toHaveCount(0);
+        await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
+        await page.screenshot({ path: `${folder}/${theme}-${name}.png` });
+      };
       await page.addInitScript(value => localStorage.setItem('asideTheme', value), theme);
       mockAside.workspace = { status: 'running', summary: 'Checking the release.', agents: [{ id: 'sessionagent001', title: 'Check accessibility', status: 'running' }, { id: 'sessionagent002', title: 'Read the release notes', status: 'completed' }], todos: [{ id: 't1', content: 'Review mobile layout', status: 'completed' }, { id: 't2', content: 'Check browser controls', status: 'in_progress' }], outputs: [] };
       await page.goto('/');

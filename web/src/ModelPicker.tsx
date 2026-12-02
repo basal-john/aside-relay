@@ -140,6 +140,7 @@ export function ModelSheet({ selection, disabled, isRunning, onClose }: {
   if (current && !everyday.has(current)) everyday.set(current, 'Current selection');
   const remaining = sorted.filter(model => !everyday.has(model));
   const providers = [...new Set(remaining.map(model => model.provider))];
+  const effortTabIndex = Math.max(0, current?.thinkingLevels.indexOf(selection.current?.thinkingLevel ?? '') ?? 0);
   const locked = disabled || selection.isUpdating;
 
   function option(model: AvailableModel, role?: string) {
@@ -159,13 +160,14 @@ export function ModelSheet({ selection, disabled, isRunning, onClose }: {
       <div role="radiogroup" aria-label="Reasoning effort" {...stylex.props(styles.efforts)}>
         {current.thinkingLevels.map((level, index, levels) => {
           const selected = selection.current?.thinkingLevel === level;
-          return <button key={level} type="button" role="radio" aria-checked={selected} tabIndex={selected ? 0 : -1} disabled={locked}
+          return <button key={level} type="button" role="radio" aria-checked={selected} tabIndex={index === effortTabIndex ? 0 : -1} disabled={disabled} aria-disabled={locked}
             {...stylex.props(styles.effort, selected && styles.effortOn)}
-            onClick={() => void selection.select(current, level)}
+            onClick={() => { if (!locked) void selection.select(current, level); }}
             onKeyDown={event => {
               const offset = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[event.key];
               if (!offset) return;
               event.preventDefault();
+              if (locked) return;
               const next = (index + offset + levels.length) % levels.length;
               event.currentTarget.parentElement?.querySelectorAll('button')[next]?.focus();
               void selection.select(current, levels[next]);

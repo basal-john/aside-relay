@@ -16,6 +16,7 @@ import { tokens } from './tokens.stylex';
 import { CITATION_TITLE_PREFIX, formatCitations } from './citations';
 import { ICON_STROKE, IconButton, styles as ui } from './ui';
 import { VISUAL_MESSAGE_PREFIX, visualDocument, visualTheme } from './visual';
+import { parseUrl } from './browser';
 import { Activity } from './Activity';
 import { useMessageMenu } from './useMessageMenu';
 import { QueuedBubble } from './QueuedMessages';
@@ -219,7 +220,7 @@ export function Messages({ chat, listRef, onAtBottomChange, notify, onZoom, onOp
   }
 }
 
-const footerMarker = /^\*\*(10x|Sources|Skills):\*\*[ \t]*(.*)$/;
+const footerMarker = /^\*\*(10x:|Sources:|Skills:|Checked:|For Basal)\*\*[ \t]*(.*)$/;
 
 function countEntries(content: string) {
   if (!content.trim() || /^none\b/i.test(content.trim())) return 0;
@@ -249,12 +250,13 @@ function trailingProvenance(text: string) {
     const line = lines[i];
     const marker = markerLines.has(i) && line.match(footerMarker);
     if (marker) {
-      if (sections.has(marker[1])) break;
-      sections.set(marker[1], [marker[2], ...lines.slice(i + 1, start)].join('\n'));
+      const section = marker[1].replace(/:$/, '');
+      if (sections.has(section)) break;
+      sections.set(section, [marker[2], ...lines.slice(i + 1, start)].join('\n'));
       start = i;
-    } else if (line.trim() && !/^(?:[-*+] |\d+[.)] |[ \t])/.test(line)) break;
+    } else if (line.trim() && !/^(?:(?:Done|Know|Remember): |[-*+] |\d+[.)] |[ \t])/.test(line)) break;
   }
-  if (!sections.size) return;
+  if (!['10x', 'Skills', 'Sources'].some(section => sections.has(section))) return;
   const labels: string[] = [];
   for (const [section, noun] of [['Sources', 'source'], ['Skills', 'skill']]) {
     const entries = sections.get(section);
@@ -302,8 +304,9 @@ const markdownComponents: Components = {
   a: function MarkdownLink({ href, children, title }) {
     const { sessionId } = useContext(MarkdownContext);
     const citation = title?.startsWith(CITATION_TITLE_PREFIX);
-    const file = !citation && href && (/^\/api\/(?:upload\/|sessions\/[^/]+\/file\/|native\/files\/sessions\/[^/]+\/artifacts\/)/.test(href) || /\.(?:zip|pdf|docx?|xlsx?|pptx?|csv|txt|md)(?:[?#].*)?$/i.test(href));
-    const url = file && sessionId && !/^(?:[a-z][a-z\d+.-]*:|[/#?])/i.test(href) ? `/api/sessions/${encodeURIComponent(sessionId)}/file/${href}` : href;
+    const local = !citation && href && !/^[#?]/.test(href) ? parseUrl(href, location.href) : undefined;
+    const file = local?.origin === location.origin && (/^\/api\/(?:upload\/|sessions\/[^/]+\/file\/|native\/files\/sessions\/[^/]+\/artifacts\/)/.test(local.pathname) || /\.(?:zip|pdf|docx?|xlsx?|pptx?|csv|txt|md)$/i.test(local.pathname));
+    const url = file && href && sessionId && !/^(?:[a-z][a-z\d+.-]*:|[/#?])/i.test(href) ? `/api/sessions/${encodeURIComponent(sessionId)}/file/${href}` : href;
     return <a href={url} title={title} aria-label={citation ? title : undefined} {...stylex.props(citation && styles.citation, !!file && styles.fileAttachment)} target="_blank" rel="noopener noreferrer">
       {file && <FileText size={20} strokeWidth={ICON_STROKE} aria-hidden="true" />}{children}
     </a>;

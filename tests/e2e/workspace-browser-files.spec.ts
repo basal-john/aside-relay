@@ -147,7 +147,7 @@ test('Add sheet attaches a live Mac tab with one tap and keeps the full picker a
   mockAside.tabs = [];
   await add.click();
   await expect(sheet.getByRole('region', { name: 'Live from your Mac' })).toHaveCount(0);
-  await sheet.getByRole('button', { name: /Tabs, Mac files/ }).click();
+  await sheet.getByRole('button', { name: 'All tabs, Mac files & skills' }).click();
   await expect(page.getByRole('dialog', { name: 'Tabs, Mac files and skills' })).toBeVisible();
 });
 

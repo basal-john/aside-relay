@@ -160,8 +160,8 @@ test('activity keeps distinct stable subagent identities and meaningful web, cod
 });
 
 test('completed replies fold only trailing provenance and keep the full text selectable and copyable', async ({ page, mockAside }) => {
-  const footer = '**10x:** Checked both outputs.\n\n**Sources:**\n\n- [Notes](https://example.com/notes)\n- `report.csv`\n\n**Skills:** review → files';
-  const reply = '> Ready to share.\n\n[report.zip](outputs/report.zip)\n\n' + footer;
+  const footer = '**10x:** Checked both outputs.\n\n**For Basal**\nDone: compared the outputs.\nKnow: both match.\nRemember: keep both files.\n\n**Checked:** both reports.\n\n**Sources:**\n\n- [Notes](https://example.com/notes)\n- `report.csv`\n\n**Skills:** review → files';
+  const reply = '> Ready to share.\n\n[report.zip](outputs/report.zip) and [external.pdf](https://example.com/external.pdf)\n\n' + footer;
   mockAside.messages.set(SESSION_A, [
     { seq: 0, role: 'assistant', ts: Date.now(), blocks: [{ type: 'text', text: '```md\n**Skills:** example\n```\n\n**Sources:** an ordinary paragraph.\n\nMore discussion follows.' }] },
     { seq: 1, role: 'assistant', ts: Date.now(), blocks: [{ type: 'text', text: reply }] },
@@ -179,6 +179,8 @@ test('completed replies fold only trailing provenance and keep the full text sel
   const response = page.locator('article[data-message-id="1"]');
   await expect(page.locator('article[data-message-id="0"] details')).toHaveCount(0);
   await expect(response.getByRole('link', { name: 'report.zip' })).toHaveAttribute('href', `/api/sessions/${SESSION_A}/file/outputs/report.zip`);
+  await expect(response.getByRole('link', { name: 'report.zip' }).locator('svg')).toHaveCount(1);
+  await expect(response.getByRole('link', { name: 'external.pdf' }).locator('svg')).toHaveCount(0);
   const summary = response.locator('summary');
   await expect(summary).toHaveText('2 sources · 2 skills · 10x');
   const fullFooter = response.locator('details > div');

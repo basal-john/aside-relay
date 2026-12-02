@@ -75,10 +75,19 @@ test('show-all changes tab scope and confirmed close removes the tab', async ({ 
   )).toBe(true);
 
   await sheet.getByRole('button', { name: new RegExp(TAB_TITLE) }).click();
-  await sheet.getByRole('button', { name: 'Tab actions' }).click();
+  const actions = sheet.getByRole('button', { name: 'Tab actions' });
+  await actions.click();
+  await sheet.getByRole('button', { name: 'Focus', exact: true }).press('Escape');
+  await expect(actions).toBeFocused();
+  await expect(actions).toHaveAttribute('aria-expanded', 'false');
+  await actions.click();
   await sheet.getByRole('button', { name: 'Close tab' }).click();
   const confirmation = page.getByRole('dialog', { name: 'Close this tab?' });
   await expect(confirmation).toContainText(TAB_TITLE);
+  await confirmation.getByRole('button', { name: 'Cancel' }).click();
+  await expect(actions).toHaveAttribute('aria-expanded', 'false');
+  await actions.click();
+  await sheet.getByRole('button', { name: 'Close tab' }).click();
   await confirmation.getByRole('button', { name: 'Close tab' }).click();
 
   await expect(confirmation).toBeHidden();

@@ -350,7 +350,7 @@ export function Composer({ chat, modelSelection, starter, onBrowser, draft, setD
     setAttachments(attachmentRef.current);
   }
 
-  return <footer ref={footerRef} id="composer" {...stylex.props(styles.footer, isExpanded && styles.expandedFooter)} onFocusCapture={() => setFocus(true)} onBlurCapture={event => { if (!event.currentTarget.contains(event.relatedTarget)) setFocus(false); }}>
+  return <footer ref={footerRef} id="composer" {...stylex.props(styles.footer, slashOpen && styles.slashOpenFooter, isExpanded && styles.expandedFooter)} onFocusCapture={() => setFocus(true)} onBlurCapture={event => { if (!event.currentTarget.contains(event.relatedTarget)) setFocus(false); }}>
     {!isPhone && <div {...stylex.props(styles.tools)}>
       <motion.button type="button" aria-haspopup="dialog" aria-label="Open browser" {...stylex.props(styles.browser, ui.glass)} whileTap={shouldReduceMotion ? undefined : { scale: .96 }} onPointerDown={event => { if (event.pointerType === 'touch') { event.preventDefault(); onBrowser(); } }} onClick={onBrowser}><BrowserIcon size={17} /><span>Browser</span></motion.button>
     </div>}
@@ -439,6 +439,7 @@ async function resizeImage(file: File) {
 
 const styles = stylex.create({
   footer: { position: 'absolute', bottom: 0, left: 0, width: '100%', zIndex: 3, backgroundColor: 'var(--composer-footer-bg, var(--canvas))', padding: '6px max(12px, env(safe-area-inset-right)) var(--composer-bottom-padding, max(12px, env(safe-area-inset-bottom))) max(12px, env(safe-area-inset-left))' },
+  slashOpenFooter: { zIndex: 8 },
   expandedFooter: { paddingLeft: 'max(12px, env(safe-area-inset-left))', paddingRight: 'max(12px, env(safe-area-inset-right))' },
   tools: { display: 'var(--composer-tools-display, none)', alignItems: 'center', justifyContent: 'center', gap: 8, marginBottom: 10, minWidth: 0 },
   composer: { position: 'relative', display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) auto', alignItems: 'center', width: '100%', maxWidth: 768, margin: '0 auto', borderRadius: 28, padding: '6px 6px 3px', minWidth: 0, borderWidth: 1, borderStyle: 'solid', borderColor: 'var(--composer-border, var(--control-border))', backgroundColor: 'var(--composer-bg, var(--surface))', backdropFilter: 'blur(18px) saturate(1.2)', WebkitBackdropFilter: 'blur(18px) saturate(1.2)' },
