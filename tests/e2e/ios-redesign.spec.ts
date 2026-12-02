@@ -17,7 +17,7 @@ async function setVisibility(page: Page, state: 'hidden' | 'visible') {
 }
 
 async function expectBlankChat(page: Page) {
-  await expect(page.getByRole('heading', { name: 'Hey, this is Saul Goodman.' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Hey, this is Jimmy.' })).toBeVisible();
   await expect(page.getByRole('article', { name: 'Response' })).toHaveCount(0);
   await expect(page).toHaveURL(/\/$/);
 }
@@ -93,7 +93,7 @@ test.describe('smoke', () => {
   test('a chat link still opens that chat', async ({ page }) => {
     await page.goto(`/c/${SESSION_A}`);
     await expect(page.getByRole('article', { name: 'Response' })).toContainText('Hello from the assistant.');
-    await expect(page.getByRole('heading', { name: 'Hey, this is Saul Goodman.' })).toHaveCount(0);
+    await expect(page.getByRole('heading', { name: 'Hey, this is Jimmy.' })).toHaveCount(0);
   });
 
   test('a starter fills the composer, keeps the cursor at the end and sends nothing', async ({ page, mockAside }) => {

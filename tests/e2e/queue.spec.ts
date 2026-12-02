@@ -4,7 +4,7 @@ test.beforeEach(async ({ page, mockAside }) => {
   mockAside.running.add(SESSION_A);
   mockAside.sessions[0].status = 'running';
   await page.goto(`/c/${SESSION_A}`);
-  await expect(page.getByRole('status', { name: 'Working' })).toBeVisible();
+  await expect(page.getByRole('status', { name: 'Jimmy is typing…' })).toBeVisible();
 });
 
 test('queued follow-up can be edited and steered without losing optimistic state', async ({ page, mockAside }) => {

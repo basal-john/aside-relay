@@ -21,7 +21,7 @@ test('send clears and blurs immediately, uses one action button, then streams', 
 
   mockAside.releaseRun();
   await expect(page.getByRole('article', { name: 'Response' }).last()).toContainText('Streamed assistant reply.');
-  await expect(page.getByRole('status', { name: 'Working' })).toHaveCount(0);
+  await expect(page.getByRole('status', { name: 'Jimmy is typing…' })).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Stop response' })).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Send message' })).toBeVisible();
   expect(mockAside.socketMessages.filter(message => message.op === 'continue')).toHaveLength(1);

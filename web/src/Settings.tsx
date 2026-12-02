@@ -1,3 +1,6 @@
+import { Avatar } from './Avatar';
+import { resizeUserPhoto, saveUserPhoto } from './userPhoto';
+import { USER_NAME } from './persona';
 import { APP_NAME } from './brand';
 import { useCallback, useEffect, useState } from 'react';
 import * as stylex from '@stylexjs/stylex';
@@ -16,7 +19,8 @@ import { useInstallOption } from './install';
 
 type Health = ReturnType<typeof parseHealth>;
 
-export function Settings({ chat, notify, notifications, isDarkMode, textSize, onTextSizeChange, onWorkspace, themeMode, onThemeModeChange, appearance, onAppearanceChange }: { chat: UseChat; notify: (text: string, kind?: 'error' | 'success') => void; notifications: PushNotifications; isDarkMode: boolean; textSize: number; onTextSizeChange: (size: number) => void; onWorkspace?: () => void; themeMode: ThemeMode; onThemeModeChange: (mode: ThemeMode) => void; appearance: Appearance; onAppearanceChange: (value: Appearance) => void }) {
+export function Settings({ userPhoto, onUserPhotoChange, chat, notify, notifications, isDarkMode, textSize, onTextSizeChange, onWorkspace, themeMode, onThemeModeChange, appearance, onAppearanceChange }: { userPhoto?: string; onUserPhotoChange: (photo: string) => void; chat: UseChat; notify: (text: string, kind?: 'error' | 'success') => void; notifications: PushNotifications; isDarkMode: boolean; textSize: number; onTextSizeChange: (size: number) => void; onWorkspace?: () => void; themeMode: ThemeMode; onThemeModeChange: (mode: ThemeMode) => void; appearance: Appearance; onAppearanceChange: (value: Appearance) => void }) {
+  const [isSavingPhoto, setSavingPhoto] = useState(false);
   const defaultAccent = DEFAULT_ACCENT[isDarkMode ? 'dark' : 'light'];
   const isNativeIos = Boolean(window.__ASIDE_NATIVE_IOS__);
   const nativeHandler = window.webkit?.messageHandlers?.asideNative;
@@ -65,6 +69,21 @@ export function Settings({ chat, notify, notifications, isDarkMode, textSize, on
       <p {...stylex.props(ui.muted)}>{notifications.unavailableReason || (notifications.status === 'denied' ? `Allow notifications for ${APP_NAME} in your device settings.` : 'Get notified when a response finishes while you are away from the app. Tap a notification to open its conversation.')}</p>
       {notifications.status !== 'unavailable' && notifications.status !== 'denied' && <Button disabled={notifications.isUpdating || notifications.status === 'checking' || !chat.isReady || !!chat.authError} onClick={() => { void (notifications.status === 'enabled' ? notifications.disable() : notifications.enable()); }}>{notifications.isUpdating ? 'Updating…' : notifications.status === 'enabled' ? 'Turn off notifications' : 'Enable notifications'}</Button>}
     </div></section>
+    <section><h3 {...stylex.props(styles.heading)}>Chat profile</h3><div {...stylex.props(styles.group)}>
+      <div {...stylex.props(styles.profile)}><Avatar name={USER_NAME} photo={userPhoto} /><strong>{USER_NAME}</strong></div>
+      <label {...stylex.props(styles.photoPicker)}>Chat photo<input type="file" accept="image/*" disabled={isSavingPhoto} onChange={async event => {
+        const file = event.currentTarget.files?.[0];
+        event.currentTarget.value = '';
+        if (!file) return;
+        setSavingPhoto(true);
+        try {
+          const photo = await resizeUserPhoto(file);
+          if (saveUserPhoto(photo)) onUserPhotoChange(photo);
+          else notify('Could not save your photo on this device.', 'error');
+        } catch { notify('Could not read this photo. Try another image.', 'error'); }
+        finally { setSavingPhoto(false); }
+      }} /></label>
+    </div></section>
     <section><h3 {...stylex.props(styles.heading)}>Appearance</h3><div {...stylex.props(styles.group)}><div role="radiogroup" aria-label="Theme mode" {...stylex.props(styles.segmented)}>{(['light', 'dark', 'system'] as const).map(mode => <button key={mode} type="button" role="radio" aria-checked={themeMode === mode} {...stylex.props(styles.segment, themeMode === mode && styles.segmentOn)} onClick={() => onThemeModeChange(mode)}>{mode === 'light' ? 'Light' : mode === 'dark' ? 'Dark' : 'System'}</button>)}</div>
       <div {...stylex.props(styles.statusRow)}><label htmlFor="text-size">Text size</label><select id="text-size" value={textSize} onChange={event => onTextSizeChange(Number(event.target.value))} {...stylex.props(styles.textSize)}>{TEXT_SIZES.map(size => <option key={size} value={size}>{size}%</option>)}</select></div>
       {(['light', 'dark'] as const).map(scheme => { const selected = scheme === 'light' ? appearance.lightPreset : appearance.darkPreset; const choose = (id: string) => onAppearanceChange({ ...appearance, [scheme === 'light' ? 'lightPreset' : 'darkPreset']: id }); return <div key={scheme}>
@@ -108,6 +127,8 @@ function ViewportReadout() {
 }
 
 const styles = stylex.create({
+  profile: { display: 'flex', alignItems: 'center', gap: 10, padding: '10px 0' },
+  photoPicker: { display: 'grid', gap: 6, paddingBottom: 10, color: tokens.muted, fontSize: '.875rem' },
   chain: { display: 'flex', alignItems: 'center', padding: '16px 0', gap: 4 },
   line: { flex: 1, height: 1, backgroundColor: tokens.muted },
   node: { padding: '5px 8px', borderRadius: 16, borderWidth: 1, borderStyle: 'solid', borderColor: tokens.border, color: tokens.muted, fontSize: '.75rem', fontWeight: 600 },

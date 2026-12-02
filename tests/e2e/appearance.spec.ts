@@ -46,7 +46,7 @@ test('Relay dark paints the OLED palette and a monochrome composer', async ({ pa
   await expect(form).toHaveCSS('background-color', 'rgb(20, 20, 20)');
   await expect(form).toHaveCSS('border-radius', '28px');
   await expect(page.locator('body')).toHaveCSS('background-color', 'rgb(0, 0, 0)');
-  await expect(page.getByRole('heading', { name: 'Hey, this is Saul Goodman.' })).toHaveCSS('color', 'rgb(255, 255, 255)');
+  await expect(page.getByRole('heading', { name: 'Hey, this is Jimmy.' })).toHaveCSS('color', 'rgb(255, 255, 255)');
   await expect(page.getByText('Tell me what you want me to get done.')).toHaveCSS('color', 'rgb(154, 154, 154)');
   await expect(page.locator('#send')).toHaveCSS('background-color', 'rgb(36, 36, 36)');
   await page.getByRole('textbox', { name: 'Message' }).fill('Hello');

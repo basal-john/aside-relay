@@ -58,5 +58,5 @@ const styles = stylex.create({
   threadLine: { margin: 0, overflowWrap: 'anywhere', whiteSpace: 'pre-wrap' },
   body: { margin: '10px 16px 4px', paddingTop: 10, borderTopWidth: 1, borderTopStyle: 'solid', borderTopColor: tokens.border, fontFamily: 'var(--font-content)', fontSize: '1rem', lineHeight: 1.55, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', color: tokens.text },
   source: { margin: 0, padding: 16, maxHeight: '50svh', overflow: 'auto', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', fontSize: '0.8125rem' },
-  actions: { display: 'grid', gridAutoFlow: 'column', gridAutoColumns: 'minmax(0, 1fr)', gap: 8, padding: '10px 12px 12px', '@media (max-width: 380px)': { gridAutoFlow: 'row' } },
+  actions: { display: 'flex', flexWrap: 'wrap', gap: 8, padding: '10px 12px 12px', '@media (max-width: 380px)': { flexDirection: 'column' } },
 });
