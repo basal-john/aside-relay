@@ -173,7 +173,7 @@ Click any image to view it at full size.
   archive, and ordering filters. Running chats show activity indicators;
   unread completed chats show dots.
 - New incognito and project conversations, plus tab, file, folder, and skill
-  references in the composer. Dictation is offered where the browser supports it.
+  references in the composer.
 - **Settings → Workspace & preferences** connects projects and project instructions,
   routines and run history, memory, context awareness, installed skills,
   MCP connections and tool permissions, custom providers, account/devices,

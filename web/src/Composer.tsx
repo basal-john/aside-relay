@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import * as stylex from '@stylexjs/stylex';
-import { ArrowUp, FileText, Folder, Globe2, Mic, Plus, Sparkles, Square, X, type LucideIcon } from 'lucide-react';
+import { ArrowUp, FileText, Folder, Globe2, Plus, Sparkles, Square, X, type LucideIcon } from 'lucide-react';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { tokens } from './tokens.stylex';
 import { ICON_STROKE, OPEN_DIALOG_SELECTOR, BrowserIcon, IconButton, styles as ui } from './ui';
@@ -22,10 +22,6 @@ import {
 
 type Attachment = { key: string; preview?: string; name: string; mime: string; upload?: UploadAttachment; hasError?: boolean };
 type ContextChip = ContextReference & { key: string; fromStarter?: boolean };
-type SpeechRecognitionResult = { 0?: { transcript?: string } };
-type SpeechRecognitionEvent = { resultIndex: number; results: ArrayLike<SpeechRecognitionResult> };
-type SpeechRecognitionLike = { continuous: boolean; interimResults: boolean; lang: string; onresult?: (event: SpeechRecognitionEvent) => void; onend?: () => void; onerror?: () => void; start: () => void; stop: () => void };
-type SpeechRecognitionConstructor = new () => SpeechRecognitionLike;
 
 /** A home-screen starter: text placed in the composer, plus an optional Aside skill attached as a chip. `id` makes repeated taps re-apply. */
 /** A haptic Send tap submits through its click. This submits anyway when iOS drops that click, and stays above WebKit's 400 ms observed-timer limit. */
@@ -48,7 +44,6 @@ export function Composer({ chat, modelSelection, starter, onBrowser, draft, setD
   const folderInput = useRef<HTMLInputElement>(null);
   const photoInput = useRef<HTMLInputElement>(null);
   const cameraInput = useRef<HTMLInputElement>(null);
-  const recognitionRef = useRef<SpeechRecognitionLike | undefined>(undefined);
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [contextChips, setContextChips] = useState<ContextChip[]>([]);
   const [hasFocus, setFocus] = useState(false);
@@ -71,15 +66,10 @@ export function Composer({ chat, modelSelection, starter, onBrowser, draft, setD
   const [addSheet, setAddSheet] = useState<'attach' | 'context'>();
   const wantsContextRef = useRef(false);
   const hasCamera = useMemo(() => typeof window !== 'undefined' && !!window.matchMedia?.('(pointer: coarse)').matches, []);
-  const [isDictating, setDictating] = useState(false);
   const [skills, setSkills] = useState<ContextSkill[]>([]);
   const [cursor, setCursor] = useState(0);
   const [slashIndex, setSlashIndex] = useState(0);
   const [slashDismissed, setSlashDismissed] = useState(false);
-  const [speechRecognition] = useState<SpeechRecognitionConstructor | undefined>(() => {
-    const browser = window as typeof window & { SpeechRecognition?: SpeechRecognitionConstructor; webkitSpeechRecognition?: SpeechRecognitionConstructor };
-    return browser.SpeechRecognition ?? browser.webkitSpeechRecognition;
-  });
   const isExpanded = isKeyboardOpen || hasFocus && matchMedia('(pointer: fine)').matches;
   const attachmentRef = useRef<Attachment[]>([]);
   const draftRef = useRef(draft);
@@ -121,7 +111,6 @@ export function Composer({ chat, modelSelection, starter, onBrowser, draft, setD
     if (!document.querySelector(OPEN_DIALOG_SELECTOR)) input.current?.focus({ preventScroll: true });
   }, [revision]);
   useEffect(() => () => {
-    recognitionRef.current?.stop();
     [...attachmentRef.current.flatMap(attachment => attachment.preview ? [attachment.preview] : []), ...pendingPreviewRevokesRef.current, ...submittedPreviewRevokesRef.current.keys()].forEach(preview => URL.revokeObjectURL(preview));
     submittedPreviewRevokesRef.current.clear();
   }, []);
@@ -293,23 +282,6 @@ export function Composer({ chat, modelSelection, starter, onBrowser, draft, setD
     return `${refs}\n\n${text}`;
   }
 
-  function toggleDictation() {
-    if (isDictating) { recognitionRef.current?.stop(); return; }
-    if (!speechRecognition) return;
-    const recognition = new speechRecognition();
-    recognition.continuous = true; recognition.interimResults = false; recognition.lang = document.documentElement.lang || navigator.language;
-    recognition.onresult = event => {
-      const transcript = Array.from(event.results).slice(event.resultIndex).map(result => result[0]?.transcript ?? '').join(' ').trim();
-      if (!transcript) return;
-      const next = `${draftRef.current}${draftRef.current && !/\s$/.test(draftRef.current) ? ' ' : ''}${transcript}`;
-      draftRef.current = next; setDraft(next);
-    };
-    recognition.onerror = () => { setDictating(false); notify('Dictation is unavailable. Check microphone access.', 'error'); };
-    recognition.onend = () => { recognitionRef.current = undefined; setDictating(false); };
-    recognitionRef.current = recognition; setDictating(true);
-    try { recognition.start(); } catch { recognitionRef.current = undefined; setDictating(false); notify('Dictation could not start.', 'error'); }
-  }
-
   async function submit() {
     clearTimeout(hapticSendTimerRef.current);
     const slashSubmit = parseSubmittedSlash(draftRef.current);
@@ -380,7 +352,7 @@ export function Composer({ chat, modelSelection, starter, onBrowser, draft, setD
         }
         if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && matchMedia('(pointer: fine)').matches) { event.preventDefault(); void submit(); }
       }} />
-      <div {...stylex.props(styles.submitActions)}>{speechRecognition && <IconButton label={isDictating ? 'Stop dictation' : 'Dictate'} aria-pressed={isDictating} disabled={!chat.isReady || chat.isOpening || !!chat.authError} onClick={toggleDictation}><Mic size={21} strokeWidth={ICON_STROKE} /></IconButton>}<UsageBadge chat={chat} provider={modelSelection.current?.provider} modelId={modelSelection.current?.modelId} modelName={modelName(modelSelection)} />{chat.isRunning && !hasInput
+      <div {...stylex.props(styles.submitActions)}><UsageBadge chat={chat} provider={modelSelection.current?.provider} modelId={modelSelection.current?.modelId} modelName={modelName(modelSelection)} />{chat.isRunning && !hasInput
         ? <motion.button key="stop" type="button" aria-label={chat.isStopping ? 'Stopping response' : 'Stop response'} title="Stop response" disabled={chat.isStopping} aria-busy={chat.isStopping} whileTap={shouldReduceMotion ? undefined : { scale: .88 }} {...stylex.props(styles.stop)} onPointerDown={event => { isTouchSubmissionRef.current = false; if (event.pointerType === 'touch') event.preventDefault(); }} onClick={event => { if (event.detail === 0 || !isTouchSubmissionRef.current) void chat.abort(); }}><Square size={13} fill="currentColor" /></motion.button>
         : <motion.button key="send" type="submit" id="send" aria-label={submitLabel} title={submitLabel} disabled={!canSubmit} whileTap={shouldReduceMotion ? undefined : { scale: .88 }} {...stylex.props(styles.send)} onPointerDown={event => { isTouchSubmissionRef.current = event.pointerType === 'touch' && !isHapticTrigger(event.target); if (event.pointerType === 'touch') event.preventDefault(); if (isTouchSubmissionRef.current) void submit(); }} onPointerUp={event => { if (event.pointerType === 'touch' && isHapticTrigger(event.target)) { clearTimeout(hapticSendTimerRef.current); hapticSendTimerRef.current = setTimeout(() => { void submit(); }, HAPTIC_SEND_BACKSTOP_MS); } }} onClick={event => { if (isTouchSubmissionRef.current && event.detail > 0) event.preventDefault(); }}><ArrowUp size={22} strokeWidth={2.2} /></motion.button>}</div>
       <input ref={fileInput} type="file" accept="image/jpeg,image/png,image/gif,image/webp,image/avif,image/heic,image/heif,application/pdf,video/mp4,video/quicktime,video/webm,text/*,.md,.json,.xml,.yaml,.yml,.toml,.js,.jsx,.ts,.tsx,.py,.rb,.go,.rs,.java,.kt,.c,.cc,.cpp,.h,.hpp,.docx,.xlsx,.pptx,.zip,application/zip" multiple hidden onChange={event => { void addFiles([...event.target.files || []]); event.target.value = ''; }} />
