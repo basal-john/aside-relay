@@ -15,7 +15,7 @@ test.describe('haptics', () => {
   test('a tap lands on the overlay, toggles the switch and still opens the control', async ({ page }, testInfo) => {
     test.skip(!isPhone(testInfo.project.name), 'phone only');
     await page.goto('/');
-    const conversations = page.getByRole('button', { name: 'Open conversations' });
+    const conversations = page.getByRole('button', { name: /^Chats \d+$/ });
     const overlay = conversations.locator(`:scope > label[data-haptic-trigger][for="aside-relay-haptics-switch"]`);
     await expect(overlay).toHaveCount(1);
     const box = (await conversations.boundingBox())!;
@@ -57,7 +57,7 @@ test.describe('haptics', () => {
     test.skip(!isPhone(testInfo.project.name), 'phone only');
     await page.addInitScript(() => localStorage.setItem('aside-relay.haptics', 'off'));
     await page.goto('/');
-    await expect(page.getByRole('button', { name: 'Open conversations' })).toBeVisible();
+    await expect(page.getByRole('button', { name: /^Chats \d+$/ })).toBeVisible();
     await page.waitForTimeout(300);
     await expect(page.locator('[data-haptic-trigger]')).toHaveCount(0);
     await expect(page.locator(SWITCH)).toHaveCount(0);
@@ -66,7 +66,7 @@ test.describe('haptics', () => {
   test('tapping the right side of a closed swipe row opens the chat instead of hidden swipe actions', async ({ page, mockAside }, testInfo) => {
     test.skip(!isPhone(testInfo.project.name), 'phone only');
     await page.goto('/');
-    await page.getByRole('button', { name: 'Open conversations' }).tap();
+    await page.getByRole('button', { name: /^Chats \d+$/ }).tap();
     await expect(page.getByRole('heading', { name: 'Chats', level: 1 })).toBeVisible();
     mockAside.messages.set('sessioncharlie03', [{ seq: 0, role: 'user', ts: Date.now(), blocks: [{ type: 'text', text: 'Open Charlie' }] }]);
     const row = page.locator('[data-swipe-row]').filter({ hasText: 'Charlie conversation' });

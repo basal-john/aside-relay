@@ -80,30 +80,10 @@ relayTest('Home ranks local starters, focuses a fresh draft and fits a 320px pho
   await page.goto('/');
   const group = page.getByRole('group', { name: 'Starter prompts' });
   const pills = group.getByRole('button');
-  await expect(pills).toHaveText(['QE-4978', 'Slack', 'Daily brief', '1:1']);
-  expect(await pills.evaluateAll(items => new Set(items.map(item => item.getBoundingClientRect().top)).size)).toBe(1);
-  const portrait = page.locator('.saul-portrait');
-  const pixels = await portrait.evaluate(async element => {
-    const image = element as HTMLImageElement;
-    await image.decode();
-    const canvas = document.createElement('canvas');
-    canvas.width = image.naturalWidth;
-    canvas.height = image.naturalHeight;
-    const context = canvas.getContext('2d')!;
-    context.drawImage(image, 0, 0);
-    const { data, width, height } = context.getImageData(0, 0, canvas.width, canvas.height);
-    let gray = true, blackEdge = true, ink = false;
-    for (let i = 0; i < width * height; i++) {
-      const p = i * 4;
-      gray &&= data[p] === data[p + 1] && data[p] === data[p + 2];
-      if (i < width || i >= (height - 1) * width || i % width === 0 || i % width === width - 1) blackEdge &&= data[p] === 0 && data[p + 3] === 255;
-      ink ||= data[p] > 128;
-    }
-    return { width, height, gray, blackEdge, ink };
-  });
-  expect(pixels.width).toBeLessThanOrEqual(512);
-  expect(pixels.height).toBe(pixels.width);
-  expect(pixels).toMatchObject({ gray: true, blackEdge: true, ink: true });
+  await expect(pills).toHaveCount(4);
+  for (const [index, title] of ['QE-4978', 'Slack', 'Daily brief', '1:1'].entries()) await expect(pills.nth(index)).toHaveAccessibleName(title);
+  expect(await pills.evaluateAll(items => new Set(items.map(item => item.getBoundingClientRect().top)).size)).toBe(2);
+  await expect(page.locator('.saul-portrait')).toHaveCount(0);
   for (const control of await page.locator('main :is(button, textarea):visible').all()) {
     const box = await control.boundingBox();
     expect(box!.x).toBeGreaterThanOrEqual(0);
@@ -128,7 +108,7 @@ relayTest('evenings and weekends surface personal starters without session conte
   for (const time of ['2026-11-23T17:00:00', '2026-11-22T12:00:00']) {
     await page.clock.setFixedTime(time);
     await page.goto('/');
-    await expect(page.getByRole('group', { name: 'Starter prompts' }).getByRole('button'))
-      .toHaveText(['Discord', 'Trakt', 'Review link', 'Device code']);
+    const tiles = page.getByRole('group', { name: 'Starter prompts' }).getByRole('button');
+    for (const [index, title] of ['Discord', 'Trakt', 'Review link', 'Device code'].entries()) await expect(tiles.nth(index)).toHaveAccessibleName(title);
   }
 });

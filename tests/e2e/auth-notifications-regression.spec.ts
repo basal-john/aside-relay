@@ -277,7 +277,9 @@ test('paired native iPhone opens device settings and suppresses web setup hints'
   expect(await settings.evaluate(element => element.scrollWidth - element.clientWidth)).toBe(0);
   expect((await settings.getByLabel('Text size').boundingBox())!.height).toBeGreaterThanOrEqual(44);
   await settings.getByRole('button', { name: 'This iPhone' }).click();
-  await expect.poll(() => messages).toEqual(['openDeviceSettings']);
+  await expect.poll(() => messages.at(-1)).toBe('openDeviceSettings');
+  expect(messages).toContain('theme:dark');
+  expect(messages.filter(message => message === 'openDeviceSettings')).toHaveLength(1);
 });
 
 test('native authentication failure keeps the manual access token recovery form', async ({ page }) => {

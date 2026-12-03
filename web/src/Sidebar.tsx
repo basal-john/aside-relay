@@ -1,17 +1,18 @@
 import { parseProjects } from './responses';
 import { APP_NAME } from './brand';
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import * as stylex from '@stylexjs/stylex';
 import { motion, useReducedMotion } from 'motion/react';
 import { Virtuoso } from 'react-virtuoso';
-import { Archive, ArrowDownUp, ChevronRight, Ellipsis, EyeOff, Grid2X2, LayoutGrid, List, MessageCircle, PanelLeft, Pin, PinOff, Plus, Search, Settings2, SquarePen, Trash2, X } from 'lucide-react';
+import { Archive, ArrowDownUp, Ban, ChevronRight, Ellipsis, EyeOff, Grid2X2, List, PanelLeft, Pin, PinOff, Plus, Search, Settings2, SquarePen, Trash2, X } from 'lucide-react';
 import type { ChatSession, SessionSettings, UseChat } from './types';
 import type { SessionMenuTarget } from './SessionMenu';
 import { tokens } from './tokens.stylex';
 import { DEFAULT_RECENT_CHAT_LIMIT, ICON_STROKE, SESSION_CHANGE_EVENT, BrowserIcon, IconButton, styles as ui } from './ui';
 import { Button } from './Button';
 import { useAutoRefresh } from './useAutoRefresh';
-import { useIsPhone } from './TabBar';
+import { swipeVisibility } from './swipeState';
+import { TabBar, useIsPhone } from './TabBar';
 
 const NATIVE_PAGE_SIZE = 50;
 const NATIVE_REFRESH_INTERVAL_MS = 5_000;
@@ -21,8 +22,8 @@ type SidebarSession = ChatSession & { archived?: boolean; projectId?: string; st
 type SidebarRow = { kind: 'heading'; group: string } | { kind: 'session'; session: SidebarSession } | { kind: 'pins'; sessions: SidebarSession[] } | { kind: 'more' };
 const SWIPE_ACTION_WIDTH = 74;
 
-export function Sidebar({ chat, isDrawer, onClose, onNew, onNewIncognito, onOpen, onSettings, onBrowser, onWorkspace, onMenu, onDelete }: {
-  chat: UseChat; isDrawer?: boolean; onClose?: () => void; onNew: () => void; onNewIncognito?: () => void; onOpen: (id: string) => void; onSettings: () => void; onBrowser: () => void; onWorkspace?: () => void; onMenu: (target: SessionMenuTarget) => void; onDelete?: (session: { id: string; title: string }) => void;
+export function Sidebar({ chat, isDrawer, onClose, onNew, onNewIncognito, onOpen, onSettings, onBrowser, onMenu, onDelete }: {
+  chat: UseChat; isDrawer?: boolean; onClose?: () => void; onNew: () => void; onNewIncognito?: () => void; onOpen: (id: string) => void; onSettings: () => void; onBrowser: () => void; onMenu: (target: SessionMenuTarget) => void; onDelete?: (session: { id: string; title: string }) => void;
 }) {
   const shouldReduceMotion = useReducedMotion();
   const isPhone = useIsPhone();
@@ -218,34 +219,28 @@ export function Sidebar({ chat, isDrawer, onClose, onNew, onNewIncognito, onOpen
     <div {...stylex.props(styles.list, isPage && styles.pageList)}>
       {rows.length > 0 && <Virtuoso data={rows} initialItemCount={12} defaultItemHeight={layout === 'card' ? 76 : 50} increaseViewportBy={150} style={{ height: '100%' }} computeItemKey={(_, row) => row.kind === 'heading' ? row.group : row.kind === 'more' ? 'load-more' : row.kind === 'pins' ? 'pinned-cards' : row.session.id} components={recentSessionListComponents} itemContent={(_, row) => {
         if (row.kind === 'heading') return <h2 {...stylex.props(styles.group, isPage && styles.pageGroup)}>{row.group}</h2>;
-        if (row.kind === 'pins') return <div {...stylex.props(styles.pins)}>{row.sessions.map(session => <div key={session.id} {...stylex.props(styles.pinWrap)}><button type="button" data-session-id={session.id} aria-current={session.id === chat.sessionId ? 'page' : undefined} {...stylex.props(styles.pinCard)} onClick={() => onOpen(session.id)}><span {...stylex.props(styles.pinTitle)}>{session.title || 'Untitled conversation'}</span><Pin {...stylex.props(styles.pinGlyph)} size={13} strokeWidth={ICON_STROKE} role="img" aria-label="Pinned"><title>Pinned</title></Pin><SessionTime seconds={session.mtime} /></button><button type="button" {...stylex.props(styles.pinOptions)} aria-label={'Options for ' + (session.title || 'conversation')} aria-haspopup="menu" onClick={event => onMenu({ id: session.id, title: session.title, anchor: event.currentTarget, archived: session.archived, projectId: session.projectId, unread: session.unread, status: session.status })}><Ellipsis size={17} strokeWidth={ICON_STROKE} aria-hidden="true" /></button></div>)}</div>;
+        if (row.kind === 'pins') return <div {...stylex.props(styles.pins)}>{row.sessions.map(session => <div key={session.id} {...stylex.props(styles.pinWrap)}><button type="button" data-session-id={session.id} data-drawer-active={session.id === chat.sessionId || undefined} aria-current={session.id === chat.sessionId ? 'page' : undefined} {...stylex.props(styles.pinCard)} onClick={() => onOpen(session.id)}><span {...stylex.props(styles.pinTitle)}>{session.title || 'Untitled conversation'}</span><Pin {...stylex.props(styles.pinGlyph)} size={13} strokeWidth={ICON_STROKE} role="img" aria-label="Pinned"><title>Pinned</title></Pin><SessionTime seconds={session.mtime} /></button><button type="button" {...stylex.props(styles.pinOptions)} aria-label={'Options for ' + (session.title || 'conversation')} aria-haspopup="menu" onClick={event => onMenu({ id: session.id, title: session.title, anchor: event.currentTarget, archived: session.archived, projectId: session.projectId, unread: session.unread, status: session.status })}><Ellipsis size={17} strokeWidth={ICON_STROKE} aria-hidden="true" /></button></div>)}</div>;
         if (row.kind === 'more') return <Button {...stylex.props(styles.more)} disabled={isLoadingMoreNative} onClick={() => { void loadMoreNative(); }}>{isLoadingMoreNative ? 'Loading…' : 'Show more'}<ChevronRight size={16} /></Button>;
         const session = row.session;
         const preview = session.preview || session.lastPrompt;
         const isRunning = session.status === 'running' || session.id === chat.sessionId && chat.isRunning;
         const needsAttention = !!session.suspensionKind || session.status === 'suspended' || session.status === 'waiting';
-        const rowContent = <div {...stylex.props(styles.session, isPage && styles.pageSession, layout === 'card' && styles.card, session.id === chat.sessionId && styles.selected)}>
-          <button data-session-id={session.id} aria-label={session.title || 'Untitled conversation'} aria-description={[preview !== session.title && preview, session.statusLabel, session.unread && 'Unread'].filter(Boolean).join(' · ') || undefined} {...stylex.props(styles.sessionButton, isPage && styles.pageSessionButton, layout === 'card' && styles.cardButton)} title={session.statusLabel ? `${session.title || 'Untitled conversation'} · ${session.statusLabel}` : session.title || 'Untitled conversation'} aria-current={session.id === chat.sessionId ? 'page' : undefined} onClick={() => onOpen(session.id)}>{isPage && <span aria-hidden="true" {...stylex.props(styles.leadDot)} />}<span {...stylex.props(styles.sessionCopy)}><span {...stylex.props(styles.sessionTitle)}>{session.title || 'Untitled conversation'}</span>{preview && preview !== session.title && <span {...stylex.props(styles.statusLabel)}>{preview}</span>}{layout === 'card' && session.statusLabel && <span {...stylex.props(styles.statusLabel)}>{session.statusLabel}</span>}</span><SessionTime seconds={session.mtime} />{session.isPinned && <Pin {...stylex.props(styles.pin)} size={13} strokeWidth={ICON_STROKE} aria-label="Pinned" />}{isRunning ? <span {...stylex.props(styles.status)} role="img" aria-label="Running"><motion.span {...stylex.props(styles.spinner)} aria-hidden="true" animate={shouldReduceMotion ? undefined : { rotate: 360 }} transition={{ duration: .8, repeat: Infinity, ease: 'linear' }} /></span> : needsAttention ? <span {...stylex.props(styles.status)} role="img" aria-label={session.statusLabel || 'Needs attention'}><span {...stylex.props(styles.attention)} /></span> : session.status === 'errored' ? <span {...stylex.props(styles.status)} role="img" aria-label={session.statusLabel || 'Task failed'}><span {...stylex.props(styles.failed)} /></span> : session.unread && session.id !== chat.sessionId ? <span {...stylex.props(styles.status, isPage && styles.leadUnread)} role="img" aria-label="Unread"><span {...stylex.props(styles.indicator)} /></span> : undefined}</button>
+        const glyph = isRunning ? <span {...stylex.props(styles.status)} role="img" aria-label="Running"><motion.span {...stylex.props(styles.spinner)} aria-hidden="true" animate={shouldReduceMotion ? undefined : { rotate: 360 }} transition={{ duration: .8, repeat: Infinity, ease: 'linear' }} /></span> : needsAttention ? <span {...stylex.props(styles.status)} role="img" aria-label={session.statusLabel || 'Needs attention'}><span {...stylex.props(styles.attention)} /></span> : session.status === 'errored' ? <span {...stylex.props(styles.status)} role="img" aria-label={session.statusLabel || 'Task failed'}>{isPage ? <Ban size={12} strokeWidth={2} aria-hidden="true" /> : <span {...stylex.props(styles.failed)} />}</span> : session.unread && session.id !== chat.sessionId ? <span {...stylex.props(styles.status)} role="img" aria-label="Unread"><span {...stylex.props(styles.indicator)} /></span> : isPage ? <i className="status-ring idle" role="img" aria-label="Idle" /> : null;
+        const rowContent = <div data-drawer-active={isPage && session.id === chat.sessionId || undefined} {...stylex.props(styles.session, isPage && styles.pageSession, layout === 'card' && styles.card, session.id === chat.sessionId && styles.selected)}>
+          <button data-session-id={session.id} aria-label={session.title || 'Untitled conversation'} aria-description={[preview !== session.title && preview, session.statusLabel, session.unread && 'Unread'].filter(Boolean).join(' · ') || undefined} {...stylex.props(styles.sessionButton, isPage && styles.pageSessionButton, layout === 'card' && styles.cardButton)} title={session.statusLabel ? `${session.title || 'Untitled conversation'} · ${session.statusLabel}` : session.title || 'Untitled conversation'} aria-current={session.id === chat.sessionId ? 'page' : undefined} onClick={() => onOpen(session.id)}>{isPage && glyph}<span {...stylex.props(styles.sessionCopy)}><span {...stylex.props(styles.sessionTitle)}>{session.title || 'Untitled conversation'}</span>{(!isPage || layout === 'card') && preview && preview !== session.title && <span {...stylex.props(styles.statusLabel)}>{preview}</span>}{layout === 'card' && session.statusLabel && <span {...stylex.props(styles.statusLabel)}>{session.statusLabel}</span>}</span><SessionTime seconds={session.mtime} />{session.isPinned && <Pin {...stylex.props(styles.pin)} size={13} strokeWidth={ICON_STROKE} aria-label="Pinned" />}{!isPage && glyph}</button>
           <button type="button" {...stylex.props(styles.options, isPage && styles.pageOptions)} aria-label={'Options for ' + (session.title || 'conversation')} aria-haspopup="menu" onClick={event => onMenu({ id: session.id, title: session.title, anchor: event.currentTarget, archived: session.archived, projectId: session.projectId, unread: session.unread, status: session.status })}><Ellipsis size={17} strokeWidth={ICON_STROKE} aria-hidden="true" /></button>
         </div>;
         if (!isPage) return rowContent;
         return <SwipeRow isOpen={swipedId === session.id} onOpenChange={isOpen => setSwipedId(isOpen ? session.id : undefined)} actions={[
-          { label: session.isPinned ? 'Unpin' : 'Pin', color: '#383838', icon: session.isPinned ? <PinOff size={18} strokeWidth={ICON_STROKE} /> : <Pin size={18} strokeWidth={ICON_STROKE} />, onSelect: () => { void setPinned(session); } },
-          { label: 'Archive', color: '#505050', icon: <Archive size={18} strokeWidth={ICON_STROKE} />, onSelect: () => { void archive(session); } },
-          ...(onDelete && !isRunning ? [{ label: 'Delete', color: tokens.danger, icon: <Trash2 size={18} strokeWidth={ICON_STROKE} />, onSelect: () => { setSwipedId(undefined); onDelete({ id: session.id, title: session.title || 'Untitled conversation' }); } }] : []),
+          { label: session.isPinned ? 'Unpin' : 'Pin', color: tokens.swipeActionBg, icon: session.isPinned ? <PinOff size={18} strokeWidth={ICON_STROKE} /> : <Pin size={18} strokeWidth={ICON_STROKE} />, onSelect: () => { void setPinned(session); } },
+          { label: 'Archive', color: tokens.swipeActionMid, icon: <Archive size={18} strokeWidth={ICON_STROKE} />, onSelect: () => { void archive(session); } },
+          ...(onDelete && !isRunning ? [{ label: 'Delete', color: tokens.swipeActionStrong, icon: <Trash2 size={18} strokeWidth={ICON_STROKE} />, onSelect: () => { setSwipedId(undefined); onDelete({ id: session.id, title: session.title || 'Untitled conversation' }); } }] : []),
         ]}>{rowContent}</SwipeRow>;
       }} />}
       {!rows.length && <p role="status" {...stylex.props(styles.empty)}>{isLoadingNative ? 'Loading conversations…' : nativeError ? 'Could not load conversations.' : chat.isLoadingSessions ? 'Loading conversations…' : chat.authError ? 'Connect in Settings to see your conversations.' : chat.searchQuery ? 'No matching conversations' : view === 'archived' ? 'No archived conversations.' : 'Your conversations will appear here.'}</p>}
     </div>
     {(!chat.searchQuery.trim() && (isShowingAll || recentSessions.length > recentLimit || chat.hasMore) ) && (isPage ? <button type="button" {...stylex.props(styles.pageShowAll)} aria-expanded={isShowingAll} onClick={() => { setShowingAll(current => !current); setView('active'); setProjectId(''); setStatusFilter(''); }}>{isShowingAll ? 'Show recent' : 'Show all'}<ChevronRight size={16} aria-hidden="true" /></button> : <Button {...stylex.props(styles.showAll)} aria-expanded={isShowingAll} onClick={() => { setShowingAll(current => !current); setView('active'); setProjectId(''); setStatusFilter(''); }}>{isShowingAll ? 'Show recent' : 'Show all'}<ChevronRight size={16} aria-hidden="true" /></Button>)}
-    {isPage ? <nav aria-label="App" {...stylex.props(styles.pageFooter)}>
-      <button type="button" aria-current="page" {...stylex.props(styles.footerButton, styles.activeDock)} onClick={() => { setShowingAll(false); setSwipedId(undefined); setView('active'); chat.setSearchQuery(''); }}>
-        <MessageCircle size={21} aria-hidden="true" /><span>Chats</span>
-      </button>
-      <button type="button" {...stylex.props(styles.footerButton)} onClick={onBrowser}><BrowserIcon size={21} /><span>Browser</span></button>
-      {onWorkspace && <button type="button" {...stylex.props(styles.footerButton)} onClick={onWorkspace}><LayoutGrid size={21} aria-hidden="true" /><span>Workspace</span></button>}
-      <button type="button" {...stylex.props(styles.footerButton)} onClick={onSettings}><Settings2 size={21} aria-hidden="true" /><span>Settings</span></button>
-    </nav> : <div {...stylex.props(styles.bottom)}><button {...stylex.props(styles.nav)} onClick={onBrowser}><BrowserIcon size={19} />Browser</button><button {...stylex.props(styles.nav)} onClick={onSettings}><Settings2 size={19} strokeWidth={ICON_STROKE} />Settings<span {...stylex.props(styles.connection, chat.isConnected && styles.connected)} role="img" aria-label={chat.isConnected ? 'Connected' : 'Disconnected'} /></button></div>}
+    {isPage ? <TabBar /> : <div {...stylex.props(styles.bottom)}><button {...stylex.props(styles.nav)} onClick={onBrowser}><BrowserIcon size={19} />Browser</button><button {...stylex.props(styles.nav)} onClick={onSettings}><Settings2 size={19} strokeWidth={ICON_STROKE} />Settings<span {...stylex.props(styles.connection, chat.isConnected && styles.connected)} role="img" aria-label={chat.isConnected ? 'Connected' : 'Disconnected'} /></button></div>}
   </aside>;
 }
 
@@ -266,6 +261,18 @@ function SessionTime({ seconds }: { seconds: number }) {
 
 /** A list row that slides left under a finger to reveal its actions, like iOS Mail. Only one row stays open at a time. */
 function SwipeRow({ children, actions, isOpen, onOpenChange }: { children: ReactNode; actions: { label: string; color: string; icon: ReactNode; onSelect: () => void }[]; isOpen: boolean; onOpenChange: (isOpen: boolean) => void }) {
+  const [isDragging, setDragging] = useState(false);
+  const [trayExposed, setTrayExposed] = useState(isOpen);
+  const isClosing = trayExposed && !isOpen && !isDragging;
+  const visibility = swipeVisibility(isOpen, isDragging, isClosing);
+  useLayoutEffect(() => {
+    if (isOpen || isDragging) setTrayExposed(true);
+  }, [isOpen, isDragging]);
+  useEffect(() => {
+    if (!isClosing) return;
+    const fallback = window.setTimeout(() => setTrayExposed(false), matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 280);
+    return () => window.clearTimeout(fallback);
+  }, [isClosing]);
   const contentRef = useRef<HTMLDivElement>(null);
   const gesture = useRef<{ x: number; y: number; base: number; offset: number; isDragging: boolean } | undefined>(undefined);
   const lastDragEndRef = useRef(0);
@@ -279,26 +286,31 @@ function SwipeRow({ children, actions, isOpen, onOpenChange }: { children: React
       if (Math.abs(dy) > 10 && Math.abs(dy) >= Math.abs(dx)) { gesture.current = undefined; return; }
       if (Math.abs(dx) < 16 || Math.abs(dx) <= Math.abs(dy) * 1.25) return;
       current.isDragging = true;
+      setDragging(true);
     }
     current.offset = Math.min(0, Math.max(-width, current.base + dx));
     content.style.transition = 'none';
     content.style.transform = `translateX(${current.offset}px)`;
   }
-  function finish() {
+  function finish(cancelled: boolean) {
     const current = gesture.current; const content = contentRef.current;
     gesture.current = undefined;
     if (!current?.isDragging || !content) return;
+    setDragging(false);
     lastDragEndRef.current = Date.now();
     content.style.removeProperty('transition');
-    content.style.removeProperty('transform');
-    onOpenChange(current.offset < -width / 2);
+    const open = cancelled ? isOpen : current.offset < -width / 2;
+    content.style.transform = `translateX(${open ? -width : 0}px)`;
+    onOpenChange(open);
   }
   return <div data-swipe-row="" {...stylex.props(styles.swipeRow)}
     onTouchStart={event => { lastDragEndRef.current = 0; const touch = event.touches[0]; if (event.touches.length === 1 && touch) gesture.current = { x: touch.clientX, y: touch.clientY, base: resting, offset: resting, isDragging: false }; }}
     onTouchMove={event => { const touch = event.touches[0]; if (touch) move(touch.clientX, touch.clientY); }}
-    onTouchEnd={finish} onTouchCancel={finish}>
-    <div {...stylex.props(styles.swipeActions)} style={{ width, pointerEvents: isOpen ? 'auto' : 'none' }} aria-hidden={!isOpen} inert={!isOpen}>{actions.map(action => <button key={action.label} type="button" tabIndex={isOpen ? 0 : -1} {...stylex.props(styles.swipeAction)} style={{ backgroundColor: action.color }} onClick={action.onSelect}>{action.icon}<span>{action.label}</span></button>)}</div>
-    <div ref={contentRef} {...stylex.props(styles.swipeContent)} style={{ transform: `translateX(${resting}px)` }} onClickCapture={event => { if (Date.now() - lastDragEndRef.current < 350) { lastDragEndRef.current = 0; event.preventDefault(); event.stopPropagation(); return; } if (isOpen) { event.preventDefault(); event.stopPropagation(); onOpenChange(false); } }}>{children}</div>
+    onTouchEnd={() => finish(false)} onTouchCancel={() => finish(true)}>
+    <div {...stylex.props(styles.swipeActions)} style={{ width, visibility, opacity: visibility === 'visible' ? 1 : 0, pointerEvents: isOpen ? 'auto' : 'none' }} aria-hidden={!isOpen} inert={!isOpen}>{actions.map(action => <button key={action.label} type="button" tabIndex={isOpen ? 0 : -1} {...stylex.props(styles.swipeAction)} style={{ backgroundColor: action.color }} onClick={action.onSelect}>{action.icon}<span>{action.label}</span></button>)}</div>
+    <div ref={contentRef} {...stylex.props(styles.swipeContent)} style={{ transform: `translateX(${resting}px)` }} onTransitionEnd={event => {
+      if (isClosing && event.target === event.currentTarget && event.propertyName === 'transform') setTrayExposed(false);
+    }} onClickCapture={event => { if (Date.now() - lastDragEndRef.current < 350) { lastDragEndRef.current = 0; event.preventDefault(); event.stopPropagation(); return; } if (isOpen) { event.preventDefault(); event.stopPropagation(); onOpenChange(false); } }}>{children}</div>
   </div>;
 }
 
@@ -350,8 +362,6 @@ function dateSeconds(value: unknown) {
 
 const styles = stylex.create({
   sidebar: { display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0, width: '100%', backgroundColor: tokens.surface, paddingTop: 'env(safe-area-inset-top)', paddingBottom: 'env(safe-area-inset-bottom)', minWidth: 0 },
-  leadDot: { width: 10, height: 14, flexShrink: 0, marginLeft: -6 },
-  leadUnread: { position: 'absolute', left: 6, top: '50%', marginTop: -7 },
   pageOptions: { position: 'absolute', top: 0, right: 0, bottom: 0, width: 44, height: 'auto', color: tokens.muted, opacity: { default: 0, ':focus-visible': 1 }, pointerEvents: { default: 'none', ':focus-visible': 'auto' } },
   pageGroup: { minHeight: 0, padding: '14px 12px 4px', fontSize: '.8125rem', fontWeight: 600 },
   pageShowAll: { display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 4, alignSelf: 'center', margin: '0 auto 4px', borderWidth: 0, backgroundColor: 'transparent', color: tokens.text, fontFamily: tokens.font, fontSize: '.9375rem', fontWeight: 600, minHeight: 44, padding: '0 16px' },
@@ -364,19 +374,16 @@ const styles = stylex.create({
   time: { fontSize: '.6875rem', fontVariantNumeric: 'tabular-nums', color: tokens.muted, whiteSpace: 'nowrap' },
   swipeRow: { position: 'relative', isolation: 'isolate', overflow: 'hidden', borderRadius: 14, marginBottom: 2 },
   swipeActions: { position: 'absolute', zIndex: 0, top: 0, right: 0, bottom: 0, display: 'flex', borderRadius: 13, overflow: 'hidden' },
-  swipeAction: { flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 3, borderWidth: 0, color: '#ffffff', fontFamily: tokens.font, fontSize: '.75rem', fontWeight: 600 },
+  swipeAction: { flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 3, borderWidth: 0, color: tokens.text, fontFamily: tokens.font, fontSize: '.75rem', fontWeight: 600 },
   swipeContent: { position: 'relative', zIndex: 1, backgroundColor: tokens.canvas, transitionProperty: 'transform', transitionDuration: '.22s', transitionTimingFunction: 'cubic-bezier(.22,1,.36,1)' },
-  page: { backgroundColor: tokens.canvas, paddingBottom: 'calc(84px + max(12px, env(safe-area-inset-bottom)))' },
-  pageFooter: { position: 'absolute', left: 'max(16px, env(safe-area-inset-left))', right: 'max(16px, env(safe-area-inset-right))', bottom: 'max(12px, env(safe-area-inset-bottom))', zIndex: 40, display: 'flex', alignItems: 'center', gap: 2, height: 64, padding: '0 8px', borderRadius: 32, backgroundColor: tokens.surface, borderWidth: 1, borderStyle: 'solid', borderColor: tokens.glassBorder, backdropFilter: 'blur(22px) saturate(180%)', WebkitBackdropFilter: 'blur(22px) saturate(180%)' },
-  footerButton: { display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 2, flex: 1, minWidth: 0, height: 50, padding: '0 6px', borderWidth: 0, borderRadius: 27, backgroundColor: { default: 'transparent', ':hover': tokens.hover }, color: tokens.muted, fontFamily: tokens.font, fontSize: '.6875rem', fontWeight: 600 },
-  activeDock: { backgroundColor: tokens.primary, color: tokens.primaryForeground },
+  page: { backgroundColor: tokens.sidebar, paddingBottom: 'calc(58px + max(6px, env(safe-area-inset-bottom)))' },
   titleRow: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0 20px 10px' },
   macStatus: { display: 'flex', alignItems: 'center', gap: 6, padding: '5px 10px', borderWidth: 1, borderStyle: 'solid', borderColor: tokens.border, borderRadius: 16, color: tokens.muted, fontSize: '.75rem' },
   macDot: { width: 7, height: 7, borderRadius: '50%', borderWidth: 1, borderStyle: 'solid', borderColor: tokens.muted },
   macDotOn: { backgroundColor: tokens.primary, borderColor: 'transparent' },
   pageBar: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', minHeight: 52, padding: '4px max(6px, env(safe-area-inset-right)) 0 max(6px, env(safe-area-inset-left))', flexShrink: 0 },
   pageActions: { display: 'flex', alignItems: 'center' },
-  largeTitle: { margin: 0, fontSize: '2.125rem', fontWeight: 700, letterSpacing: '-.6px', lineHeight: 1.15, flexShrink: 0 },
+  largeTitle: { margin: 0, fontSize: '1.35rem', fontWeight: 700, letterSpacing: '-.6px', lineHeight: 1.15, flexShrink: 0 },
   pageSearch: { margin: '0 16px 10px', padding: '0 12px', borderRadius: 12, backgroundColor: tokens.bubble },
   pageList: { padding: '0 8px 0' },
   pageSession: { position: 'relative', borderRadius: 14, marginBottom: 0 },

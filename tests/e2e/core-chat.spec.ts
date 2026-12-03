@@ -21,7 +21,7 @@ test('send clears and blurs immediately, uses one action button, then streams', 
 
   mockAside.releaseRun();
   await expect(page.getByRole('article', { name: 'Response' }).last()).toContainText('Streamed assistant reply.');
-  await expect(page.getByRole('status', { name: 'Jimmy is typing…' })).toHaveCount(0);
+  await expect(page.getByRole('status', { name: 'Aside is typing…' })).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Stop response' })).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Send message' })).toBeVisible();
   expect(mockAside.socketMessages.filter(message => message.op === 'continue')).toHaveLength(1);
@@ -58,12 +58,12 @@ test('failed delivery restores the exact multiline draft', async ({ page, mockAs
 });
 
 test('model choice is persisted through the session model API', async ({ page, mockAside }) => {
-  await page.locator('#header').getByRole('button', { name: 'Model, GPT-6.1 Sol · High' }).click();
+  await page.getByRole('button', { name: 'Model, GPT-6.1 Sol · High' }).click();
   const dialog = page.getByRole('dialog', { name: 'Models' });
   await expect(dialog).toBeVisible();
   await dialog.getByRole('button', { name: 'GPT-6 Luna, openai-codex' }).click();
   await expect(dialog).toHaveCount(0);
 
-  await expect(page.locator('#header').getByRole('button', { name: 'Model, GPT-6 Luna · Low' })).toContainText('GPT-6 Luna');
+  await expect(page.getByRole('button', { name: 'Model, GPT-6 Luna · Low' })).toContainText('GPT-6 Luna');
   expect(mockAside.calls.some(call => call.method === 'PUT' && call.path === `/api/sessions/${SESSION_A}/model` && Reflect.get(call.body as object, 'modelId') === 'gpt-6-luna')).toBe(true);
 });

@@ -127,7 +127,7 @@ function normalizeToolOutput(value: string) {
 
 const styles = stylex.create({
   activity: { color: tokens.muted, fontSize: '0.8125rem', minWidth: 0 },
-  summary: { display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer', listStyle: 'none', minHeight: 32, overflowWrap: 'anywhere' },
+  summary: { '@media (max-width: 820px)': { width: 'fit-content', maxWidth: '100%', minHeight: 26, padding: '3px 8px', borderWidth: 1, borderStyle: 'solid', borderColor: tokens.controlBorder, borderRadius: 8, backgroundColor: tokens.surfaceElevated }, display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer', listStyle: 'none', minHeight: 32, overflowWrap: 'anywhere' },
   body: { borderLeftWidth: 1, borderLeftStyle: 'solid', borderLeftColor: tokens.border, marginLeft: 9, paddingLeft: 18, paddingBottom: 6, minWidth: 0 },
   action: { position: 'relative', minWidth: 0, padding: '8px 0' },
   branch: { position: 'absolute', left: -19, top: 0, width: 13, height: 18, borderLeftWidth: 1, borderBottomWidth: 1, borderStyle: 'solid', borderTopWidth: 0, borderRightWidth: 0, borderColor: tokens.border, borderBottomLeftRadius: 9, pointerEvents: 'none' },

@@ -199,7 +199,7 @@ test('phone Chats keeps Mac status in the header and four destinations in the do
   await page.setViewportSize({ width: 320, height: 640 });
   const sidebar = await openConversations(page);
   const dock = sidebar.getByRole('navigation', { name: 'App' });
-  await expect(dock.getByRole('button')).toHaveText(['Chats', 'Browser', 'Workspace', 'Settings']);
+  await expect(dock.getByRole('button')).toHaveText(['Home', /^Chats \d+$/, /^Tabs \d+$/, 'Settings']);
   await expect(dock.getByRole('button', { name: 'Chats' })).toHaveAttribute('aria-current', 'page');
   await expect(sidebar.getByRole('status').filter({ hasText: /^Mac$/ })).toBeVisible();
   const pin = sidebar.locator(`[data-session-id="${SESSION_A}"]`);

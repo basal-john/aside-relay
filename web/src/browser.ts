@@ -34,6 +34,15 @@ export function parseUrl(value: string, base?: string) {
   try { return new URL(value, base) } catch { return undefined }
 }
 
+/** Short source label shared by Home and Browser tab cards. */
+export function tabDomain(value: string) {
+  const url = parseUrl(value)
+  const host = url?.hostname.replace(/^www\./, "") ?? ""
+  if (host === "slack.com" || host.endsWith(".slack.com")) return "SLACK"
+  if (host.endsWith(".atlassian.net") && /\/(?:browse|jira)\//.test(url?.pathname ?? "")) return "JIRA"
+  return host.toUpperCase() || "TAB"
+}
+
 export function getWebsiteUrl(value: string) {
   const url = parseUrl(value)
   if (!url) return

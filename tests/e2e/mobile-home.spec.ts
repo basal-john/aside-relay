@@ -1,0 +1,130 @@
+import { test, expect, BROWSER_TAB_TITLE, SESSION_A, SESSION_B } from './fixture';
+
+for (const [width, height] of [[375, 667], [390, 844], [430, 932]]) {
+  test(`mobile Home and drawer fit ${width}x${height}`, async ({ page, mockAside }, testInfo) => {
+    test.skip(testInfo.project.name !== 'mobile-webkit', 'Mobile WebKit layout');
+    await page.setViewportSize({ width, height });
+    mockAside.sessions[0].status = 'running';
+    Object.assign(mockAside.sessions[2], { status: 'errored', statusLabel: 'Task failed', unread: true });
+    await page.route('**/api/usage?*', route => route.fulfill({ json: {
+      providerId: 'openai-codex', state: 'ok', windows: [{ kind: 'five_hour', label: '5h', usedPercent: 42 }],
+    } }));
+    await page.addInitScript(() => { window.__ASIDE_NATIVE_IOS__ = true; });
+    await page.goto('/');
+    const dock = page.getByRole('navigation', { name: 'App' });
+    const attach = page.getByRole('button', { name: 'Attach ' + BROWSER_TAB_TITLE });
+    await expect(attach).toBeVisible();
+    await expect(page.getByRole('status', { name: 'Mac connected' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Open conversations' })).toHaveCount(0);
+    expect(mockAside.calls.filter(call => call.path.startsWith('/api/tabs')).map(call => call.path)).toContain('/api/tabs');
+    for (const theme of ['dark', 'light']) {
+      if (theme === 'light') {
+        await page.evaluate(() => localStorage.setItem('asideTheme', 'light'));
+        await page.reload();
+      }
+      await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
+      await expect(attach).toBeVisible();
+      await expect(page.getByRole('region', { name: 'Live & Ready' }).getByRole('button')).toHaveCount(2);
+      await expect(page.locator('#composer').getByRole('button', { name: 'Usage, 42% 5h' })).toBeVisible();
+      const work = page.getByRole('button', { name: 'Work', exact: true });
+      expect(await work.evaluate(button => {
+        const box = button.getBoundingClientRect();
+        return button.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
+      })).toBe(true);
+      const lastTile = page.getByRole('group', { name: 'Starter prompts' }).getByRole('button').last();
+      const tile = (await lastTile.boundingBox())!;
+      const composer = (await page.locator('#composer form').boundingBox())!;
+      const nav = (await dock.boundingBox())!;
+      expect(tile.y + tile.height).toBeLessThanOrEqual(composer.y);
+      expect(composer.y + composer.height).toBeLessThanOrEqual(nav.y);
+      expect(nav.y + nav.height).toBeLessThanOrEqual(height);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
+    }
+    await page.getByRole('button', { name: 'Work', exact: true }).click();
+    await page.reload();
+    await expect(page.getByRole('button', { name: 'Work', exact: true })).toHaveAttribute('aria-pressed', 'true');
+    await attach.click();
+    await expect(page.getByRole('button', { name: 'Remove ' + BROWSER_TAB_TITLE })).toBeVisible();
+    await expect(page.locator('#draft')).toBeFocused();
+    await expect(dock).toBeHidden();
+    await page.locator('#draft').blur();
+    await dock.getByRole('button', { name: /^Tabs 1$/ }).click();
+    const browser = page.getByRole('dialog', { name: 'Browser', exact: true });
+    await expect(browser.getByText('EXAMPLE.COM')).toBeVisible();
+    await browser.getByRole('button', { name: 'Settings', exact: true }).click();
+    const settings = page.getByRole('dialog', { name: 'Settings', exact: true });
+    await settings.getByRole('button', { name: /^Chats/ }).click();
+    const drawer = page.getByRole('dialog', { name: 'Conversation menu' });
+    await expect(drawer.getByRole('img', { name: 'Task failed' }).locator('svg')).toBeVisible();
+    const row = drawer.locator('[data-swipe-row]').first();
+    await expect(row.locator(':scope > div').first()).toHaveCSS('visibility', 'hidden');
+    await drawer.getByRole('button', { name: 'Home', exact: true }).click();
+    await expect(page.getByRole('button', { name: 'Remove ' + BROWSER_TAB_TITLE })).toBeVisible();
+    await page.getByRole('button', { name: /Bravo conversation.*ACT/ }).click();
+    await expect(page).toHaveURL(new RegExp(SESSION_B + '$'));
+    await expect(dock).toHaveCount(0);
+    await expect(page.locator('#composer').getByRole('button', { name: /^Model,/ })).toBeVisible();
+    expect(mockAside.socketMessages.filter(message => message.op === 'run')).toHaveLength(0);
+  });
+}
+
+test('Home uses cached tabs and suspends its requests while Settings is open', async ({ page, mockAside }, testInfo) => {
+  test.skip(testInfo.project.name !== 'mobile-webkit', 'Mobile Home polling');
+  await page.clock.install();
+  await page.goto('/');
+  await expect(page.getByRole('button', { name: 'Attach ' + BROWSER_TAB_TITLE })).toBeVisible();
+  const requests = () => mockAside.calls.filter(call => call.path.split('?')[0] === '/api/tabs').map(call => call.path);
+  expect(requests().every(path => path === '/api/tabs')).toBe(true);
+  await page.getByRole('navigation', { name: 'App' }).getByRole('button', { name: 'Settings' }).click();
+  const settings = page.getByRole('dialog', { name: 'Settings', exact: true });
+  await expect(settings).toBeVisible();
+  const cachedRequestCount = () => requests().filter(path => path === '/api/tabs').length;
+  const healthRequestCount = () => mockAside.calls.filter(call => call.path === '/api/health').length;
+  const checks = healthRequestCount();
+  const before = cachedRequestCount();
+  await page.clock.fastForward(10_000);
+  await expect.poll(healthRequestCount).toBeGreaterThan(checks);
+  expect(cachedRequestCount()).toBe(before);
+  await settings.getByRole('button', { name: 'Home', exact: true }).click();
+  await expect(settings).toHaveCount(0);
+  await page.clock.fastForward(5_100);
+  await expect.poll(cachedRequestCount).toBeGreaterThan(before);
+});
+
+test('a chat opened with tab context uses the first prompt text as its fallback title', async ({ page, mockAside }) => {
+  mockAside.sessions[0].title = 'Conversation';
+  mockAside.messages.get(SESSION_A)![0].blocks = [{ type: 'text', text: '[@tab "Notes"](https://example.test/notes)\n\nSummarize the meeting' }];
+  await page.goto('/c/' + SESSION_A);
+  await expect(page.locator('#header').getByRole('heading', { name: 'Summarize the meeting' })).toBeAttached();
+});
+
+for (const motion of ['no-preference', 'reduce'] as const) {
+  test(`a partial swipe settles with the tray fully hidden under ${motion} motion`, async ({ page }, testInfo) => {
+    test.skip(testInfo.project.name !== 'mobile-webkit', 'Touch drawer');
+    await page.emulateMedia({ reducedMotion: motion });
+    await page.goto('/');
+    await page.getByRole('navigation', { name: 'App' }).getByRole('button', { name: /^Chats/ }).click();
+    const row = page.locator('[data-swipe-row]').filter({ hasText: 'Charlie conversation' });
+    const tray = row.locator(':scope > div').first();
+    await expect(tray).toHaveCSS('visibility', 'hidden');
+    const closingVisibility = await row.evaluate(async element => {
+      const fire = (type: string, x: number) => {
+        const event = new Event(type, { bubbles: true });
+        Object.defineProperty(event, 'touches', { value: type === 'touchend' ? [] : [{ clientX: x, clientY: 100 }] });
+        element.dispatchEvent(event);
+      };
+      const nextFrame = () => new Promise(resolve => requestAnimationFrame(resolve));
+      fire('touchstart', 180);
+      fire('touchmove', 136);
+      await nextFrame();
+      await nextFrame();
+      fire('touchend', 136);
+      await Promise.resolve();
+      return getComputedStyle(element.firstElementChild!).visibility;
+    });
+    if (motion === 'no-preference') expect(closingVisibility).toBe('visible');
+    await expect(tray).toHaveCSS('visibility', 'hidden');
+    await expect(tray).toHaveCSS('opacity', '0');
+    await expect(tray).toHaveCSS('pointer-events', 'none');
+  });
+}

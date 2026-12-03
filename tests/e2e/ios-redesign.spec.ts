@@ -17,13 +17,13 @@ async function setVisibility(page: Page, state: 'hidden' | 'visible') {
 }
 
 async function expectBlankChat(page: Page) {
-  await expect(page.getByRole('heading', { name: 'Hey, this is Jimmy.' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'What can I help with?' })).toBeVisible();
   await expect(page.getByRole('article', { name: 'Response' })).toHaveCount(0);
   await expect(page).toHaveURL(/\/$/);
 }
 
 async function openChats(page: Page) {
-  await page.getByRole('button', { name: 'Open conversations' }).click();
+  await page.getByRole('button', { name: /^(Open conversations|Chats \d+)$/ }).click();
   await expect(page.getByRole('heading', { name: 'Chats', level: 1 })).toBeVisible();
 }
 
@@ -55,7 +55,7 @@ test.describe('smoke', () => {
     await openWorkHome(page);
     await expectBlankChat(page);
     const pills = page.getByRole('group', { name: 'Starter prompts' }).getByRole('button');
-    await expect(pills).toHaveText(['Slack', 'Daily brief', '1:1', 'Meetings']);
+    for (const name of ['Slack', 'Daily brief', '1:1', 'Meetings']) await expect(pills.and(page.getByRole('button', { name, exact: true }))).toBeVisible();
   });
 
   test('launch falls back cleanly to a blank chat if the remembered chat was removed', async ({ page, mockAside }) => {
@@ -67,7 +67,7 @@ test.describe('smoke', () => {
     await expect(page.getByRole('alert')).toHaveCount(0);
   });
 
-  test('personal and work cards select Opus 5.5 High over a saved Low preference', async ({ page }) => {
+  test('personal and work cards select Opus 5.5 High over a saved Low preference', async ({ page }, testInfo) => {
     await page.addInitScript(() => localStorage.setItem('asideThinkingLevel', 'low'));
     await page.clock.setFixedTime('2026-11-22T12:00:00');
     await page.goto('/');
@@ -75,7 +75,7 @@ test.describe('smoke', () => {
     await expect(cards.getByRole('button')).toHaveCount(4);
     await cards.getByRole('button', { name: 'Review link', exact: true }).click();
     await expect(page.getByRole('button', { name: 'Model, Claude Opus 5.5 · High' })).toBeVisible();
-    await expect(page.getByRole('button', { name: /^(Work|Personal)$/ })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: /^(Work|Personal)$/ })).toHaveCount(isPhone(testInfo.project.name) ? 2 : 0);
     await openWorkHome(page);
     await cards.getByRole('button', { name: 'Slack', exact: true }).click();
     await expect(page.getByRole('button', { name: 'Model, Claude Opus 5.5 · High' })).toBeVisible();
@@ -93,7 +93,7 @@ test.describe('smoke', () => {
   test('a chat link still opens that chat', async ({ page }) => {
     await page.goto(`/c/${SESSION_A}`);
     await expect(page.getByRole('article', { name: 'Response' })).toContainText('Hello from the assistant.');
-    await expect(page.getByRole('heading', { name: 'Hey, this is Jimmy.' })).toHaveCount(0);
+    await expect(page.getByRole('heading', { name: 'What can I help with?' })).toHaveCount(0);
   });
 
   test('a starter fills the composer, keeps the cursor at the end and sends nothing', async ({ page, mockAside }) => {
@@ -116,10 +116,10 @@ test.describe('smoke', () => {
     await expect(page.getByRole('textbox', { name: 'Message' })).toHaveValue('');
   });
 
-  test('the + sheet shows device uploads and Mac context, and the top bar and chat menu open the model picker', async ({ page }, testInfo) => {
+  test('the + sheet shows device uploads and Mac context, and the model button and chat menu open the model picker', async ({ page }, testInfo) => {
     await page.goto(`/c/${SESSION_A}`);
     await expect(page.locator('#composer').getByRole('button', { name: 'Add to message' })).toBeVisible();
-    await expect(page.locator('#composer').getByRole('button', { name: /Choose model|GPT-6/ })).toHaveCount(0);
+    await expect(page.locator('#composer').getByRole('button', { name: /^Model,/ })).toHaveCount(isPhone(testInfo.project.name) ? 1 : 0);
     await page.locator('#composer').getByRole('button', { name: 'Add to message' }).click();
     const attach = page.getByRole('dialog', { name: 'Add to message' });
     for (const name of ['Photos', 'Files', 'Folder', 'All tabs, Mac files & skills']) await expect(attach.getByRole('button', { name, exact: true })).toBeVisible();
@@ -131,7 +131,7 @@ test.describe('smoke', () => {
     await expect(picker.getByPlaceholder('Search tabs, files, and skills')).toBeVisible();
     await page.keyboard.press('Escape');
     await expect(picker).toHaveCount(0);
-    await page.locator('#header').getByRole('button', { name: 'Model, GPT-6.1 Sol · High' }).click();
+    await page.getByRole('button', { name: 'Model, GPT-6.1 Sol · High' }).click();
     const dialog = page.locator('[data-app-dialog]');
     await expect(dialog.getByRole('heading', { name: 'Models' })).toBeVisible();
     await expect(dialog).toHaveAttribute('data-dialog-variant', isPhone(testInfo.project.name) ? 'sheet' : 'card');
@@ -142,29 +142,29 @@ test.describe('smoke', () => {
     await expect(page.locator('[data-app-dialog]').getByRole('heading', { name: 'Models' })).toBeVisible();
     await page.keyboard.press('Escape');
     await expect(page.locator('[data-app-dialog]')).toHaveCount(0);
-    await expect(page.locator('#header').getByRole('button', { name: 'Model, GPT-6.1 Sol · High' })).toContainText('GPT-6.1 Sol');
+    await expect(page.getByRole('button', { name: 'Model, GPT-6.1 Sol · High' })).toContainText('GPT-6.1 Sol');
   });
 
   test('a new chat uses the model chosen last time', async ({ page }) => {
     await page.addInitScript(() => { localStorage.setItem('asideModel', 'openai-codex/gpt-6-luna'); localStorage.setItem('asideThinkingLevel', 'low'); });
     await page.goto('/');
-    await expect(page.locator('#header').getByRole('button', { name: 'Model, GPT-6 Luna · Low' })).toContainText('GPT-6 Luna');
+    await expect(page.getByRole('button', { name: 'Model, GPT-6 Luna · Low' })).toContainText('GPT-6 Luna');
   });
 
-  test('the Chats drawer footer opens Settings, Workspace and Browser, and there is no tab bar', async ({ page }, testInfo) => {
+  test('the mobile dock navigates from Home through Chats, Settings and Tabs', async ({ page }, testInfo) => {
     test.skip(!isPhone(testInfo.project.name), 'The drawer footer only exists on phones.');
     await page.goto('/');
-    await expect(page.getByRole('navigation', { name: 'Sections' })).toHaveCount(0);
+    await expect(page.getByRole('navigation', { name: 'App' }).getByRole('button', { name: 'Home' })).toHaveAttribute('aria-current', 'page');
     await openChats(page);
     const footer = page.getByRole('navigation', { name: 'App' });
-    await expect(footer.getByRole('button', { name: 'Workspace' })).toBeVisible();
+    await expect(footer.getByRole('button', { name: 'Home' })).toBeVisible();
     await footer.getByRole('button', { name: 'Settings' }).click();
-    const settings = page.locator('[data-app-dialog][data-dialog-variant="sheet"]');
+    const settings = page.locator('[data-app-dialog][data-dialog-variant="page"]');
     await expect(settings.getByRole('heading', { name: 'Settings' })).toBeVisible();
     await page.keyboard.press('Escape');
     await expect(settings).toHaveCount(0);
     await openChats(page);
-    await page.getByRole('navigation', { name: 'App' }).getByRole('button', { name: 'Browser' }).click();
+    await page.getByRole('navigation', { name: 'App' }).getByRole('button', { name: /^Tabs/ }).click();
     await expect(page.getByRole('dialog', { name: 'Browser' })).toBeVisible();
     await page.keyboard.press('Escape');
     await openChats(page);
@@ -252,7 +252,7 @@ test.describe('edge cases', () => {
   test('a browser tab card closes its tab after confirmation', async ({ page, mockAside }, testInfo) => {
     test.skip(!isPhone(testInfo.project.name), 'Tested on the phone layout.');
     await page.goto('/');
-    await page.locator('#header').getByRole('button', { name: 'Open browser' }).click();
+    await page.getByRole('button', { name: 'Open browser', exact: true }).click();
     const browser = page.getByRole('dialog', { name: 'Browser' });
     await browser.locator('[data-browser-tab="tab-docs-001"]').locator('..').getByRole('button', { name: 'Close tab' }).click();
     const confirm = page.locator('[data-app-dialog]').filter({ hasText: 'Close this tab?' });
@@ -269,7 +269,7 @@ test.describe('edge cases', () => {
       ? route.fulfill({ status: 422, contentType: 'application/json', body: JSON.stringify({ error: 'tab_not_closable', targetId: 'tab-docs-001' }) })
       : route.fallback());
     await page.goto('/');
-    await page.locator('#header').getByRole('button', { name: 'Open browser' }).click();
+    await page.getByRole('button', { name: 'Open browser', exact: true }).click();
     const browser = page.getByRole('dialog', { name: 'Browser' });
     const card = browser.locator('[data-browser-tab="tab-docs-001"]');
     await card.locator('..').getByRole('button', { name: 'Close tab' }).click();
@@ -398,7 +398,7 @@ test.describe('visual capture', () => {
       await page.goto(`/c/${SESSION_A}`);
       await expect(page.getByRole('article', { name: 'Response' })).toContainText('Hello from the assistant.');
       await shot('02-chat');
-      await page.locator('#header').getByRole('button', { name: /^Model, / }).click();
+      await page.getByRole('button', { name: /^Model, / }).click();
       await expect(page.locator('[data-app-dialog]').getByRole('heading', { name: 'Models' })).toBeVisible();
       await page.waitForTimeout(400);
       await shot('03-model-sheet');
@@ -414,7 +414,7 @@ test.describe('visual capture', () => {
       await page.waitForTimeout(300);
       await shot('06-appearance');
       await page.keyboard.press('Escape');
-      await page.locator('#header').getByRole('button', { name: 'Open browser' }).click();
+      await page.getByRole('button', { name: 'Open browser', exact: true }).click();
       await expect(page.getByRole('dialog', { name: 'Browser' })).toBeVisible();
       await page.waitForTimeout(600);
       await shot('07-browser');

@@ -2,6 +2,22 @@ import { test, expect, SESSION_A, minimizeBrowserPreview } from './fixture';
 
 test.use({ serviceWorkers: 'block' });
 
+test('light usage details show the fill and elapsed-time marker against the panel', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('asideTheme', 'light'));
+  await page.route('**/api/usage?*', route => route.fulfill({ json: {
+    providerId: 'openai-codex', windows: [{
+      kind: 'five_hour', label: '5h', usedPercent: 25, resetsAt: new Date(Date.now() + 2 * 3600_000).toISOString(),
+    }],
+  } }));
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Usage, 25% 5h' }).click();
+  const panel = page.getByRole('dialog', { name: 'Usage details' });
+  const tick = panel.getByTitle(/of this window's time has gone/);
+  await expect(panel).toHaveCSS('background-color', 'rgb(247, 247, 247)');
+  await expect(tick).toHaveCSS('background-color', 'rgb(23, 23, 23)');
+  expect(await tick.evaluate(marker => getComputedStyle(marker.previousElementSibling!).backgroundColor)).toBe('rgb(102, 102, 102)');
+});
+
 test('appearance responds immediately, persists fonts and colors and syncs the HTML preview', async ({ page, mockAside }) => {
   mockAside.messages.get(SESSION_A)!.push({ seq: 2, role: 'assistant', ts: Date.now(), responseId: 'appearance-visual', blocks: [{ type: 'text', text: '```visual\n<html><body><h1>Theme preview</h1></body></html>\n```' }] });
   await page.goto(`/c/${SESSION_A}`);
@@ -39,15 +55,15 @@ test('appearance responds immediately, persists fonts and colors and syncs the H
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });
 
-test('Relay dark paints the OLED palette and a monochrome composer', async ({ page }) => {
+test('Relay dark paints the OLED palette and a monochrome composer', async ({ page }, testInfo) => {
   await page.addInitScript(() => localStorage.setItem('asideTheme', 'dark'));
   await page.goto('/');
   const form = page.locator('#composer form');
-  await expect(form).toHaveCSS('background-color', 'rgb(20, 20, 20)');
+  await expect(form).toHaveCSS('background-color', testInfo.project.name === 'mobile-webkit' ? 'rgb(14, 14, 14)' : 'rgb(20, 20, 20)');
   await expect(form).toHaveCSS('border-radius', '28px');
   await expect(page.locator('body')).toHaveCSS('background-color', 'rgb(0, 0, 0)');
-  await expect(page.getByRole('heading', { name: 'Hey, this is Jimmy.' })).toHaveCSS('color', 'rgb(255, 255, 255)');
-  await expect(page.getByText('Tell me what you want me to get done.')).toHaveCSS('color', 'rgb(154, 154, 154)');
+  await expect(page.getByRole('heading', { name: 'What can I help with?' })).toHaveCSS('color', 'rgb(255, 255, 255)');
+  await expect(page.locator('.home-caption').first().or(page.getByText('Tell me what you want me to get done.'))).toHaveCSS('color', 'rgb(154, 154, 154)');
   await expect(page.locator('#send')).toHaveCSS('background-color', 'rgb(36, 36, 36)');
   await page.getByRole('textbox', { name: 'Message' }).fill('Hello');
   await expect(page.locator('#send')).toHaveCSS('background-color', 'rgb(255, 255, 255)');

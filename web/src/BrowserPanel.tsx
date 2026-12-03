@@ -23,9 +23,10 @@ import { formatRequestError } from "./errors"
 
 import { tokens } from "./tokens.stylex"
 import { focusDialogSurface, styles as ui } from "./ui"
+import { useIsPhone } from "./TabBar"
 import { useAutoRefresh } from "./useAutoRefresh"
 import type { BrowserTab, UseChat } from "./types"
-import { escapeTabField, getWebsiteUrl, isTabResponse, OPEN_IN_BROWSER_LABEL, parseBrowserLibrary, type BrowserControl, type BrowserLibraryItem } from "./browser"
+import { escapeTabField, getWebsiteUrl, tabDomain, isTabResponse, OPEN_IN_BROWSER_LABEL, parseBrowserLibrary, type BrowserControl, type BrowserLibraryItem } from "./browser"
 import { ImagePreview } from "./ImagePreview"
 import { useBrowserInput } from "./useBrowserInput"
 import { Button } from "./Button"
@@ -41,6 +42,7 @@ const ICON_STROKE = 1.8
 type BrowserPanelProps = {
   request: UseChat['request']
   notify: (message: string, kind?: "error" | "success") => void
+  onCountChange?: (count: number) => void
   onStart: (prompt: string) => void
   onClose: () => void
   sessionId?: string
@@ -49,11 +51,13 @@ type BrowserPanelProps = {
 
 type PreviewStatus = "idle" | "loading" | "ready" | "asleep" | "missing" | "error"
 
-export function BrowserPanel({ request, notify, onStart, onClose, sessionId, initialTargetId }: BrowserPanelProps) {
+export function BrowserPanel({ request, notify, onStart, onClose, sessionId, initialTargetId, onCountChange }: BrowserPanelProps) {
+  const isPhone = useIsPhone()
   const [isShowingAllTabs, setShowingAllTabs] = useState(false)
   const sessionQuery = sessionId ? `&session=${encodeURIComponent(sessionId)}${isShowingAllTabs ? '&all=true' : ''}` : ""
   const initialTargetRef = useRef(initialTargetId)
   const [tabs, setTabs] = useState<BrowserTab[]>([])
+  useEffect(() => { onCountChange?.(tabs.length) }, [tabs.length, onCountChange])
   const [selectedTab, setSelectedTab] = useState<BrowserTab>()
   const [query, setQuery] = useState("")
   const [isLoadingTabs, setIsLoadingTabs] = useState(true)
@@ -495,10 +499,11 @@ export function BrowserPanel({ request, notify, onStart, onClose, sessionId, ini
                 </button>
                 <div {...stylex.props(styles.cardFooter)}>
                   <span {...stylex.props(styles.tabCardCopy)}>
+                    {isPhone && <small className="browser-domain">{tab.active && <i aria-label="Active tab" />}{tabDomain(tab.url)}{tab.loaded === false && ' · Asleep'}</small>}
                     <strong {...stylex.props(styles.rowTitle, styles.cardTitle)}>{tab.title || "Untitled tab"}</strong>
-                    <span {...stylex.props(styles.rowMeta)}>{tab.loaded === false ? "Asleep" : tab.active ? "Active" : "Available"}</span>
+                    {!isPhone && <span {...stylex.props(styles.rowMeta)}>{tab.loaded === false ? "Asleep" : tab.active ? "Active" : "Available"}</span>}
                   </span>
-                  <button type="button" aria-label="Close tab" aria-haspopup="dialog" {...stylex.props(styles.tabCardClose)} onClick={() => { setCloseCandidate(tab); setIsConfirmingClose(true) }}><X size={16} aria-hidden="true" /></button>
+                  <button type="button" data-tab-close="" aria-label="Close tab" aria-haspopup="dialog" {...stylex.props(styles.tabCardClose)} onClick={() => { setCloseCandidate(tab); setIsConfirmingClose(true) }}><X size={16} aria-hidden="true" /></button>
                 </div>
               </div>
             ))}</div>}

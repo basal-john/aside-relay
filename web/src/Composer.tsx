@@ -1,14 +1,14 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useImperativeHandle, type Ref, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import * as stylex from '@stylexjs/stylex';
-import { ArrowUp, FileText, Folder, Globe2, Plus, Sparkles, Square, X, type LucideIcon } from 'lucide-react';
+import { ArrowUp, ChevronDown, FileText, Folder, Globe2, Plus, Sparkles, Square, X, type LucideIcon } from 'lucide-react';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { tokens } from './tokens.stylex';
 import { ICON_STROKE, OPEN_DIALOG_SELECTOR, BrowserIcon, IconButton, styles as ui } from './ui';
-import type { RunOptions, UploadAttachment, UseChat } from './types';
-import { modelName, type useModelSelection } from './ModelPicker';
+import type { BrowserTab, RunOptions, UploadAttachment, UseChat } from './types';
+import { modelLabel, modelName, type useModelSelection } from './ModelPicker';
 import { UsageBadge } from './UsageBadge';
 import { useIsPhone } from './TabBar';
-import { AttachSheet, ContextPicker, parseSkills, type ContextReference, type ContextSkill } from './ContextPicker';
+import { AttachSheet, ContextPicker, parseSkills, tabReference, type ContextReference, type ContextSkill } from './ContextPicker';
 import { SlashMenu } from './SlashMenu';
 import { isHapticTrigger } from './haptics';
 import {
@@ -33,8 +33,10 @@ const MAX_ATTACHMENTS = 12;
 const COMPACT_DRAFT_HEIGHT = 44;
 const MAX_DRAFT_HEIGHT = 160;
 
-export function Composer({ chat, modelSelection, starter, onBrowser, draft, setDraft, revision, notify, textSize, uiFont, isKeyboardOpen, runOptions, onNewChat, onConfirmClear }: {
-  chat: UseChat; modelSelection: ReturnType<typeof useModelSelection>; starter?: Starter; onBrowser: () => void; draft: string; setDraft: (value: string) => void; revision: number; notify: (text: string, kind?: 'error' | 'success') => void; textSize: number; uiFont: string; isKeyboardOpen: boolean; runOptions?: RunOptions; onNewChat: () => void; onConfirmClear: () => void;
+export type ComposerHandle = { attachTab: (tab: BrowserTab) => void };
+
+export function Composer({ ref, chat, modelSelection, starter, onChooseModel, onBrowser, draft, setDraft, revision, notify, textSize, uiFont, isKeyboardOpen, runOptions, onNewChat, onConfirmClear }: {
+  chat: UseChat; modelSelection: ReturnType<typeof useModelSelection>; starter?: Starter; ref?: Ref<ComposerHandle>; onChooseModel: () => void; onBrowser: () => void; draft: string; setDraft: (value: string) => void; revision: number; notify: (text: string, kind?: 'error' | 'success') => void; textSize: number; uiFont: string; isKeyboardOpen: boolean; runOptions?: RunOptions; onNewChat: () => void; onConfirmClear: () => void;
 }) {
   const input = useRef<HTMLTextAreaElement>(null);
   const footerRef = useRef<HTMLElement>(null);
@@ -108,7 +110,7 @@ export function Composer({ chat, modelSelection, starter, onBrowser, draft, setD
     pendingPreviewRevokesRef.current.push(...attachmentRef.current.flatMap(attachment => attachment.preview ? [attachment.preview] : []));
     attachmentRef.current = []; setAttachments([]);
     contextChipsRef.current = []; setContextChips([]);
-    if (!document.querySelector(OPEN_DIALOG_SELECTOR)) input.current?.focus({ preventScroll: true });
+    if (!isPhone && !document.querySelector(OPEN_DIALOG_SELECTOR)) input.current?.focus({ preventScroll: true });
   }, [revision]);
   useEffect(() => () => {
     [...attachmentRef.current.flatMap(attachment => attachment.preview ? [attachment.preview] : []), ...pendingPreviewRevokesRef.current, ...submittedPreviewRevokesRef.current.keys()].forEach(preview => URL.revokeObjectURL(preview));
@@ -223,6 +225,8 @@ export function Composer({ chat, modelSelection, starter, onBrowser, draft, setD
     });
     requestAnimationFrame(() => input.current?.focus({ preventScroll: true }));
   }
+
+  useImperativeHandle(ref, () => ({ attachTab(tab) { addContextChip(tabReference(tab)); } }));
 
   function addContext(reference: ContextReference) {
     addContextChip(reference);
@@ -341,8 +345,13 @@ export function Composer({ chat, modelSelection, starter, onBrowser, draft, setD
           <AnimatePresence initial={false} onExitComplete={flushPreviewRevokes}>{attachments.map(attachment => <AttachmentItem key={attachment.key} attachment={attachment} onPreviewUnmount={markSubmittedPreviewUnmounted} onRemove={() => { if (attachment.preview) pendingPreviewRevokesRef.current.push(attachment.preview); attachmentRef.current = attachmentRef.current.filter(item => item.key !== attachment.key); setAttachments(attachmentRef.current); }} />)}</AnimatePresence>
         </motion.div>}
       </AnimatePresence>
-      <div {...stylex.props(styles.inputActions)}><IconButton label="Add to message" aria-haspopup="dialog" disabled={!chat.isReady || chat.isOpening || !!chat.authError} onClick={() => setAddSheet('attach')}><Plus size={22} strokeWidth={ICON_STROKE} /></IconButton></div>
-      <textarea ref={input} id="draft" aria-label="Message" placeholder={chat.authError ? 'Connect in Settings' : chat.isRunning ? 'Follow up' : chat.sessionId ? 'Message' : 'Ask Saul…'} rows={1} value={draft} disabled={!chat.isReady || chat.isOpening || !!chat.authError} {...stylex.props(styles.input, isExpanded && styles.expandedInput)} onChange={event => { draftRef.current = event.target.value; setDraft(event.target.value); setCursor(event.target.selectionStart); }} onSelect={event => setCursor(event.currentTarget.selectionStart)} onClick={event => setCursor(event.currentTarget.selectionStart)} onKeyUp={event => setCursor(event.currentTarget.selectionStart)} onPaste={event => { const files = [...event.clipboardData.files]; if (files.length) { event.preventDefault(); void addFiles(files); } }} onKeyDown={event => {
+      <div {...stylex.props(styles.inputActions)}><IconButton label="Add to message" aria-haspopup="dialog" disabled={!chat.isReady || chat.isOpening || !!chat.authError} onClick={() => setAddSheet('attach')}><Plus size={22} strokeWidth={ICON_STROKE} /></IconButton>
+        {isPhone && <><button type="button" className="composer-model" aria-label={'Model, ' + modelLabel(modelSelection)} aria-haspopup="dialog" disabled={!!chat.authError} onClick={onChooseModel}>
+          <span>{modelLabel(modelSelection)}</span><ChevronDown size={13} />
+        </button>
+        <UsageBadge chat={chat} provider={modelSelection.current?.provider} modelId={modelSelection.current?.modelId} modelName={modelName(modelSelection)} /></>}
+      </div>
+      <textarea ref={input} id="draft" aria-label="Message" placeholder={chat.authError ? 'Connect in Settings' : chat.sessionId || chat.isRunning ? 'Follow up…' : 'Message Aside…'} rows={1} value={draft} disabled={!chat.isReady || chat.isOpening || !!chat.authError} {...stylex.props(styles.input, isExpanded && styles.expandedInput)} onChange={event => { draftRef.current = event.target.value; setDraft(event.target.value); setCursor(event.target.selectionStart); }} onSelect={event => setCursor(event.currentTarget.selectionStart)} onClick={event => setCursor(event.currentTarget.selectionStart)} onKeyUp={event => setCursor(event.currentTarget.selectionStart)} onPaste={event => { const files = [...event.clipboardData.files]; if (files.length) { event.preventDefault(); void addFiles(files); } }} onKeyDown={event => {
         if (slashOpen && slashItems.length) {
           if (event.key === 'ArrowDown') { event.preventDefault(); setSlashIndex(index => (index + 1) % slashItems.length); return; }
           if (event.key === 'ArrowUp') { event.preventDefault(); setSlashIndex(index => (index - 1 + slashItems.length) % slashItems.length); return; }
@@ -352,7 +361,7 @@ export function Composer({ chat, modelSelection, starter, onBrowser, draft, setD
         }
         if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing && matchMedia('(pointer: fine)').matches) { event.preventDefault(); void submit(); }
       }} />
-      <div {...stylex.props(styles.submitActions)}><UsageBadge chat={chat} provider={modelSelection.current?.provider} modelId={modelSelection.current?.modelId} modelName={modelName(modelSelection)} />{chat.isRunning && !hasInput
+      <div {...stylex.props(styles.submitActions)}>{!isPhone && <UsageBadge chat={chat} provider={modelSelection.current?.provider} modelId={modelSelection.current?.modelId} modelName={modelName(modelSelection)} />}{chat.isRunning && !hasInput
         ? <motion.button key="stop" type="button" aria-label={chat.isStopping ? 'Stopping response' : 'Stop response'} title="Stop response" disabled={chat.isStopping} aria-busy={chat.isStopping} whileTap={shouldReduceMotion ? undefined : { scale: .88 }} {...stylex.props(styles.stop)} onPointerDown={event => { isTouchSubmissionRef.current = false; if (event.pointerType === 'touch') event.preventDefault(); }} onClick={event => { if (event.detail === 0 || !isTouchSubmissionRef.current) void chat.abort(); }}><Square size={13} fill="currentColor" /></motion.button>
         : <motion.button key="send" type="submit" id="send" aria-label={submitLabel} title={submitLabel} disabled={!canSubmit} whileTap={shouldReduceMotion ? undefined : { scale: .88 }} {...stylex.props(styles.send)} onPointerDown={event => { isTouchSubmissionRef.current = event.pointerType === 'touch' && !isHapticTrigger(event.target); if (event.pointerType === 'touch') event.preventDefault(); if (isTouchSubmissionRef.current) void submit(); }} onPointerUp={event => { if (event.pointerType === 'touch' && isHapticTrigger(event.target)) { clearTimeout(hapticSendTimerRef.current); hapticSendTimerRef.current = setTimeout(() => { void submit(); }, HAPTIC_SEND_BACKSTOP_MS); } }} onClick={event => { if (isTouchSubmissionRef.current && event.detail > 0) event.preventDefault(); }}><ArrowUp size={22} strokeWidth={2.2} /></motion.button>}</div>
       <input ref={fileInput} type="file" accept="image/jpeg,image/png,image/gif,image/webp,image/avif,image/heic,image/heif,application/pdf,video/mp4,video/quicktime,video/webm,text/*,.md,.json,.xml,.yaml,.yml,.toml,.js,.jsx,.ts,.tsx,.py,.rb,.go,.rs,.java,.kt,.c,.cc,.cpp,.h,.hpp,.docx,.xlsx,.pptx,.zip,application/zip" multiple hidden onChange={event => { void addFiles([...event.target.files || []]); event.target.value = ''; }} />
