@@ -1,5 +1,5 @@
 export const USER_NAME = 'Basal';
-export const ASSISTANT_NAME = 'Jimmy';
+export const ASSISTANT_NAME = 'Aside';
 
 /** Names the backend that produced a reply, including older provider/model identifiers. */
 export function providerLabel(provider?: string, model?: string) {

@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { providerLabel } from '../../web/src/persona.ts';
+import { ASSISTANT_NAME, providerLabel } from '../../web/src/persona.ts';
 import { readUserPhoto, saveUserPhoto } from '../../web/src/userPhoto.ts';
+
+test('the assistant has one display name', () => {
+  assert.equal(ASSISTANT_NAME, 'Aside');
+});
 
 test('replies keep their actual provider and OpenRouter model', () => {
   for (const [provider, model, expected] of [

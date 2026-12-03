@@ -88,6 +88,18 @@ test('fresh native iOS sessions default to dark and respect a saved light prefer
   }
 })
 
+test('every applied theme posts its resolved scheme to the native iOS shell', t => {
+  const environment = installDom()
+  t.after(() => environment.restore())
+  const messages = []
+  window.webkit = { messageHandlers: { asideNative: { postMessage: message => messages.push(message) } } }
+  window.matchMedia = () => ({ matches: true })
+  applyTheme(resolveTheme('system'))
+  applyTheme('light')
+  applyTheme('light')
+  assert.deepEqual(messages, ['theme:dark', 'theme:light', 'theme:light'])
+})
+
 test('applying a theme updates both the page palette and iOS status-bar metadata', () => {
   const environment = installDom()
   try {

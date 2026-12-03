@@ -23,7 +23,7 @@ for (const theme of ['light', 'dark'] as const) {
     })));
     await page.goto(`/c/${SESSION_A}`);
     const history = page.getByRole('region', { name: 'Conversation', exact: true });
-    const typing = history.getByRole('status', { name: 'Jimmy is typing…' });
+    const typing = history.getByRole('status', { name: 'Aside is typing…' });
     await expect(typing).toBeInViewport();
     const code = history.getByRole('region', { name: 'js code' });
     const table = history.getByRole('table');
@@ -31,11 +31,11 @@ for (const theme of ['light', 'dark'] as const) {
     const tableWidth = (await table.boundingBox())!.width;
     console.log(`390×844 ${theme} pre=${codeWidth} table=${tableWidth}`);
     expect(codeWidth).toBeGreaterThanOrEqual(330);
-    await expect(history.getByText('Jimmy', { exact: true })).toHaveCount(2);
+    await expect(history.getByText('Aside', { exact: true })).toHaveCount(2);
     await expect(history.getByText('Basal', { exact: true })).toHaveCount(2);
     await expect(history.getByText('B', { exact: true })).toHaveCount(2);
-    await expect(typing.locator('img')).toHaveCount(0);
-    await expect(history.locator('img')).toHaveCount(2);
+    await expect(typing.locator('.assistant-dot')).toHaveCount(0);
+    await expect(history.locator('.assistant-dot')).toHaveCount(2);
     for (const provider of ['Claude', 'Gemini', 'ChatGPT']) {
       await expect(history.getByText(provider, { exact: true })).toBeInViewport();
     }
@@ -47,7 +47,7 @@ for (const theme of ['light', 'dark'] as const) {
     const left = (await replies.first().boundingBox())!.x;
     expect((await user.boundingBox())!.x).toBeGreaterThan(left);
     expect(left).toBe(20);
-    expect((await typing.getByText('Jimmy is typing', { exact: true }).boundingBox())!.x).toBe(left);
+    expect((await typing.getByText('Aside is typing', { exact: true }).boundingBox())!.x).toBe(left);
     expect((await table.boundingBox())!.x).toBe(left);
     expect(tableWidth).toBe(350);
     await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
@@ -66,7 +66,7 @@ function appendToolActivity(mockAside: MockAside) {
 
 const activityTitle = 'Verifying BeamOS TestFlight status…';
 
-/** Recreates the phone conversation with a tool call before Jimmy has written any text. */
+/** Recreates the phone conversation with a tool call before Aside has written any text. */
 function activityFirstConversation(mockAside: MockAside, includeReply = true) {
   const ts = Date.now();
   mockAside.sessions[0].title = 'BeamOS TestFlight';
@@ -111,24 +111,24 @@ test('Basal header and consecutive bubbles share the right edge', async ({ page,
 });
 
 for (const theme of ['light', 'dark'] as const) {
-  test(`Jimmy header precedes opening activity in ${theme} mode`, async ({ page, mockAside }, testInfo) => {
+  test(`Aside header precedes opening activity in ${theme} mode`, async ({ page, mockAside }, testInfo) => {
     await page.setViewportSize({ width: 390, height: 844 });
     await page.emulateMedia({ colorScheme: theme, reducedMotion: 'reduce' });
     await page.addInitScript(value => localStorage.setItem('asideTheme', value), theme);
     activityFirstConversation(mockAside);
     await page.goto(`/c/${SESSION_A}`);
     const history = page.getByRole('region', { name: 'Conversation', exact: true });
-    const header = history.getByText('Jimmy', { exact: true });
+    const header = history.getByText('Aside', { exact: true });
     const activity = history.getByText(activityTitle, { exact: true });
     await expect(header).toHaveCount(1);
     await expect(activity).toBeInViewport();
     const headerBox = (await header.boundingBox())!;
     expect(headerBox.y + headerBox.height).toBeLessThan((await activity.boundingBox())!.y);
     await expect(history.getByText('Claude', { exact: true })).toHaveCount(1);
-    await expect(history.getByText(/^(Jimmy|Claude|Verifying BeamOS TestFlight status…)$/)).toHaveText(['Jimmy', 'Claude', activityTitle]);
+    await expect(history.getByText(/^(Aside|Claude|Verifying BeamOS TestFlight status…)$/)).toHaveText(['Aside', 'Claude', activityTitle]);
     await expect(history.getByRole('article', { name: 'Response' })).toBeInViewport();
-    await expect(history.getByRole('status', { name: 'Jimmy is typing…' })).toBeInViewport();
-    await expect(history.locator('img')).toHaveCount(1);
+    await expect(history.getByRole('status', { name: 'Aside is typing…' })).toBeInViewport();
+    await expect(history.locator('.assistant-dot')).toHaveCount(1);
     await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
     if (process.env.USER_HEADER_SHOTS && testInfo.project.name === 'mobile-webkit') {
       await page.screenshot({ path: `${process.env.USER_HEADER_SHOTS}/user-header-${theme}.png`, scale: 'css' });
@@ -137,7 +137,7 @@ for (const theme of ['light', 'dark'] as const) {
 }
 
 for (const hasUser of [true, false]) {
-  test(`activity followed by typing shares one portrait ${hasUser ? 'after Basal' : 'at the start of history'}`, async ({ page, mockAside }) => {
+  test(`activity followed by typing shares one assistant mark ${hasUser ? 'after Basal' : 'at the start of history'}`, async ({ page, mockAside }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     activityFirstConversation(mockAside, false);
     if (!hasUser) {
@@ -146,28 +146,28 @@ for (const hasUser of [true, false]) {
     }
     await page.goto(`/c/${SESSION_A}`);
     const history = page.getByRole('region', { name: 'Conversation', exact: true });
-    const typing = history.getByRole('status', { name: 'Jimmy is typing…' });
-    await expect(history.getByText(/^(Jimmy|ChatGPT|Verifying BeamOS TestFlight status…)$/)).toHaveText(['Jimmy', 'ChatGPT', activityTitle]);
+    const typing = history.getByRole('status', { name: 'Aside is typing…' });
+    await expect(history.getByText(/^(Aside|GPT-6.1 Sol|Verifying BeamOS TestFlight status…)$/)).toHaveText(['Aside', 'GPT-6.1 Sol', activityTitle]);
     await expect(typing).toBeInViewport();
-    await expect(typing.locator('img')).toHaveCount(0);
-    await expect(history.locator('img')).toHaveCount(1);
+    await expect(typing.locator('.assistant-dot')).toHaveCount(0);
+    await expect(history.locator('.assistant-dot')).toHaveCount(1);
   });
 }
 
 for (const messageCount of [0, 1]) {
-  test(`typing shows Jimmy’s portrait after ${messageCount ? 'a user message' : 'an empty history'}`, async ({ page, mockAside }) => {
+  test(`typing shows Aside’s assistant mark after ${messageCount ? 'a user message' : 'an empty history'}`, async ({ page, mockAside }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     mockAside.messages.set(SESSION_A, mockAside.messages.get(SESSION_A)!.slice(0, messageCount));
     mockAside.running.add(SESSION_A);
     await page.goto(`/c/${SESSION_A}`);
     const history = page.getByRole('region', { name: 'Conversation', exact: true });
     await expect(history.getByRole('article', { name: 'Your message' })).toHaveCount(messageCount);
-    const typing = history.getByRole('status', { name: 'Jimmy is typing…' });
-    await expect(typing.locator('img')).toBeInViewport();
+    const typing = history.getByRole('status', { name: 'Aside is typing…' });
+    await expect(typing.locator('.assistant-dot')).toBeInViewport();
   });
 }
 
-test('typing after a Jimmy reply and tool activity skips the portrait', async ({ page, mockAside }) => {
+test('typing after an Aside reply and tool activity skips the assistant mark', async ({ page, mockAside }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   appendToolActivity(mockAside);
   mockAside.running.add(SESSION_A);
@@ -175,9 +175,9 @@ test('typing after a Jimmy reply and tool activity skips the portrait', async ({
   const history = page.getByRole('region', { name: 'Conversation', exact: true });
   await expect(history.getByRole('article', { name: 'Response' })).toBeVisible();
   await expect(history.getByText('Read a file', { exact: true })).toBeVisible();
-  const typing = history.getByRole('status', { name: 'Jimmy is typing…' });
+  const typing = history.getByRole('status', { name: 'Aside is typing…' });
   await expect(typing).toBeInViewport();
-  await expect(typing.locator('img')).toHaveCount(0);
+  await expect(typing.locator('.assistant-dot')).toHaveCount(0);
 });
 
 for (const [provider, label] of [['claude-code', 'Claude'], ['google', 'Gemini']] as const) {
@@ -185,6 +185,7 @@ for (const [provider, label] of [['claude-code', 'Claude'], ['google', 'Gemini']
     await page.setViewportSize({ width: 390, height: 844 });
     const messages = mockAside.messages.get(SESSION_A)!;
     messages[1].provider = 'claude-code';
+    delete messages[1].model;
     appendToolActivity(mockAside);
     messages.push({
       seq: 3, role: 'assistant', ts: Date.now(), provider,
@@ -194,7 +195,7 @@ for (const [provider, label] of [['claude-code', 'Claude'], ['google', 'Gemini']
     const history = page.getByRole('region', { name: 'Conversation', exact: true });
     await expect(history.getByText('Read a file', { exact: true })).toBeVisible();
     await expect(history.getByRole('article', { name: 'Response' })).toHaveCount(2);
-    await expect(history.getByText('Jimmy', { exact: true })).toHaveCount(1);
+    await expect(history.getByText('Aside', { exact: true })).toHaveCount(1);
     const labels = history.getByText(/^(Claude|Read a file|Gemini)$/);
     await expect(labels).toHaveText(label === 'Claude' ? ['Claude', 'Read a file'] : ['Claude', 'Read a file', 'Gemini']);
   });
@@ -231,9 +232,10 @@ test('a live reply uses the selected provider while history keeps its own', asyn
   stream!();
   const history = page.getByRole('region', { name: 'Conversation', exact: true });
   await expect(history.getByText('Still writing')).toBeVisible();
-  await expect(history.getByText('Claude', { exact: true })).toBeVisible();
-  await expect(history.getByText('ChatGPT', { exact: true })).toBeVisible();
-  await expect(history.getByText('Jimmy', { exact: true })).toHaveCount(1);
+  const phone = await page.evaluate(() => matchMedia('(max-width: 820px)').matches);
+  await expect(history.getByText(phone ? 'Claude Opus 5.5' : 'Claude', { exact: true })).toBeVisible();
+  await expect(history.getByText(phone ? 'GPT-6.1 Sol' : 'ChatGPT', { exact: true })).toBeVisible();
+  await expect(history.getByText('Aside', { exact: true })).toHaveCount(1);
 });
 
 test('draft cards fit the reply and still prefill the composer', async ({ page, mockAside }) => {

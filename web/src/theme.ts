@@ -28,6 +28,7 @@ export function applyTheme(theme: Theme, appearance = loadAppearance()) {
   document.body.style.backgroundColor = background;
   document.querySelector('meta[name="color-scheme"]')?.setAttribute('content', theme);
   document.querySelectorAll('meta[name="theme-color"]').forEach(meta => { meta.setAttribute('content', background); meta.removeAttribute('media'); });
+  window.webkit?.messageHandlers?.asideNative?.postMessage(`theme:${theme}`);
 }
 
 export type ThemeMode = Theme | 'system';

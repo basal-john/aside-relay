@@ -12,7 +12,7 @@ const WEB_PAGE_TITLE = 'Browser Reference';
 const WEB_PAGE_URL = 'https://example.com/browser';
 
 async function conversations(page: Page) {
-  const open = page.getByRole('button', { name: 'Open conversations' });
+  const open = page.getByRole('button', { name: /^(Open conversations|Chats \d+)$/ });
   if (await open.isVisible()) await open.click();
   return page.getByRole('complementary', { name: 'Conversations' });
 }
@@ -173,7 +173,7 @@ test('completed replies fold only trailing provenance and keep the full text sel
   await minimizeBrowserPreview(page);
   const title = page.locator('#header button[aria-haspopup="menu"]');
   await expect(title).toHaveText('Alpha conversation');
-  const model = page.locator('#header').getByRole('button', { name: 'Model, GPT-6.1 Sol · High' });
+  const model = page.getByRole('button', { name: 'Model, GPT-6.1 Sol · High' });
   await expect(model).toHaveText('GPT-6.1 Sol · High');
   expect((await title.boundingBox())!.y).toBeLessThan((await model.boundingBox())!.y);
   const response = page.locator('article[data-message-id="1"]');

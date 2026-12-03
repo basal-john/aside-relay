@@ -17,7 +17,7 @@ type NativeEntry = { name: string; path: string; absolutePath: string; kind: 'fi
 type Tab = { targetId: string; title: string; url: string };
 type PickerLocation = { root: NativeRoot; path: string; sessionId?: string };
 
-function tabReference(tab: Tab): ContextReference {
+export function tabReference(tab: Tab): ContextReference {
   return { kind: 'tab', label: tab.title || tab.url, value: `[@tab "${escapeTabField(tab.title || 'Untitled tab')}"](${escapeTabField(tab.url)})` };
 }
 

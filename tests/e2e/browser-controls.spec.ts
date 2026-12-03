@@ -13,7 +13,7 @@ async function openBrowserSheet(page: Page) {
   await page.goto(`/c/${SESSION_A}`);
   const drawerButton = page.getByRole('button', { name: 'Open conversations' });
   if (await drawerButton.isVisible()) await drawerButton.click();
-  await page.getByRole('complementary', { name: 'Conversations' }).getByRole('button', { name: 'Browser', exact: true }).click();
+  await page.getByRole('complementary', { name: 'Conversations' }).getByRole('button', { name: /^(Browser|Tabs \d+)$/ }).click();
   const sheet = page.getByRole('dialog', { name: 'Browser' });
   await expect(sheet).toBeVisible();
   return sheet;
@@ -22,7 +22,7 @@ async function openBrowserSheet(page: Page) {
 async function openActiveTab(page: Page) {
   const sheet = await openBrowserSheet(page);
   const tab = sheet.getByRole('button', { name: new RegExp(TAB_TITLE) });
-  await expect(tab.locator('..')).toContainText('Active');
+  await expect(tab.locator('..').getByText('Active', { exact: true }).or(tab.locator('..').getByLabel('Active tab'))).toBeVisible();
   await tab.click();
   await expect(sheet.getByRole('button', { name: 'Edit website address' })).toHaveText(TAB_TITLE);
   return sheet;

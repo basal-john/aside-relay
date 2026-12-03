@@ -2,6 +2,13 @@ import * as stylex from '@stylexjs/stylex';
 
 export const tokens = stylex.defineVars({
   canvas: 'var(--canvas)',
+  sidebar: 'var(--sidebar)',
+  surfaceElevated: 'var(--surface-elevated)',
+  hairline: 'var(--hairline)',
+  activeRow: 'var(--active-row)',
+  swipeActionBg: 'var(--swipe-action-bg)',
+  swipeActionMid: 'var(--swipe-action-mid)',
+  swipeActionStrong: 'var(--swipe-action-strong)',
   sheet: 'var(--sheet)',
   tile: 'var(--tile)',
   surface: 'var(--surface)',
