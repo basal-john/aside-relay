@@ -196,7 +196,7 @@ export function Sidebar({ chat, isDrawer, onClose, onNew, onNewIncognito, onOpen
     event.preventDefault(); onMenu(target);
   }}>
     {isPage ? <>
-      <div {...stylex.props(styles.pageBar)}><IconButton label="Close conversations" isGlass onClick={onClose}><PanelLeft size={20} strokeWidth={ICON_STROKE} /></IconButton><span {...stylex.props(styles.pageActions)}>{onNewIncognito && <IconButton label="New incognito chat" isGlass onClick={onNewIncognito}><EyeOff size={19} strokeWidth={ICON_STROKE} /></IconButton>}<IconButton label="New chat" isGlass onClick={onNew}><SquarePen size={19} strokeWidth={ICON_STROKE} /></IconButton></span></div>
+      <div {...stylex.props(styles.pageBar)}><IconButton label="Close conversations" isSurface onClick={onClose}><PanelLeft size={20} strokeWidth={ICON_STROKE} /></IconButton><span {...stylex.props(styles.pageActions)}>{onNewIncognito && <IconButton label="New incognito chat" isSurface onClick={onNewIncognito}><EyeOff size={19} strokeWidth={ICON_STROKE} /></IconButton>}<IconButton label="New chat" isSurface onClick={onNew}><SquarePen size={19} strokeWidth={ICON_STROKE} /></IconButton></span></div>
       <div {...stylex.props(styles.titleRow)}>
         <h1 {...stylex.props(styles.largeTitle)}>Chats</h1>
         <span role="status" {...stylex.props(styles.macStatus)}>
@@ -361,7 +361,7 @@ function dateSeconds(value: unknown) {
 }
 
 const styles = stylex.create({
-  sidebar: { display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0, width: '100%', backgroundColor: tokens.surface, paddingTop: 'env(safe-area-inset-top)', paddingBottom: 'env(safe-area-inset-bottom)', minWidth: 0 },
+  sidebar: { display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0, width: '100%', backgroundColor: tokens.surface, paddingTop: 'var(--safe-top)', paddingBottom: 'var(--safe-bottom)', minWidth: 0 },
   pageOptions: { position: 'absolute', top: 0, right: 0, bottom: 0, width: 44, height: 'auto', color: tokens.muted, opacity: { default: 0, ':focus-visible': 1 }, pointerEvents: { default: 'none', ':focus-visible': 'auto' } },
   pageGroup: { minHeight: 0, padding: '14px 12px 4px', fontSize: '.8125rem', fontWeight: 600 },
   pageShowAll: { display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 4, alignSelf: 'center', margin: '0 auto 4px', borderWidth: 0, backgroundColor: 'transparent', color: tokens.text, fontFamily: tokens.font, fontSize: '.9375rem', fontWeight: 600, minHeight: 44, padding: '0 16px' },
@@ -376,13 +376,13 @@ const styles = stylex.create({
   swipeActions: { position: 'absolute', zIndex: 0, top: 0, right: 0, bottom: 0, display: 'flex', borderRadius: 13, overflow: 'hidden' },
   swipeAction: { flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 3, borderWidth: 0, color: tokens.text, fontFamily: tokens.font, fontSize: '.75rem', fontWeight: 600 },
   swipeContent: { position: 'relative', zIndex: 1, backgroundColor: tokens.canvas, transitionProperty: 'transform', transitionDuration: '.22s', transitionTimingFunction: 'cubic-bezier(.22,1,.36,1)' },
-  page: { backgroundColor: tokens.sidebar, paddingBottom: 'calc(58px + max(6px, env(safe-area-inset-bottom)))' },
-  titleRow: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0 20px 10px' },
-  macStatus: { display: 'flex', alignItems: 'center', gap: 6, padding: '5px 10px', borderWidth: 1, borderStyle: 'solid', borderColor: tokens.border, borderRadius: 16, color: tokens.muted, fontSize: '.75rem' },
+  page: { backgroundColor: tokens.sidebar, paddingBottom: 0 },
+  titleRow: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0 16px 10px' },
+  macStatus: { display: 'flex', alignItems: 'center', gap: 6, padding: '5px 10px', borderWidth: 1, borderStyle: 'solid', borderColor: tokens.controlBorder, borderRadius: 999, color: tokens.muted, fontSize: '.75rem' },
   macDot: { width: 7, height: 7, borderRadius: '50%', borderWidth: 1, borderStyle: 'solid', borderColor: tokens.muted },
   macDotOn: { backgroundColor: tokens.primary, borderColor: 'transparent' },
-  pageBar: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', minHeight: 52, padding: '4px max(6px, env(safe-area-inset-right)) 0 max(6px, env(safe-area-inset-left))', flexShrink: 0 },
-  pageActions: { display: 'flex', alignItems: 'center' },
+  pageBar: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', minHeight: 52, padding: '4px 12px 6px max(12px, var(--safe-left))', flexShrink: 0 },
+  pageActions: { display: 'flex', alignItems: 'center', gap: 6 },
   largeTitle: { margin: 0, fontSize: '1.35rem', fontWeight: 700, letterSpacing: '-.6px', lineHeight: 1.15, flexShrink: 0 },
   pageSearch: { margin: '0 16px 10px', padding: '0 12px', borderRadius: 12, backgroundColor: tokens.bubble },
   pageList: { padding: '0 8px 0' },

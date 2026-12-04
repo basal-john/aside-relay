@@ -16,9 +16,9 @@ export const OPEN_DIALOG_SELECTOR = 'dialog[open], [data-app-dialog][data-open]'
 const DIALOG_EASE = [0.22, 1, 0.36, 1] as const;
 const SHEET_CLOSED_Y = '100%';
 
-export function IconButton({ label, children, isOutlined = false, isGlass = false, ...props }: HTMLMotionProps<'button'> & { label: string; children: ReactNode; isOutlined?: boolean; isGlass?: boolean }) {
+export function IconButton({ label, children, isOutlined = false, isGlass = false, isSurface = false, ...props }: HTMLMotionProps<'button'> & { label: string; children: ReactNode; isOutlined?: boolean; isGlass?: boolean; isSurface?: boolean }) {
   const shouldReduceMotion = useReducedMotion();
-  return <motion.button {...stylex.props(styles.iconButton, isOutlined && styles.outlined, isGlass && styles.glassButton)} type="button" aria-label={label} title={label} whileTap={shouldReduceMotion ? undefined : { scale: .92 }} {...props}>{children}</motion.button>;
+  return <motion.button {...stylex.props(styles.iconButton, isOutlined && styles.outlined, isSurface && styles.surfaceButton, isGlass && styles.glassButton)} type="button" aria-label={label} title={label} whileTap={shouldReduceMotion ? undefined : { scale: .92 }} {...props}>{children}</motion.button>;
 }
 
 export function BrowserIcon({ size = 22 }: { size?: number }) {
@@ -29,7 +29,7 @@ export function AsideIcon({ size = 20 }: { size?: number }) {
   return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true" focusable="false"><path fill="currentColor" d="M6.90986 2.73871C9.80058 0.968848 13.9716 1.35518 17.1472 3.77582C22.8616 7.73363 23.2313 15.547 21.8425 19.0659C20.1912 23.2491 4.78915 23.4773 2.53779 19.5766C0.541459 16.1174 1.50912 11.74 4.26728 9.37543C3.69303 6.96606 4.60628 4.06868 6.90986 2.73871ZM11.7224 7.57954C10.9172 7.57956 10.2644 8.23242 10.2643 9.03754V11.7768C10.2644 12.5819 10.9172 13.2348 11.7224 13.2348H11.8669C12.672 13.2348 13.3249 12.582 13.3249 11.7768V9.03754C13.3248 8.2324 12.672 7.57954 11.8669 7.57954H11.7224ZM16.9958 7.67914C16.2455 7.67926 15.6374 8.2872 15.6374 9.03754V11.7836C15.6374 12.534 16.2455 13.1419 16.9958 13.142C17.7462 13.142 18.3551 12.5341 18.3552 11.7836V9.03754C18.3551 8.28713 17.7462 7.67914 16.9958 7.67914Z" /></svg>;
 }
 
-export function Sheet({ title, children, onClose, isWide = false, fillBody = false, isFullScreen: isFullScreenProp = false, swipeY }: { title: string; children: ReactNode; onClose: () => void; isWide?: boolean; fillBody?: boolean; isFullScreen?: boolean; swipeY?: MotionValue<number> }) {
+export function Sheet({ title, children, onClose, isWide = false, fillBody = false, isFullScreen: isFullScreenProp = false, isFullWidth = false, swipeY }: { title: string; children: ReactNode; onClose: () => void; isWide?: boolean; fillBody?: boolean; isFullScreen?: boolean; isFullWidth?: boolean; swipeY?: MotionValue<number> }) {
   const tabs = useContext(TabContext);
   const ref = useRef<HTMLDialogElement>(null);
   const surfaceRef = useRef<HTMLDivElement>(null);
@@ -46,6 +46,7 @@ export function Sheet({ title, children, onClose, isWide = false, fillBody = fal
   const isMobile = useMediaQuery('(max-width: 700px)');
   const isPhone = useMediaQuery('(max-width: 820px)');
   const isPage = !!tabs && isPhone;
+  const isDrawerPage = isPage && !isFullWidth;
   const isFullScreen = isFullScreenProp || isPage;
   const closeFromSwipe = useEffectEvent(requestClose);
   useEffect(() => {
@@ -146,9 +147,9 @@ export function Sheet({ title, children, onClose, isWide = false, fillBody = fal
     : isMobile
       ? { initial: { y: SHEET_CLOSED_Y, opacity: .98 }, animate: { y: 0, opacity: 1 }, exit: { y: SHEET_CLOSED_Y, opacity: .98 }, transition: { type: 'tween' as const, duration: .32, ease: DIALOG_EASE } }
       : { initial: { opacity: 0, scale: .96, y: 10 }, animate: { opacity: 1, scale: 1, y: 0 }, exit: { opacity: 0, scale: .97, y: 8 }, transition: { duration: .2, ease: DIALOG_EASE } };
-  return <motion.dialog ref={ref} tabIndex={-1} data-motion-overlay="" style={{ pointerEvents: isPresent ? 'auto' : 'none' }} {...stylex.props(styles.dialog)} aria-label={title} onKeyDown={event => { trapDialogFocus(event); event.stopPropagation(); }} onCancel={event => { event.preventDefault(); event.stopPropagation(); requestClose(); }}>
+  return <motion.dialog ref={ref} tabIndex={-1} data-motion-overlay="" style={{ pointerEvents: isPresent ? 'auto' : 'none' }} {...stylex.props(styles.dialog, isDrawerPage && styles.pageDialog)} aria-label={title} onKeyDown={event => { trapDialogFocus(event); event.stopPropagation(); }} onCancel={event => { event.preventDefault(); event.stopPropagation(); requestClose(); }}>
     <motion.button type="button" tabIndex={-1} data-overlay-backdrop="" aria-label={`Close ${title}`} {...stylex.props(styles.backdrop)} style={swipeY ? { opacity: backdropOpacity } : undefined} initial={swipeY ? false : { opacity: 0 }} animate={swipeY ? undefined : { opacity: isPresent ? 1 : 0 }} transition={{ duration: shouldReduceMotion ? .1 : .2 }} onClick={requestClose} />
-    <motion.div ref={surfaceRef} data-dialog-surface="" {...stylex.props(styles.dialogSurface, isWide && styles.wide, isFullScreen && styles.fullSurface)} style={swipeY ? { y: swipeY, scale: swipeScale, borderRadius: swipeRadius } : undefined} initial={sheetMotion.initial} animate={isPresent ? sheetMotion.animate : sheetMotion.exit} transition={sheetMotion.transition} onAnimationComplete={() => { isOpenRef.current = isPresent; if (!isPresent) safeToRemove?.(); }} onClickCapture={event => { if (hasDraggedRef.current) { event.preventDefault(); event.stopPropagation(); hasDraggedRef.current = false; } }}>
+    <motion.div ref={surfaceRef} data-dialog-surface="" {...stylex.props(styles.dialogSurface, isWide && styles.wide, isFullScreen && styles.fullSurface, isDrawerPage && styles.pageSurface)} style={swipeY ? { y: swipeY, scale: swipeScale, borderRadius: swipeRadius } : undefined} initial={sheetMotion.initial} animate={isPresent ? sheetMotion.animate : sheetMotion.exit} transition={sheetMotion.transition} onAnimationComplete={() => { isOpenRef.current = isPresent; if (!isPresent) safeToRemove?.(); }} onClickCapture={event => { if (hasDraggedRef.current) { event.preventDefault(); event.stopPropagation(); hasDraggedRef.current = false; } }}>
       {!isFullScreen && <div {...stylex.props(styles.dragHandle)} aria-hidden="true"><span {...stylex.props(styles.dragHandleBar)} /></div>}
       <div {...stylex.props(styles.dialogBody, fillBody && styles.fillBody, isFullScreen && styles.fullBody, isPage && styles.pageBody)}><TabContext.Provider value={undefined}>{children}</TabContext.Provider></div>
       {isPage && <TabBar />}
@@ -213,14 +214,17 @@ export const styles = stylex.create({
   glassButton: { position: 'relative', '::after': { content: '""', position: 'absolute', inset: 0, borderRadius: '50%' }, width: 44, height: 44, borderWidth: 1, borderStyle: 'solid', borderColor: 'var(--chrome-glass-border, transparent)', backgroundColor: { default: 'var(--chrome-glass, transparent)', ':hover': tokens.hover }, backdropFilter: 'blur(18px) saturate(1.2)', WebkitBackdropFilter: 'blur(18px) saturate(1.2)' },
   iconButton: { display: 'inline-flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0, width: 44, height: 44, borderRadius: '50%', borderWidth: 0, padding: 0, backgroundColor: { default: 'transparent', ':hover': tokens.hover }, color: tokens.text },
   outlined: { borderWidth: 1, borderStyle: 'solid', borderColor: tokens.border },
+  surfaceButton: { borderWidth: 1, borderStyle: 'solid', borderColor: tokens.controlBorder, backgroundColor: { default: tokens.surfaceElevated, ':hover': tokens.hover } },
   dialog: { position: 'fixed', inset: 0, width: '100%', height: '100dvh', maxWidth: 'none', maxHeight: 'none', margin: 0, padding: 0, borderWidth: 0, overflow: 'clip', display: 'flex', alignItems: 'center', justifyContent: 'center', backgroundColor: 'transparent', '@media (max-width: 700px)': { alignItems: 'flex-end' } },
-  backdrop: { position: 'absolute', inset: 0, width: '100%', height: '100%', padding: 0, borderWidth: 0, backgroundColor: 'rgb(0 0 0 / .28)' },
+  pageDialog: { justifyContent: 'flex-start', alignItems: 'stretch', '@media (max-width: 700px)': { alignItems: 'stretch' } },
+  backdrop: { position: 'absolute', inset: 0, width: '100%', height: '100%', padding: 0, borderWidth: 0, backgroundColor: tokens.scrim },
   dialogSurface: { position: 'relative', zIndex: 1, display: 'flex', flexDirection: 'column', width: 'calc(100% - 24px)', maxWidth: 420, maxHeight: 'calc(100dvh - 32px)', overflow: 'hidden', borderRadius: 28, borderTopWidth: 1, borderTopStyle: 'solid', borderTopColor: tokens.border, backgroundColor: tokens.sheet, boxShadow: '0 12px 60px rgb(0 0 0 / .14)', '@media (max-width: 700px)': { width: '100%', maxWidth: 680, maxHeight: 'calc(100dvh - 8px)', borderBottomLeftRadius: 0, borderBottomRightRadius: 0 } },
   wide: { maxWidth: 680, height: 'min(760px, calc(100dvh - 32px))', '@media (max-width: 700px)': { height: 'min(820px, calc(100dvh - 8px))' } },
   fullSurface: { backgroundColor: tokens.canvas, borderTopWidth: 0, width: '100%', maxWidth: 'none', height: '100%', maxHeight: '100%', borderRadius: 0, '@media (max-width: 700px)': { maxWidth: 'none', maxHeight: '100%', borderRadius: 0 } },
+  pageSurface: { width: 'min(88vw, 360px)', maxWidth: 'min(88vw, 360px)', borderRightWidth: 1, borderRightStyle: 'solid', borderRightColor: tokens.controlBorder, boxShadow: 'none', '@media (max-width: 700px)': { width: 'min(88vw, 360px)', maxWidth: 'min(88vw, 360px)', borderRadius: 0 } },
   fillBody: { display: 'flex', flex: 1, flexDirection: 'column', minHeight: 0 },
   fullBody: { display: 'flex', flex: 1, minHeight: 0, padding: 0, maxHeight: 'none', overflow: 'hidden', '@media (max-width: 700px)': { padding: 0, maxHeight: 'none' } },
-  pageBody: { paddingTop: 'env(safe-area-inset-top)', paddingBottom: 'calc(84px + max(8px, env(safe-area-inset-bottom) - 22px))' },
+  pageBody: { paddingTop: 'var(--safe-top)', paddingBottom: 0 },
   dragHandle: { display: 'none', height: 24, flexShrink: 0, alignItems: 'center', justifyContent: 'center', touchAction: 'none', cursor: 'grab', '@media (max-width: 700px)': { display: 'flex' } },
   dragHandleBar: { width: 36, height: 5, borderRadius: 999, backgroundColor: tokens.controlBorder },
   dialogBody: { padding: 22, maxHeight: 'calc(100dvh - 32px)', overflowY: 'auto', overscrollBehavior: 'contain', minWidth: 0, '@media (max-width: 700px)': { padding: '8px 18px max(18px, env(safe-area-inset-bottom))', maxHeight: 'calc(100dvh - 32px)' } },

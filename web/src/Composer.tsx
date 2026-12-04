@@ -121,11 +121,31 @@ export function Composer({ ref, chat, modelSelection, starter, onChooseModel, on
   useLayoutEffect(() => {
     const footer = footerRef.current;
     if (!footer) return;
-    const updateHeight = () => footer.parentElement?.style.setProperty('--composer-height', footer.getBoundingClientRect().height + 'px');
+    const updateHeight = () => {
+      const parent = footer.parentElement;
+      if (!parent) return;
+      const paddingBottom = parseFloat(getComputedStyle(footer).paddingBottom) || 0;
+      const inner = Math.max(0, Math.ceil(footer.getBoundingClientRect().height - paddingBottom));
+      parent.style.setProperty('--composer-height', `calc(${inner}px + var(--composer-bottom-padding, max(12px, var(--safe-bottom))))`);
+    };
     updateHeight();
+    const frame = requestAnimationFrame(updateHeight);
     const observer = new ResizeObserver(updateHeight);
-    observer.observe(footer);
-    return () => observer.disconnect();
+    try { observer.observe(footer, { box: 'border-box' }); } catch { observer.observe(footer); }
+    window.addEventListener('resize', updateHeight);
+    window.addEventListener('orientationchange', updateHeight);
+    window.addEventListener('pageshow', updateHeight);
+    window.visualViewport?.addEventListener('resize', updateHeight);
+    document.fonts?.addEventListener('loadingdone', updateHeight);
+    return () => {
+      cancelAnimationFrame(frame);
+      observer.disconnect();
+      window.removeEventListener('resize', updateHeight);
+      window.removeEventListener('orientationchange', updateHeight);
+      window.removeEventListener('pageshow', updateHeight);
+      window.visualViewport?.removeEventListener('resize', updateHeight);
+      document.fonts?.removeEventListener('loadingdone', updateHeight);
+    };
   }, []);
   useEffect(() => {
     const area = input.current; if (!area) return;
@@ -419,9 +439,9 @@ async function resizeImage(file: File) {
 }
 
 const styles = stylex.create({
-  footer: { position: 'absolute', bottom: 0, left: 0, width: '100%', zIndex: 3, backgroundColor: 'var(--composer-footer-bg, var(--canvas))', padding: '6px max(12px, env(safe-area-inset-right)) var(--composer-bottom-padding, max(12px, env(safe-area-inset-bottom))) max(12px, env(safe-area-inset-left))' },
+  footer: { position: 'absolute', bottom: 0, left: 0, width: '100%', zIndex: 3, backgroundColor: 'var(--composer-footer-bg, var(--canvas))', padding: '6px max(12px, var(--safe-right)) var(--composer-bottom-padding, max(12px, var(--safe-bottom))) max(12px, var(--safe-left))' },
   slashOpenFooter: { zIndex: 8 },
-  expandedFooter: { paddingLeft: 'max(12px, env(safe-area-inset-left))', paddingRight: 'max(12px, env(safe-area-inset-right))' },
+  expandedFooter: { paddingLeft: 'max(12px, var(--safe-left))', paddingRight: 'max(12px, var(--safe-right))' },
   tools: { display: 'var(--composer-tools-display, none)', alignItems: 'center', justifyContent: 'center', gap: 8, marginBottom: 10, minWidth: 0 },
   composer: { position: 'relative', display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) auto', alignItems: 'center', width: '100%', maxWidth: 768, margin: '0 auto', borderRadius: 28, padding: '6px 6px 3px', minWidth: 0, borderWidth: 1, borderStyle: 'solid', borderColor: 'var(--composer-border, var(--control-border))', backgroundColor: 'var(--composer-bg, var(--surface))', backdropFilter: 'blur(18px) saturate(1.2)', WebkitBackdropFilter: 'blur(18px) saturate(1.2)' },
   expandedComposer: {},

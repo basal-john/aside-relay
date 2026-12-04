@@ -93,6 +93,60 @@ test('Home keeps /api/tabs idle until the drawer opens', async ({ page, mockAsid
   expect(requests().filter(path => path === '/api/tabs').length).toBe(before);
 });
 
+test('Home stays unclipped when iPhone safe-area insets settle after mount and side views dismiss from the scrim', async ({ page, mockAside }, testInfo) => {
+  test.skip(testInfo.project.name !== 'mobile-webkit', 'Mobile safe-area & drawer geometry');
+  mockAside.sessions[0].status = 'running';
+  await page.setViewportSize({ width: 393, height: 852 });
+  await page.addInitScript(() => { window.__ASIDE_NATIVE_IOS__ = true; });
+  await page.goto('/');
+  await expect(page.getByRole('button', { name: 'Open conversations' })).toBeVisible();
+  await page.evaluate(() => {
+    document.documentElement.style.setProperty('--safe-top', '59px');
+    document.documentElement.style.setProperty('--safe-bottom', '34px');
+  });
+  await expect.poll(async () => page.evaluate(() => {
+    const header = document.getElementById('header')!.getBoundingClientRect();
+    const composer = document.getElementById('composer')!.getBoundingClientRect();
+    const caption = document.querySelector('.home-caption')!.getBoundingClientRect();
+    const lastTile = [...document.querySelectorAll('.playbook-tile')].at(-1)!.getBoundingClientRect();
+    return caption.top >= header.bottom && lastTile.bottom <= composer.top;
+  })).toBe(true);
+
+  await page.getByRole('button', { name: 'Open conversations' }).click();
+  const drawerSurface = page.getByRole('dialog', { name: 'Conversation menu' }).locator('[data-dialog-surface]');
+  await expect(drawerSurface).toBeVisible();
+  expect(Math.round((await drawerSurface.boundingBox())!.width)).toBeLessThanOrEqual(360);
+
+  await drawerSurface.getByRole('button', { name: /^Tabs/ }).click();
+  const tabsSurface = page.getByRole('dialog', { name: 'Browser', exact: true }).locator('[data-dialog-surface]');
+  await expect(tabsSurface).toBeVisible();
+  expect(Math.round((await tabsSurface.boundingBox())!.width)).toBeLessThanOrEqual(360);
+
+  await tabsSurface.getByRole('button', { name: 'Settings', exact: true }).click();
+  const settings = page.locator('[data-app-dialog][data-dialog-variant="page"]');
+  await expect(settings).toBeVisible();
+  expect(Math.round((await settings.boundingBox())!.width)).toBeLessThanOrEqual(360);
+  const bodyBox = (await settings.locator('[data-app-dialog-body]').boundingBox())!;
+  const dockBox = (await settings.getByRole('navigation', { name: 'App' }).boundingBox())!;
+  expect(bodyBox.y + bodyBox.height).toBeLessThanOrEqual(dockBox.y);
+
+  const backdrop = page.locator('[data-app-dialog-backdrop]');
+  await backdrop.evaluate(element => {
+    const fire = (type: string, x: number) => {
+      const event = new Event(type, { bubbles: true, cancelable: true });
+      const touch = { identifier: 1, clientX: x, clientY: 260 };
+      Object.defineProperty(event, 'touches', { value: type === 'touchend' ? [] : [touch] });
+      Object.defineProperty(event, 'changedTouches', { value: [touch] });
+      element.dispatchEvent(event);
+    };
+    fire('touchstart', 380);
+    fire('touchmove', 340);
+    fire('touchmove', 300);
+    fire('touchend', 300);
+  });
+  await expect(settings).toHaveCount(0);
+});
+
 test('a chat opened with tab context uses the first prompt text as its fallback title', async ({ page, mockAside }) => {
   mockAside.sessions[0].title = 'Conversation';
   mockAside.messages.get(SESSION_A)![0].blocks = [{ type: 'text', text: '[@tab "Notes"](https://example.test/notes)\n\nSummarize the meeting' }];

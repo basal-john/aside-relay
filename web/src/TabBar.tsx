@@ -29,12 +29,12 @@ const TABS: { id: Tab; label: string }[] = [
   { id: 'settings', label: 'Settings' },
 ];
 
-/** Floating bottom navigation for the phone layout. Renders nothing outside a TabContext or on wide screens. */
+/** Docked bottom navigation for the phone side drawer. Renders nothing outside a TabContext or on wide screens. */
 export function TabBar() {
   const tabs = useContext(TabContext);
   const isPhone = useIsPhone();
   if (!tabs || !isPhone || tabs.keyboardOpen) return undefined;
-  return <nav data-mobile-dock="" aria-label="App" {...stylex.props(styles.bar)}>
+  return <div {...stylex.props(styles.dock)}><nav data-mobile-dock="" aria-label="App" {...stylex.props(styles.bar)}>
     {TABS.map(tab => {
       const isCurrent = tab.id === tabs.current;
       return <button key={tab.id} type="button" aria-current={isCurrent ? 'page' : undefined} {...stylex.props(styles.tab, isCurrent && styles.current)} onClick={event => {
@@ -45,11 +45,12 @@ export function TabBar() {
         <span>{tab.label}{tab.id === 'chats' ? ' ' + tabs.chatCount : tab.id === 'browser' ? ' ' + tabs.tabCount : ''}</span>
       </button>;
     })}
-  </nav>;
+  </nav></div>;
 }
 
 const styles = stylex.create({
-  bar: { position: 'absolute', left: 'max(12px, env(safe-area-inset-left))', right: 'max(12px, env(safe-area-inset-right))', bottom: 'max(6px, env(safe-area-inset-bottom))', zIndex: 4, display: 'flex', alignItems: 'center', height: 52, padding: 3, borderRadius: 999, backgroundColor: tokens.surfaceElevated, borderWidth: 1, borderStyle: 'solid', borderColor: tokens.controlBorder },
-  tab: { flex: 1, height: '100%', minWidth: 0, borderWidth: 0, borderRadius: 999, padding: '0 4px', backgroundColor: 'transparent', color: tokens.muted, fontSize: '.75rem', fontWeight: 600 },
+  dock: { flexShrink: 0, zIndex: 4, backgroundColor: tokens.canvas, borderTopWidth: 1, borderTopStyle: 'solid', borderTopColor: tokens.hairline, padding: '8px 10px max(10px, var(--safe-bottom)) max(10px, var(--safe-left))' },
+  bar: { display: 'flex', alignItems: 'center', height: 54, padding: 3, borderRadius: 999, backgroundColor: tokens.surfaceElevated, borderWidth: 1, borderStyle: 'solid', borderColor: tokens.controlBorder },
+  tab: { flex: 1, height: '100%', minWidth: 0, borderWidth: 0, borderRadius: 999, padding: '0 4px', backgroundColor: 'transparent', color: tokens.muted, fontSize: { default: '.75rem', '@media (max-width: 360px)': '.6875rem' }, fontWeight: 600, whiteSpace: 'nowrap' },
   current: { color: tokens.canvas, backgroundColor: tokens.text },
 });

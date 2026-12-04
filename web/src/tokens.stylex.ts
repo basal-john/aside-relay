@@ -19,6 +19,7 @@ export const tokens = stylex.defineVars({
   hover: 'var(--hover)',
   danger: 'var(--danger)',
   controlBorder: 'var(--control-border)',
+  scrim: 'var(--scrim)',
   glass: 'var(--glass)',
   glassBorder: 'var(--glass-border)',
   glassShadow: 'var(--glass-shadow)',

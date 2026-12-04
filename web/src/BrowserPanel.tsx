@@ -12,6 +12,7 @@ import {
   Globe2,
   History,
   Maximize2,
+  PanelLeft,
   Search,
   Send,
   Trash2,
@@ -43,15 +44,17 @@ type BrowserPanelProps = {
   request: UseChat['request']
   notify: (message: string, kind?: "error" | "success") => void
   onCountChange?: (count: number) => void
+  onDetailChange?: (isDetail: boolean) => void
   onStart: (prompt: string) => void
   onClose: () => void
   sessionId?: string
   initialTargetId?: string
+  headerMeta?: React.ReactNode
 }
 
 type PreviewStatus = "idle" | "loading" | "ready" | "asleep" | "missing" | "error"
 
-export function BrowserPanel({ request, notify, onStart, onClose, sessionId, initialTargetId, onCountChange }: BrowserPanelProps) {
+export function BrowserPanel({ request, notify, onStart, onClose, sessionId, initialTargetId, onCountChange, onDetailChange, headerMeta }: BrowserPanelProps) {
   const isPhone = useIsPhone()
   const [isShowingAllTabs, setShowingAllTabs] = useState(false)
   const sessionQuery = sessionId ? `&session=${encodeURIComponent(sessionId)}${isShowingAllTabs ? '&all=true' : ''}` : ""
@@ -59,6 +62,10 @@ export function BrowserPanel({ request, notify, onStart, onClose, sessionId, ini
   const [tabs, setTabs] = useState<BrowserTab[]>([])
   useEffect(() => { onCountChange?.(tabs.length) }, [tabs.length, onCountChange])
   const [selectedTab, setSelectedTab] = useState<BrowserTab>()
+  useEffect(() => {
+    onDetailChange?.(!!selectedTab)
+    return () => onDetailChange?.(false)
+  }, [selectedTab, onDetailChange])
   const [query, setQuery] = useState("")
   const [isLoadingTabs, setIsLoadingTabs] = useState(true)
   const [listError, setListError] = useState<string>()
@@ -391,7 +398,7 @@ export function BrowserPanel({ request, notify, onStart, onClose, sessionId, ini
   </form>
 
   return (
-    <section ref={panelRef} {...stylex.props(styles.panel)} aria-label="Browser tabs" onKeyDown={event => {
+    <section ref={panelRef} {...stylex.props(styles.panel, isPhone && styles.phonePanel)} aria-label="Browser tabs" onKeyDown={event => {
       if (actionsOpen && event.key === "Escape") {
         event.preventDefault()
         event.stopPropagation()
@@ -399,7 +406,17 @@ export function BrowserPanel({ request, notify, onStart, onClose, sessionId, ini
         actionsButtonRef.current?.focus()
       }
     }}>
-      <header {...stylex.props(styles.header, selectedTab && styles.detailHeader)}>
+      {isPhone && !selectedTab ? <>
+        <div {...stylex.props(styles.phoneBar)}>
+          <button {...stylex.props(styles.iconButton, styles.drawerAction)} type="button" aria-label="Close browser" onClick={onClose}>
+            <PanelLeft size={ICON_SIZE} strokeWidth={ICON_STROKE} aria-hidden="true" />
+          </button>
+        </div>
+        <div {...stylex.props(styles.phoneTitleRow)}>
+          <h2 {...stylex.props(styles.phoneHeading)}>Tabs</h2>
+          {headerMeta}
+        </div>
+      </> : <header {...stylex.props(styles.header, selectedTab && styles.detailHeader)}>
         {selectedTab ? <button
           ref={backButtonRef}
           {...stylex.props(styles.iconButton)}
@@ -421,7 +438,7 @@ export function BrowserPanel({ request, notify, onStart, onClose, sessionId, ini
         <button {...stylex.props(styles.iconButton)} type="button" aria-label="Close browser" onClick={onClose}>
           <X size={ICON_SIZE} strokeWidth={ICON_STROKE} />
         </button>
-      </header>
+      </header>}
 
       {selectedTab ? (
         <div {...stylex.props(styles.detail)}>
@@ -608,7 +625,12 @@ function getErrorMessage(error: unknown) {
 }
 
 const styles = stylex.create({
-  panel: { display: "flex", flexDirection: "column", width: "100%", height: "min(708px, calc(100dvh - 60px - env(safe-area-inset-bottom)))", minWidth: 0, overflow: "hidden", backgroundColor: tokens.canvas, color: tokens.text, fontFamily: tokens.font },
+  panel: { display: "flex", flexDirection: "column", width: "100%", height: "min(708px, calc(100dvh - 60px - var(--safe-bottom)))", minWidth: 0, overflow: "hidden", backgroundColor: tokens.canvas, color: tokens.text, fontFamily: tokens.font },
+  phonePanel: { flex: 1, height: "100%", minHeight: 0 },
+  phoneBar: { display: "flex", alignItems: "center", justifyContent: "space-between", minHeight: 52, padding: "4px 12px 6px max(12px, var(--safe-left))", flexShrink: 0 },
+  drawerAction: { borderWidth: 1, borderStyle: "solid", borderColor: tokens.controlBorder, backgroundColor: { default: tokens.surfaceElevated, ":hover": tokens.hover } },
+  phoneTitleRow: { display: "flex", alignItems: "center", justifyContent: "space-between", padding: "0 16px 8px max(16px, var(--safe-left))", flexShrink: 0 },
+  phoneHeading: { margin: 0, fontSize: "1.35rem", fontWeight: 700, letterSpacing: "-.6px", lineHeight: 1.15 },
   header: { minHeight: 58, display: "grid", gridTemplateColumns: "44px 1fr 44px", alignItems: "center", padding: "7px 12px", borderBottomWidth: 1, borderBottomStyle: "solid", borderBottomColor: tokens.border },
   heading: { margin: 0, textAlign: "center", fontSize: '1.0625rem', lineHeight: 1.2, fontWeight: 650 },
   iconButton: { width: 44, height: 44, padding: 0, borderWidth: 0, borderRadius: 999, display: "inline-flex", alignItems: "center", justifyContent: "center", color: tokens.text, backgroundColor: { default: "transparent", ":hover": tokens.hover } },
