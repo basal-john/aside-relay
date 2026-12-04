@@ -154,9 +154,10 @@ test.describe('smoke', () => {
   test('the mobile dock navigates from Home through Chats, Settings and Tabs', async ({ page }, testInfo) => {
     test.skip(!isPhone(testInfo.project.name), 'The drawer footer only exists on phones.');
     await page.goto('/');
-    await expect(page.getByRole('navigation', { name: 'App' }).getByRole('button', { name: 'Home' })).toHaveAttribute('aria-current', 'page');
+    await expect(page.getByRole('navigation', { name: 'App' })).toHaveCount(0);
     await openChats(page);
     const footer = page.getByRole('navigation', { name: 'App' });
+    await expect(footer.getByRole('button', { name: /^Chats/ })).toHaveAttribute('aria-current', 'page');
     await expect(footer.getByRole('button', { name: 'Home' })).toBeVisible();
     await footer.getByRole('button', { name: 'Settings' }).click();
     const settings = page.locator('[data-app-dialog][data-dialog-variant="page"]');
@@ -252,7 +253,8 @@ test.describe('edge cases', () => {
   test('a browser tab card closes its tab after confirmation', async ({ page, mockAside }, testInfo) => {
     test.skip(!isPhone(testInfo.project.name), 'Tested on the phone layout.');
     await page.goto('/');
-    await page.getByRole('button', { name: 'Open browser', exact: true }).click();
+    await openChats(page);
+    await page.getByRole('navigation', { name: 'App' }).getByRole('button', { name: /^Tabs/ }).click();
     const browser = page.getByRole('dialog', { name: 'Browser' });
     await browser.locator('[data-browser-tab="tab-docs-001"]').locator('..').getByRole('button', { name: 'Close tab' }).click();
     const confirm = page.locator('[data-app-dialog]').filter({ hasText: 'Close this tab?' });
@@ -269,7 +271,8 @@ test.describe('edge cases', () => {
       ? route.fulfill({ status: 422, contentType: 'application/json', body: JSON.stringify({ error: 'tab_not_closable', targetId: 'tab-docs-001' }) })
       : route.fallback());
     await page.goto('/');
-    await page.getByRole('button', { name: 'Open browser', exact: true }).click();
+    await openChats(page);
+    await page.getByRole('navigation', { name: 'App' }).getByRole('button', { name: /^Tabs/ }).click();
     const browser = page.getByRole('dialog', { name: 'Browser' });
     const card = browser.locator('[data-browser-tab="tab-docs-001"]');
     await card.locator('..').getByRole('button', { name: 'Close tab' }).click();

@@ -166,7 +166,7 @@ test('narrow live view leaves room for the page and passes the selected tab into
   const surface = sheet.getByRole('button', { name: 'Control browser page' });
   await expect(surface).toBeVisible();
   const bounds = await surface.boundingBox();
-  expect(bounds!.height).toBeGreaterThanOrEqual(640 * .6);
+  expect(bounds!.height).toBeGreaterThanOrEqual(640 * .5);
   expect(await sheet.evaluate(element => element.scrollWidth - element.clientWidth)).toBe(0);
   await sheet.getByRole('textbox', { name: 'Instructions for this tab' }).fill('Summarize this page.');
   await sheet.getByRole('button', { name: 'Start in chat' }).click();

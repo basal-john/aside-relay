@@ -16,6 +16,7 @@ test('a new chat draft survives a background round trip and Browser reload', asy
   const composer = page.getByRole('textbox', { name: 'Message' });
   await composer.fill(draft);
   await composer.blur();
+  await page.getByRole('button', { name: 'Open conversations' }).click();
   await page.getByRole('navigation', { name: 'App' }).getByRole('button', { name: 'Tabs 0' }).click();
   await page.evaluate(() => {
     Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });

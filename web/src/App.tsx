@@ -25,7 +25,7 @@ import { BrowserPanel } from './BrowserPanel';
 import { ImagePreview } from './ImagePreview';
 import { Settings } from './Settings';
 import { ModelSheet, modelLabel, modelName, useModelSelection } from './ModelPicker';
-import { TabBar, TabContext, type Tab, useIsPhone } from './TabBar';
+import { TabContext, type Tab, useIsPhone } from './TabBar';
 import { SessionWorkspace, type SessionWorkspaceState } from './SessionWorkspace';
 import { RenameConversation, SessionMenu, type SessionMenuTarget } from './SessionMenu';
 import { applyTheme, loadThemeMode, resolveTheme, loadAppearance, APPEARANCE_STORAGE_KEY, type Appearance, type ThemeMode, THEME_STORAGE_KEY, applyTextSize, loadTextSize, TEXT_SIZE_STORAGE_KEY, type Theme } from './theme';
@@ -159,7 +159,7 @@ export function App() {
       if (!signal.aborted) setMacTabs(isTabResponse(value) ? value.tabs : []);
     } catch { if (!signal.aborted) setMacTabs([]); }
   }, [chat.request, panel, isDrawer]);
-  useAutoRefresh(loadMacTabs, 5000, isPhone && connected && !isChoosingModel && !panel && (mobileHome || isDrawer));
+  useAutoRefresh(loadMacTabs, 5000, isPhone && connected && !isChoosingModel && (isDrawer || panel === 'browser'));
   useEffect(() => { if (!connected) setMacTabs([]); }, [connected]);
   function selectTab(tab: Tab) {
     if (tab === 'settings' || tab === 'browser') { openPanel(tab); return; }
@@ -271,13 +271,18 @@ export function App() {
   }, []);
   useEffect(() => {
     let swipe: { id: number; x: number; y: number; horizontal: boolean } | undefined;
+    function isSideLayerSurface(target: Element) {
+      const dialog = target.closest('dialog, [data-app-dialog]');
+      if (!dialog) return !!target.closest('main[aria-label="Chat"]');
+      const label = dialog.getAttribute('aria-label');
+      return label === 'Conversation menu' || label === 'Browser' || label === 'Settings' || dialog.getAttribute('data-dialog-variant') === 'page';
+    }
     function startSwipe(event: TouchEvent) {
       swipe = undefined;
       const target = event.target;
       if (event.touches.length !== 1 || !(target instanceof Element) || !matchMedia('(max-width: 820px)').matches) return;
       if (target.closest('input, textarea, select, [contenteditable="true"], [data-selectable="true"], [aria-label="Live browser preview"], [popover], [data-swipe-row]') || horizontalScroller(target)) return;
-      const dialog = target.closest('dialog, [data-app-dialog]');
-      if (dialog ? dialog.getAttribute('aria-label') !== 'Conversation menu' : !target.closest('main[aria-label="Chat"]')) return;
+      if (!isSideLayerSurface(target)) return;
       const touch = event.touches[0];
       swipe = { id: touch.identifier, x: touch.clientX, y: touch.clientY, horizontal: false };
     }
@@ -302,8 +307,11 @@ export function App() {
       if (!touch) return;
       const dx = touch.clientX - current.x;
       if (Math.abs(dx) < DRAWER_SWIPE_DISTANCE || document.querySelector('[popover]:popover-open')) return;
-      if (dx > 0 && !isDrawer && !document.querySelector(OPEN_DIALOG_SELECTOR)) setDrawer(true);
-      else if (dx < 0 && isDrawer) { setMenuSession(undefined); setDrawer(false); }
+      if (dx > 0 && !isDrawer && !panel && !document.querySelector(OPEN_DIALOG_SELECTOR)) setDrawer(true);
+      else if (dx < 0) {
+        if (isDrawer) { setMenuSession(undefined); setDrawer(false); }
+        else if (panel === 'settings' || panel === 'browser') closePanel();
+      }
     }
     function preventHorizontalNavigation(event: WheelEvent) {
       if (event.ctrlKey || Math.abs(event.deltaX) <= Math.abs(event.deltaY) * HORIZONTAL_GESTURE_RATIO) return;
@@ -328,7 +336,7 @@ export function App() {
       document.removeEventListener('touchcancel', finishSwipe, true);
       document.removeEventListener('wheel', preventHorizontalNavigation, true);
     };
-  }, [isDrawer]);
+  }, [isDrawer, panel]);
   useEffect(() => {
     const onPop = () => {
       setPanel(panelsByPath[location.pathname]);
@@ -447,11 +455,11 @@ export function App() {
 
   return <MotionConfig reducedMotion="user"><div ref={viewportRef} {...stylex.props(styles.app)}><DialogBackdropReset />
     <div {...stylex.props(styles.desktopSidebar)}><Sidebar chat={chat} onNew={newChat} onNewIncognito={newIncognitoChat} onOpen={openSession} onSettings={() => openPanel('settings')} onBrowser={() => openPanel('browser')} onMenu={setMenuSession} /></div>
-    <main aria-label="Chat" data-chat-main="" data-home-dock={mobileHome && !isKeyboardOpen ? 'on' : undefined} data-chat-view={hasConversation ? 'conversation' : 'start'} {...stylex.props(styles.main)}>
+    <main aria-label="Chat" data-chat-main="" data-chat-view={hasConversation ? 'conversation' : 'start'} {...stylex.props(styles.main)}>
       <div className="sr-only" role="status" aria-atomic="true">{announcement}</div>
       <header ref={headerRef} id="header" {...stylex.props(styles.header, hasSessionMenu && styles.conversationHeader)}>
         {mobileHome ? <>
-          <span className="mac-pill" role="status" aria-label={connected ? 'Mac connected' : 'Mac offline'}><i data-connected={!!connected} />{connected ? 'MAC' : 'OFFLINE'}</span>
+          <button type="button" className="mac-pill" aria-label="Open conversations" title={connected ? 'Mac connected' : 'Mac offline'} aria-haspopup="dialog" aria-expanded={isDrawer} onClick={() => { drawerInstantRef.current = false; setDrawer(true); }}><PanelLeft size={14} strokeWidth={ICON_STROKE} aria-hidden="true" /><i data-connected={!!connected} /><span>{connected ? 'MAC' : 'OFFLINE'}</span></button>
           <div className="home-segment" role="group" aria-label="Playbook set">
             {(['Work', 'Personal'] as const).map(set => <button key={set} type="button" aria-pressed={set === playbookSet} onClick={() => chooseSet(set)}>{set}</button>)}
           </div>
@@ -479,7 +487,7 @@ export function App() {
       {isOffline && <div role="status" {...stylex.props(styles.offline)}><WifiOff size={16} strokeWidth={ICON_STROKE} aria-hidden="true" {...stylex.props(styles.offlineIcon)} /><span>Mac disconnected. Reconnecting…</span><motion.span aria-hidden="true" {...stylex.props(styles.connectionSpinner)} animate={shouldReduceMotion ? undefined : { rotate: 360 }} transition={{ duration: .8, repeat: Infinity, ease: 'linear' }} /></div>}
       <div {...stylex.props(styles.scrollRegion)}>
         {chat.isOpening || !chat.isReady ? <ConversationLoading /> : hasConversation ? <Suspense fallback={<ConversationLoading />}><Messages modelCatalog={modelSelection.items} userPhoto={userPhoto} selectedModel={modelSelection.current} key={chat.sessionId} chat={chat} listRef={listRef} onAtBottomChange={changeAtBottom} notify={notify} onZoom={setZoom} onOpenSession={openSession} onComposeContext={composeContext} onPrefill={prefill} onAskSidechat={askSidechat} agentIds={workspaceState?.sessionId === chat.sessionId ? workspaceState?.agents.map(agent => agent.id) : undefined} /></Suspense> : mobileHome ? <div className="command-home" data-notice={!!chat.authError || isOffline}>
-          <HomeOverview sessions={chat.authError ? [] : chat.sessions} tabs={connected ? macTabs : []} openSession={openSession} openBrowser={() => openPanel('browser')} attachTab={tab => composerRef.current?.attachTab(tab)} />
+          <HomeOverview sessions={chat.authError ? [] : chat.sessions} openSession={openSession} />
           {!chat.authError && <Playbooks set={playbookSet} sessions={chat.sessions} onChoose={card => setStarter({ ...card, id: Date.now() })} />}
         </div> : <div {...stylex.props(styles.empty)}><div {...stylex.props(styles.emptyCopy)}><img className="saul-portrait" src={portraitUrl} alt="" width={448} height={448} /><h1 {...stylex.props(styles.emptyTitle)}>What can I help with?</h1><p {...stylex.props(styles.emptySubtitle)}>Tell me what you want me to get done.</p></div>{!chat.authError && <DesktopStarterCards sessions={chat.sessions} onChoose={card => setStarter({ ...card, id: Date.now() })} />}</div>}
         <AnimatePresence>{canJump && !chat.isOpening && <motion.button key="jump" aria-label="Scroll to latest message" {...stylex.props(styles.jump, ui.glass)} initial={{ opacity: 0, scale: .86, y: 8 }} animate={{ opacity: 1, scale: 1, y: 0 }} exit={{ opacity: 0, scale: .9, y: 6 }} transition={{ duration: .16 }} whileTap={{ scale: .9 }} onClick={() => listRef.current?.scrollToIndex(latestMessage)}><ArrowDown size={19} strokeWidth={ICON_STROKE} /></motion.button>}</AnimatePresence>
@@ -487,7 +495,6 @@ export function App() {
       </div>
       {chat.isReady && !chat.isOpening && !chat.authError && <SessionWorkspace chat={chat} notify={notify} onOpenSession={openSession} onOutputs={() => openPanel('files')} onStateChange={setWorkspaceState} />}
       <Composer ref={composerRef} onChooseModel={chooseModel} runOptions={runOptions} chat={chat} modelSelection={modelSelection} starter={starter} onBrowser={() => openPanel('browser')} draft={draft} setDraft={setDraft} revision={revision} notify={notify} textSize={textSize} uiFont={appearance.uiFont} isKeyboardOpen={isKeyboardOpen} onNewChat={newChat} onConfirmClear={() => setClearConfirm(true)} />
-      {mobileHome && !isKeyboardOpen && !isDrawer && !panel && <TabContext.Provider value={dock}><TabBar /></TabContext.Provider>}
     </main>
     <TabContext.Provider value={isPhone && (isDrawer || panel === 'browser' || panel === 'settings') ? dock : undefined}><AnimatePresence>{isDrawer && <Drawer key="drawer" instantRef={drawerInstantRef} onClose={() => { setMenuSession(undefined); setDrawer(false); }}><Sidebar chat={chat} isDrawer onClose={() => { setMenuSession(undefined); setDrawer(false); }} onNew={newChat} onNewIncognito={newIncognitoChat} onOpen={openSession} onSettings={() => openPanel('settings')} onBrowser={() => openPanel('browser')} onMenu={setMenuSession} onDelete={setDeleteTarget} /></Drawer>}</AnimatePresence>
     <AnimatePresence>{panel === 'settings' ? <Dialog key="settings" title="Settings" onClose={closePanel}><Settings userPhoto={userPhoto} onUserPhotoChange={setUserPhoto} chat={chat} notifications={notifications} notify={notify} isDarkMode={theme === 'dark'} themeMode={themeMode} onThemeModeChange={changeThemeMode} appearance={appearance} onAppearanceChange={changeAppearance} textSize={textSize} onTextSizeChange={changeTextSize} onWorkspace={() => openPanel('workspace')} /></Dialog> : panel === 'browser' ? <Sheet key={`browser:${chat.sessionId ?? "new"}:${browserTarget ?? "all"}`} title="Browser" isWide onClose={closePanel}><BrowserPanel onCountChange={setBrowserCount} initialTargetId={browserTarget} sessionId={chat.sessionId} request={chat.request} notify={notify} onClose={closePanel} onStart={prompt => { closePanel();  if (!chat.sessionId) newChat(); setDraft(prompt); }} /></Sheet> : panel === 'workspace' ? <Suspense key="workspace" fallback={<Dialog title="Workspace & preferences" onClose={closePanel}><DialogDescription>Loading workspace…</DialogDescription></Dialog>}><Workspace chat={chat} notify={notify} onClose={closePanel} onOpenSession={id => { closePanel(); openSession(id); }} onNewProjectChat={projectId => { closePanel(); newChat(); setRunOptions({ projectId }); }} /></Suspense> : panel === 'files' && effectiveFilesSessionId ? <Suspense key={effectiveFilesSessionId} fallback={<Dialog title="Files & outputs" onClose={closePanel}><DialogDescription>Loading files…</DialogDescription></Dialog>}><Artifacts sessionId={effectiveFilesSessionId} request={chat.request} notify={notify} onZoom={setZoom} onClose={closePanel} /></Suspense> : undefined}</AnimatePresence>
@@ -610,7 +617,7 @@ const styles = stylex.create({
   connectionSpinner: { display: 'block', marginLeft: 'auto', width: 14, height: 14, flexShrink: 0, borderRadius: '50%', borderWidth: 2, borderStyle: 'solid', borderColor: tokens.muted, borderTopColor: 'transparent' },
   drawer: { display: 'block', position: 'fixed', inset: 0, padding: 0, margin: 0, borderWidth: 0, backgroundColor: 'transparent', width: '100%', height: '100dvh', maxWidth: '100%', maxHeight: '100%', overflow: 'hidden' },
   drawerBackdrop: { position: 'absolute', inset: 0, width: '100%', height: '100%', padding: 0, borderWidth: 0, backgroundColor: 'rgb(0 0 0 / .28)' },
-  drawerContent: { position: 'relative', zIndex: 1, width: '100%', height: '100%' },
+  drawerContent: { position: 'relative', zIndex: 1, width: 'min(88vw, 360px)', height: '100%' },
   deleteTitle: { fontSize: '1rem', fontWeight: 550, lineHeight: 1.5, overflowWrap: 'anywhere' },
   toasts: { position: 'fixed', top: 'calc(env(safe-area-inset-top) + 72px)', right: 16, left: 16, bottom: 'auto', margin: 0, width: 'auto', height: 'auto', borderWidth: 0, padding: 0, overflow: 'visible', backgroundColor: 'transparent', display: 'grid', justifyItems: 'center', zIndex: 10, pointerEvents: 'none' },
   toast: { gridArea: '1 / 1', transformOrigin: 'top center', display: 'flex', alignItems: 'center', gap: 10, padding: '10px 12px 10px 16px', minHeight: 48, width: '100%', maxWidth: 440, boxSizing: 'border-box', backgroundColor: tokens.text, color: tokens.canvas, borderRadius: 18, boxShadow: '0 4px 20px rgb(0 0 0 / .14)', pointerEvents: 'none' },

@@ -1,7 +1,5 @@
-import { ArrowUpRight } from 'lucide-react';
-import { tabDomain } from './browser';
 import { liveAndReady, type PlaybookSet } from './homeState';
-import type { ChatSession, BrowserTab } from './types';
+import type { ChatSession } from './types';
 
 export type StarterCard = { title: string; detail: string; text: string; skill?: string };
 export const WORK_STARTERS: StarterCard[] = [
@@ -42,13 +40,12 @@ export function Playbooks({ set, sessions, onChoose }: {
   </section>;
 }
 
-export function HomeOverview({ sessions, tabs, openSession, attachTab, openBrowser }: {
-  sessions: ChatSession[]; tabs: BrowserTab[]; openSession: (id: string) => void;
-  attachTab: (tab: BrowserTab) => void; openBrowser: () => void;
+export function HomeOverview({ sessions, openSession }: {
+  sessions: ChatSession[]; openSession: (id: string) => void;
 }) {
   const attention = liveAndReady(sessions);
   return <div className="home-overview">
-    <h1 className={attention.length || tabs.length ? 'sr-only' : 'home-greeting'}>What can I help with?</h1>
+    <h1 className={attention.length ? 'sr-only' : 'home-greeting'}>What can I help with?</h1>
     {attention.length > 0 && <section aria-label="Live & Ready">
       <h2 className="home-caption">Live &amp; Ready <span>{attention.length} active</span></h2>
       <div className="home-grid live-grid">{attention.slice(0, 2).map(({ session, badge }) =>
@@ -58,12 +55,6 @@ export function HomeOverview({ sessions, tabs, openSession, attachTab, openBrows
             <small>{badge === 'ACT' ? 'Waiting for you' : badge === 'READY' ? 'Unread reply' : 'Running'}</small></span>
           <b className="run-badge" data-status={badge}>{badge}</b>
         </button>)}</div>
-    </section>}
-    {tabs.length > 0 && <section aria-label="Live Mac tabs">
-      <div className="home-caption"><h2>Live Mac tabs · Tap to attach</h2><button type="button" aria-label="Open browser" onClick={openBrowser}>Browser <ArrowUpRight size={13} /></button></div>
-      <div className="mac-tabs">{tabs.map(tab => <button key={tab.targetId} type="button" className="mac-tab" data-active={tab.active} aria-label={'Attach ' + (tab.title || tab.url)} onClick={() => attachTab(tab)}>
-        <small>{tabDomain(tab.url)}</small><strong>{tab.title || tab.url}</strong>
-      </button>)}</div>
     </section>}
   </div>;
 }

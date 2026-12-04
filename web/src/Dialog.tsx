@@ -102,7 +102,7 @@ export function DialogActions({ children }: { children: ReactNode }) {
 }
 
 const styles = stylex.create({
-  backdrop: { position: 'fixed', inset: 0, zIndex: 20, backgroundColor: 'rgb(0 0 0 / .5)' },
+  backdrop: { position: 'fixed', inset: 0, zIndex: 20, backgroundColor: 'rgb(0 0 0 / .28)' },
   viewport: { position: 'fixed', top: 'var(--dialog-top, 0px)', left: 0, width: '100%', height: 'var(--dialog-height, 100dvh)', zIndex: 21, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 'max(16px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) max(16px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left))', overflow: 'hidden', pointerEvents: 'none' },
   popup: { display: 'flex', flexDirection: 'column', width: '100%', maxWidth: 420, maxHeight: '100%', borderRadius: 24, backgroundColor: tokens.surface, color: tokens.text, borderWidth: 1, borderStyle: 'solid', borderColor: tokens.border, boxShadow: '0 20px 80px rgb(0 0 0 / .3)', overflow: 'hidden', pointerEvents: 'auto' },
   header: { display: 'flex', flexShrink: 0, alignItems: 'center', justifyContent: 'space-between', gap: 12, padding: '22px 22px 16px' },
@@ -116,8 +116,8 @@ const styles = stylex.create({
   grip: { display: 'flex', justifyContent: 'center', alignItems: 'center', height: 22, flexShrink: 0, touchAction: 'none', cursor: 'grab' },
   gripBar: { width: 36, height: 5, borderRadius: 999, backgroundColor: tokens.controlBorder },
   sheetHeader: { paddingTop: 4, touchAction: 'none' },
-  pageViewport: { padding: 0, top: 0, height: '100dvh' },
-  pagePopup: { position: 'relative', maxWidth: 'none', width: '100%', height: '100%', maxHeight: 'none', borderRadius: 0, borderWidth: 0, boxShadow: 'none', backgroundColor: tokens.canvas },
+  pageViewport: { padding: 0, top: 0, height: '100dvh', justifyContent: 'flex-start' },
+  pagePopup: { position: 'relative', maxWidth: 'min(88vw, 360px)', width: 'min(88vw, 360px)', height: '100%', maxHeight: 'none', borderRadius: 0, borderWidth: 0, boxShadow: 'none', backgroundColor: tokens.canvas },
   pageHeader: { padding: 'calc(10px + env(safe-area-inset-top)) max(16px, env(safe-area-inset-right)) 8px max(16px, env(safe-area-inset-left))' },
   largeTitle: { fontSize: '2rem', fontWeight: 700, letterSpacing: '-.5px', lineHeight: 1.2 },
   pageClose: { display: 'none' },
