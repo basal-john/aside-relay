@@ -6,6 +6,14 @@ import { tokens } from './tokens.stylex';
 
 const MENU_MARGIN = 8;
 
+/**
+ * Reports a pointer event that hit no on-screen point. iOS WebKit fires a pointerdown at (-1, -1) on the root
+ * element right before a real tap, which would otherwise close an open menu before its item receives the tap.
+ */
+function isPhantomPointer(event: Event) {
+  return event instanceof PointerEvent && (event.target === document.documentElement || event.clientX < 0 || event.clientY < 0);
+}
+
 export function PopoverMenu({ anchor, point, label, children, onClose }: {
   anchor: HTMLElement; point?: { x: number; y: number }; label: string; children: ReactNode; onClose: () => void;
 }) {
@@ -42,7 +50,7 @@ export function PopoverMenu({ anchor, point, label, children, onClose }: {
     if (document.activeElement === menu) menu?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus({ preventScroll: true });
   }, [children]);
   useLayoutEffect(() => {
-    const outside = (event: Event) => { if (event.target instanceof Node && !ref.current?.contains(event.target) && !(event.type === 'pointerdown' && anchor.contains(event.target))) onClose(); };
+    const outside = (event: Event) => { if (isPhantomPointer(event)) return; if (event.target instanceof Node && !ref.current?.contains(event.target) && !(event.type === 'pointerdown' && anchor.contains(event.target))) onClose(); };
     window.addEventListener('pointerdown', outside, true);
     window.addEventListener('wheel', outside, { passive: true });
     window.addEventListener('resize', onClose);

@@ -145,6 +145,14 @@ test.describe('smoke', () => {
     await expect(page.getByRole('button', { name: 'Model, GPT-6.1 Sol · High' })).toContainText('GPT-6.1 Sol');
   });
 
+  test('a menu item still works after the phantom pointerdown iOS fires before a tap', async ({ page }) => {
+    await page.goto(`/c/${SESSION_A}`);
+    await page.locator('#header').getByRole('button', { name: 'Session options' }).click();
+    await page.evaluate(() => document.documentElement.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, clientX: -1, clientY: -1 })));
+    await page.getByRole('menuitem', { name: 'Model' }).click();
+    await expect(page.locator('[data-app-dialog]').getByRole('heading', { name: 'Models' })).toBeVisible();
+  });
+
   test('a new chat uses the model chosen last time', async ({ page }) => {
     await page.addInitScript(() => { localStorage.setItem('asideModel', 'openai-codex/gpt-6-luna'); localStorage.setItem('asideThinkingLevel', 'low'); });
     await page.goto('/');

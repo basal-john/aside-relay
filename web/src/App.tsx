@@ -86,6 +86,11 @@ export function App() {
   const [filesSessionId, setFilesSessionId] = useState<string | undefined>(() => new URLSearchParams(location.search).get('session') ?? undefined);
   const [runOptions, setRunOptions] = useState<RunOptions>();
   const [projectName, setProjectName] = useState<string>();
+  useEffect(() => {
+    if (!chat.sessionId) return;
+    setRunOptions(current => { if (!current?.projectId) return current; const { projectId: _projectId, ...rest } = current; return Object.keys(rest).length ? rest : undefined; });
+    setProjectName(undefined);
+  }, [chat.sessionId]);
   const [workspaceState, setWorkspaceState] = useState<SessionWorkspaceState>();
   const [sidechat, setSidechat] = useState<{ messageId: string; text: string }>();
   const [sidechatPrompt, setSidechatPrompt] = useState('');
