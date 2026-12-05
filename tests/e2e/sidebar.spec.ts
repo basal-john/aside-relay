@@ -194,13 +194,23 @@ test('success toast preserves the dark theme and layout, then dismisses itself',
   expect(await header.boundingBox()).toEqual(before);
 });
 
-test('phone Chats keeps Mac status in the header and four destinations in the dock', async ({ page, isMobile }) => {
-  test.skip(!isMobile, 'The dock belongs to the phone layout.');
+test('phone Chats keeps Mac status and Home, Tabs and Settings in the header', async ({ page, isMobile }) => {
+  test.skip(!isMobile, 'The header nav belongs to the phone layout.');
   await page.setViewportSize({ width: 320, height: 640 });
   const sidebar = await openConversations(page);
-  const dock = sidebar.getByRole('navigation', { name: 'App' });
-  await expect(dock.getByRole('button')).toHaveText(['Home', /^Chats \d+$/, /^Tabs \d+$/, 'Settings']);
-  await expect(dock.getByRole('button', { name: 'Chats' })).toHaveAttribute('aria-current', 'page');
+  await expect.poll(async () => Math.round((await page.locator('[data-dialog-surface]').boundingBox())?.x ?? -1)).toBe(0);
+  const nav = sidebar.getByRole('navigation', { name: 'App' });
+  const names = await nav.getByRole('button').evaluateAll(buttons => buttons.map(button => button.getAttribute('aria-label')));
+  expect(names).toEqual(['Home', expect.stringMatching(/^Tabs \d+$/), 'Settings']);
+  for (const box of await nav.getByRole('button').evaluateAll(buttons => buttons.map(button => button.getBoundingClientRect().toJSON()))) {
+    expect(box.width).toBeGreaterThanOrEqual(44);
+    expect(box.height).toBeGreaterThanOrEqual(44);
+  }
+  const header = (await sidebar.getByRole('heading', { name: 'Chats', level: 1 }).boundingBox())!;
+  const newChat = (await sidebar.getByRole('button', { name: 'New chat', exact: true }).boundingBox())!;
+  expect(newChat.x + newChat.width).toBeLessThanOrEqual(320);
+  expect(header.x).toBeGreaterThanOrEqual(0);
+  expect(header.x + header.width).toBeLessThanOrEqual((await nav.boundingBox())!.x);
   await expect(sidebar.getByRole('status').filter({ hasText: /^Mac$/ })).toBeVisible();
   const pin = sidebar.locator(`[data-session-id="${SESSION_A}"]`);
   await expect(pin.getByRole('img', { name: 'Pinned' })).toBeVisible();

@@ -1,10 +1,10 @@
 import { parseProjects } from './responses';
 import { APP_NAME } from './brand';
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react';
 import * as stylex from '@stylexjs/stylex';
 import { motion, useReducedMotion } from 'motion/react';
 import { Virtuoso } from 'react-virtuoso';
-import { Archive, ArrowDownUp, Ban, ChevronLeft, ChevronRight, Ellipsis, EyeOff, Folder, Grid2X2, List, PanelLeft, Pin, PinOff, Plus, Search, Settings2, SquarePen, Trash2, X } from 'lucide-react';
+import { Archive, ArrowDownUp, Ban, ChevronDown, ChevronLeft, ChevronRight, Ellipsis, EyeOff, Folder, Grid2X2, House, List, Pin, PinOff, Plus, Search, Settings2, SquarePen, Trash2, X } from 'lucide-react';
 import type { ChatSession, SessionSettings, UseChat } from './types';
 import type { SessionMenuTarget } from './SessionMenu';
 import { tokens } from './tokens.stylex';
@@ -12,15 +12,37 @@ import { DEFAULT_RECENT_CHAT_LIMIT, ICON_STROKE, SESSION_CHANGE_EVENT, BrowserIc
 import { Button } from './Button';
 import { useAutoRefresh } from './useAutoRefresh';
 import { swipeVisibility } from './swipeState';
-import { TabBar, useIsPhone } from './TabBar';
+import { TabContext, type Tab, useIsPhone } from './TabBar';
+import { isHapticTrigger } from './haptics';
 
 const NATIVE_PAGE_SIZE = 50;
 const NATIVE_REFRESH_INTERVAL_MS = 5_000;
 type Project = { id: string; name: string };
 type StatusFilter = '' | 'running' | 'suspended' | 'idle' | 'interrupted' | 'errored';
 type SidebarSession = ChatSession & { archived?: boolean; projectId?: string; statusLabel?: string; suspensionKind?: string };
-type SidebarRow = { kind: 'heading'; group: string } | { kind: 'session'; session: SidebarSession } | { kind: 'pins'; sessions: SidebarSession[] } | { kind: 'more' };
+type SidebarRow = { kind: 'heading'; group: string } | { kind: 'session'; session: SidebarSession } | { kind: 'projects' } | { kind: 'more' };
 const SWIPE_ACTION_WIDTH = 74;
+const PROJECTS_OPEN_KEY = 'asideDrawerProjectsOpen';
+
+function readProjectsOpen() {
+  try { return localStorage.getItem(PROJECTS_OPEN_KEY) !== 'closed'; }
+  catch { return true; }
+}
+
+/** Home, Tabs and Settings as compact icons in the phone drawer header, so the drawer needs no bottom dock. */
+function DrawerNav() {
+  const tabs = useContext(TabContext);
+  if (!tabs) return null;
+  const go = (tab: Tab) => (event: MouseEvent) => {
+    if (isHapticTrigger(event.target)) window.setTimeout(() => tabs.select(tab), 0);
+    else tabs.select(tab);
+  };
+  return <nav aria-label="App" {...stylex.props(styles.drawerNav)}>
+    <IconButton label="Home" onClick={go('home')}><House size={20} strokeWidth={ICON_STROKE} /></IconButton>
+    <span {...stylex.props(styles.badgeWrap)}><IconButton label={'Tabs ' + tabs.tabCount} onClick={go('browser')}><BrowserIcon size={21} /></IconButton>{tabs.tabCount > 0 && <span aria-hidden="true" {...stylex.props(styles.badge)}>{tabs.tabCount}</span>}</span>
+    <IconButton label="Settings" onClick={go('settings')}><Settings2 size={20} strokeWidth={ICON_STROKE} /></IconButton>
+  </nav>;
+}
 
 export function Sidebar({ chat, isDrawer, onClose, onNew, onNewIncognito, onNewProjectChat, onOpen, onSettings, onBrowser, onMenu, onDelete }: {
   chat: UseChat; isDrawer?: boolean; onClose?: () => void; onNew: () => void; onNewIncognito?: () => void; onNewProjectChat?: (project: { id: string; name: string }) => void; onOpen: (id: string) => void; onSettings: () => void; onBrowser: () => void; onMenu: (target: SessionMenuTarget) => void; onDelete?: (session: { id: string; title: string }) => void;
@@ -53,6 +75,7 @@ export function Sidebar({ chat, isDrawer, onClose, onNew, onNewIncognito, onNewP
   const [layout, setLayout] = useState<'list' | 'card'>('list');
   const [sort, setSort] = useState<'newest' | 'oldest'>('newest');
   const [projectId, setProjectId] = useState('');
+  const [isProjectsOpen, setProjectsOpen] = useState(readProjectsOpen);
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('');
   const [nativeSessions, setNativeSessions] = useState<SidebarSession[]>([]);
   const [nextCursor, setNextCursor] = useState<number | null>(null);
@@ -168,12 +191,26 @@ export function Sidebar({ chat, isDrawer, onClose, onNew, onNewIncognito, onNewP
     return anchor && session ? { id: session.id, title: session.title, anchor, archived: session.archived, projectId: session.projectId, unread: session.unread, status: session.status } : undefined;
   }
   let lastGroup = '';
-  const showsPinCards = isPage && view === 'active' && !chat.searchQuery.trim() && layout === 'list';
-  const pinCards = showsPinCards ? visibleSessions.filter(session => session.isPinned) : [];
-  const rows: SidebarRow[] = [...(pinCards.length ? [{ kind: 'pins' as const, sessions: pinCards }] : []), ...visibleSessions.filter(session => !pinCards.includes(session)).flatMap(session => {
+  const sessionRows: SidebarRow[] = visibleSessions.flatMap(session => {
     const group = view === 'active' && session.isPinned ? 'Pinned' : dateGroup(session.mtime); const hasHeading = group !== lastGroup; lastGroup = group;
     return [...(hasHeading ? [{ kind: 'heading' as const, group }] : []), { kind: 'session' as const, session }];
-  })];
+  });
+  const showsProjectList = isPage && !isShowingAll && !isProjectView && !chat.searchQuery.trim() && projects.length > 0;
+  const rows: SidebarRow[] = [...(showsProjectList && sessionRows.length ? [{ kind: 'projects' as const }] : []), ...sessionRows];
+  function openProject(id: string) { setView('active'); setStatusFilter(''); setProjectId(id); }
+  function toggleProjects() {
+    const next = !isProjectsOpen;
+    setProjectsOpen(next);
+    try { localStorage.setItem(PROJECTS_OPEN_KEY, next ? 'open' : 'closed'); } catch { /* The section still toggles for this visit. */ }
+  }
+  const projectList = <nav aria-label="Projects" {...stylex.props(styles.projectSection)}>
+    <button type="button" aria-expanded={isProjectsOpen} aria-controls="drawer-project-list" {...stylex.props(styles.projectToggle)} onClick={toggleProjects}>
+      <span>Projects</span><span {...stylex.props(styles.projectCount)}>{projects.length}</span>
+      <ChevronDown size={16} strokeWidth={ICON_STROKE} aria-hidden="true" {...stylex.props(styles.projectChevron, !isProjectsOpen && styles.projectChevronClosed)} />
+    </button>
+    <div id="drawer-project-list" hidden={!isProjectsOpen}>{projects.map(project => <button key={project.id} type="button" {...stylex.props(styles.projectRow)} onClick={() => openProject(project.id)}><Folder size={17} strokeWidth={ICON_STROKE} aria-hidden="true" /><span {...stylex.props(styles.projectName)}>{project.name}</span></button>)}</div>
+  </nav>;
+  const searchField = <div {...stylex.props(styles.search, isPage && styles.pageSearch)}><Search size={17} strokeWidth={ICON_STROKE} /><input aria-label="Search conversations" placeholder="Search" value={chat.searchQuery} onChange={event => chat.setSearchQuery(event.target.value)} {...stylex.props(styles.searchInput)} />{chat.searchQuery && <button {...stylex.props(styles.clear)} aria-label="Clear search" onClick={() => chat.setSearchQuery('')}><X size={16} /></button>}</div>;
   async function setPinned(session: SidebarSession) {
     setSwipedId(undefined);
     if (await chat.updateSession(session.id, { isPinned: !session.isPinned }, { isPinned: !!session.isPinned })) window.dispatchEvent(new Event(SESSION_CHANGE_EVENT));
@@ -198,26 +235,29 @@ export function Sidebar({ chat, isDrawer, onClose, onNew, onNewIncognito, onNewP
     event.preventDefault(); onMenu(target);
   }}>
     {isPage ? <>
-      <div {...stylex.props(styles.pageBar)}><IconButton label="Close conversations" isSurface onClick={onClose}><PanelLeft size={20} strokeWidth={ICON_STROKE} /></IconButton><span {...stylex.props(styles.pageActions)}>{onNewIncognito && <IconButton label="New incognito chat" isSurface onClick={onNewIncognito}><EyeOff size={19} strokeWidth={ICON_STROKE} /></IconButton>}<IconButton label="New chat" isSurface onClick={onNew}><SquarePen size={19} strokeWidth={ICON_STROKE} /></IconButton></span></div>
-      <div {...stylex.props(styles.titleRow)}>
-        <h1 {...stylex.props(styles.largeTitle)}>Chats</h1>
-        <span role="status" {...stylex.props(styles.macStatus)}>
-          <span aria-hidden="true" {...stylex.props(styles.macDot, chat.isConnected && styles.macDotOn)} />
-          {chat.isConnected ? 'Mac' : 'Mac offline'}
-        </span>
+      <div {...stylex.props(styles.pageHeader)}>
+        <div {...stylex.props(styles.titleBlock)}>
+          <h1 {...stylex.props(styles.largeTitle)}>Chats</h1>
+          <span role="status" {...stylex.props(styles.macStatus)}>
+            <span aria-hidden="true" {...stylex.props(styles.macDot, chat.isConnected && styles.macDotOn)} />
+            {chat.isConnected ? 'Mac' : 'Mac offline'}
+          </span>
+        </div>
+        <span {...stylex.props(styles.pageActions)}><DrawerNav /><IconButton label="New chat" isSurface onClick={onNew}><SquarePen size={18} strokeWidth={ICON_STROKE} /></IconButton></span>
       </div>
+      <div {...stylex.props(styles.searchRow)}>{searchField}{onNewIncognito && <IconButton label="New incognito chat" isSurface onClick={onNewIncognito}><EyeOff size={18} strokeWidth={ICON_STROKE} /></IconButton>}</div>
     </> : <>
       <div {...stylex.props(styles.top)}><span {...stylex.props(styles.brand)}><img src="/icons/mark.svg" width={24} height={24} alt="" aria-hidden="true" />{APP_NAME}</span>{isDrawer && <IconButton label="Close conversations" onClick={onClose}><X size={22} strokeWidth={ICON_STROKE} /></IconButton>}</div>
       <div {...stylex.props(styles.newChatRow)}><button {...stylex.props(styles.newChat)} onClick={onNew}><Plus size={20} strokeWidth={ICON_STROKE} />New chat</button>{onNewIncognito && <IconButton label="New incognito chat" onClick={onNewIncognito}><EyeOff size={19} strokeWidth={ICON_STROKE} /></IconButton>}</div>
     </>}
-    <div {...stylex.props(styles.search, isPage && styles.pageSearch)}><Search size={17} strokeWidth={ICON_STROKE} /><input aria-label="Search conversations" placeholder="Search" value={chat.searchQuery} onChange={event => chat.setSearchQuery(event.target.value)} {...stylex.props(styles.searchInput)} />{chat.searchQuery && <button {...stylex.props(styles.clear)} aria-label="Clear search" onClick={() => chat.setSearchQuery('')}><X size={16} /></button>}</div>
+    {!isPage && searchField}
     {!isShowingAll && !chat.searchQuery.trim() && (isProjectView ? <div {...stylex.props(styles.projectBar)}>
       <button type="button" {...stylex.props(styles.projectBack)} aria-label="All chats" onClick={() => setProjectId('')}><ChevronLeft size={18} strokeWidth={ICON_STROKE} aria-hidden="true" /></button>
       <span {...stylex.props(styles.projectTitle)}><Folder size={16} strokeWidth={ICON_STROKE} aria-hidden="true" /><span {...stylex.props(styles.projectName)}>{selectedProject?.name ?? 'Project'}</span></span>
       {onNewProjectChat && <IconButton label={'New chat in ' + (selectedProject?.name ?? 'project')} onClick={() => onNewProjectChat({ id: projectId, name: selectedProject?.name ?? '' })}><SquarePen size={18} strokeWidth={ICON_STROKE} /></IconButton>}
-    </div> : projects.length > 0 && <nav aria-label="Projects" {...stylex.props(styles.projectStrip)}>
+    </div> : !isPage && projects.length > 0 && <nav aria-label="Projects" {...stylex.props(styles.projectStrip)}>
       <h2 {...stylex.props(styles.projectHeading)}>Projects</h2>
-      <div {...stylex.props(styles.projectChips)}>{projects.map(project => <button key={project.id} type="button" {...stylex.props(styles.projectChip)} onClick={() => { setView('active'); setStatusFilter(''); setProjectId(project.id); }}><Folder size={15} strokeWidth={ICON_STROKE} aria-hidden="true" /><span {...stylex.props(styles.projectName)}>{project.name}</span></button>)}</div>
+      <div {...stylex.props(styles.projectChips)}>{projects.map(project => <button key={project.id} type="button" {...stylex.props(styles.projectChip)} onClick={() => openProject(project.id)}><Folder size={15} strokeWidth={ICON_STROKE} aria-hidden="true" /><span {...stylex.props(styles.projectName)}>{project.name}</span></button>)}</div>
     </nav>)}
     {isShowingAll && <div {...stylex.props(styles.controls)}>
       <div {...stylex.props(styles.segment)}><button type="button" aria-pressed={view === 'active'} {...stylex.props(styles.control, view === 'active' && styles.activeControl)} onClick={() => setView('active')}>Chats</button><button type="button" aria-pressed={view === 'archived'} {...stylex.props(styles.control, view === 'archived' && styles.activeControl)} onClick={() => setView('archived')}><span>Archive</span></button></div>
@@ -227,17 +267,17 @@ export function Sidebar({ chat, isDrawer, onClose, onNew, onNewIncognito, onNewP
       <IconButton label={layout === 'list' ? 'Card view' : 'List view'} onClick={() => setLayout(current => current === 'list' ? 'card' : 'list')}>{layout === 'list' ? <Grid2X2 size={17} strokeWidth={ICON_STROKE} /> : <List size={17} strokeWidth={ICON_STROKE} />}</IconButton>
     </div>}
     <div {...stylex.props(styles.list, isPage && styles.pageList)}>
-      {rows.length > 0 && <Virtuoso data={rows} initialItemCount={12} defaultItemHeight={layout === 'card' ? 76 : 50} increaseViewportBy={150} style={{ height: '100%' }} computeItemKey={(_, row) => row.kind === 'heading' ? row.group : row.kind === 'more' ? 'load-more' : row.kind === 'pins' ? 'pinned-cards' : row.session.id} components={recentSessionListComponents} itemContent={(_, row) => {
+      {rows.length > 0 && <Virtuoso data={rows} initialItemCount={12} defaultItemHeight={layout === 'card' ? 76 : 50} increaseViewportBy={150} style={{ height: '100%' }} computeItemKey={(_, row) => row.kind === 'heading' ? row.group : row.kind === 'more' ? 'load-more' : row.kind === 'projects' ? 'projects' : row.session.id} components={recentSessionListComponents} itemContent={(_, row) => {
         if (row.kind === 'heading') return <h2 {...stylex.props(styles.group, isPage && styles.pageGroup)}>{row.group}</h2>;
-        if (row.kind === 'pins') return <div {...stylex.props(styles.pins)}>{row.sessions.map(session => <div key={session.id} {...stylex.props(styles.pinWrap)}><button type="button" data-session-id={session.id} data-drawer-active={session.id === chat.sessionId || undefined} aria-current={session.id === chat.sessionId ? 'page' : undefined} {...stylex.props(styles.pinCard)} onClick={() => onOpen(session.id)}><span {...stylex.props(styles.pinTitle)}>{session.title || 'Untitled conversation'}</span><Pin {...stylex.props(styles.pinGlyph)} size={13} strokeWidth={ICON_STROKE} role="img" aria-label="Pinned"><title>Pinned</title></Pin><SessionTime seconds={session.mtime} /></button><button type="button" {...stylex.props(styles.pinOptions)} aria-label={'Options for ' + (session.title || 'conversation')} aria-haspopup="menu" onClick={event => onMenu({ id: session.id, title: session.title, anchor: event.currentTarget, archived: session.archived, projectId: session.projectId, unread: session.unread, status: session.status })}><Ellipsis size={17} strokeWidth={ICON_STROKE} aria-hidden="true" /></button></div>)}</div>;
+        if (row.kind === 'projects') return projectList;
         if (row.kind === 'more') return <Button {...stylex.props(styles.more)} disabled={isLoadingMoreNative} onClick={() => { void loadMoreNative(); }}>{isLoadingMoreNative ? 'Loading…' : 'Show more'}<ChevronRight size={16} /></Button>;
         const session = row.session;
         const preview = session.preview || session.lastPrompt;
         const isRunning = session.status === 'running' || session.id === chat.sessionId && chat.isRunning;
         const needsAttention = !!session.suspensionKind || session.status === 'suspended' || session.status === 'waiting';
-        const glyph = isRunning ? <span {...stylex.props(styles.status)} role="img" aria-label="Running"><motion.span {...stylex.props(styles.spinner)} aria-hidden="true" animate={shouldReduceMotion ? undefined : { rotate: 360 }} transition={{ duration: .8, repeat: Infinity, ease: 'linear' }} /></span> : needsAttention ? <span {...stylex.props(styles.status)} role="img" aria-label={session.statusLabel || 'Needs attention'}><span {...stylex.props(styles.attention)} /></span> : session.status === 'errored' ? <span {...stylex.props(styles.status)} role="img" aria-label={session.statusLabel || 'Task failed'}>{isPage ? <Ban size={12} strokeWidth={2} aria-hidden="true" /> : <span {...stylex.props(styles.failed)} />}</span> : session.unread && session.id !== chat.sessionId ? <span {...stylex.props(styles.status)} role="img" aria-label="Unread"><span {...stylex.props(styles.indicator)} /></span> : isPage ? <i className="status-ring idle" role="img" aria-label="Idle" /> : null;
+        const glyph = isRunning ? <span {...stylex.props(styles.status)} role="img" aria-label="Running"><motion.span {...stylex.props(styles.spinner)} aria-hidden="true" animate={shouldReduceMotion ? undefined : { rotate: 360 }} transition={{ duration: .8, repeat: Infinity, ease: 'linear' }} /></span> : needsAttention ? <span {...stylex.props(styles.status)} role="img" aria-label={session.statusLabel || 'Needs attention'}><span {...stylex.props(styles.attention)} /></span> : session.status === 'errored' ? <span {...stylex.props(styles.status)} role="img" aria-label={session.statusLabel || 'Task failed'}>{isPage ? <Ban size={12} strokeWidth={2} aria-hidden="true" /> : <span {...stylex.props(styles.failed)} />}</span> : session.unread && session.id !== chat.sessionId ? <span {...stylex.props(styles.status)} role="img" aria-label="Unread"><span {...stylex.props(styles.indicator)} /></span> : isPage ? <span {...stylex.props(styles.status)} aria-hidden="true" /> : null;
         const rowContent = <div data-drawer-active={isPage && session.id === chat.sessionId || undefined} {...stylex.props(styles.session, isPage && styles.pageSession, layout === 'card' && styles.card, session.id === chat.sessionId && styles.selected)}>
-          <button data-session-id={session.id} aria-label={session.title || 'Untitled conversation'} aria-description={[preview !== session.title && preview, session.statusLabel, session.unread && 'Unread'].filter(Boolean).join(' · ') || undefined} {...stylex.props(styles.sessionButton, isPage && styles.pageSessionButton, layout === 'card' && styles.cardButton)} title={session.statusLabel ? `${session.title || 'Untitled conversation'} · ${session.statusLabel}` : session.title || 'Untitled conversation'} aria-current={session.id === chat.sessionId ? 'page' : undefined} onClick={() => onOpen(session.id)}>{isPage && glyph}<span {...stylex.props(styles.sessionCopy)}><span {...stylex.props(styles.sessionTitle)}>{session.title || 'Untitled conversation'}</span>{(!isPage || layout === 'card') && preview && preview !== session.title && <span {...stylex.props(styles.statusLabel)}>{preview}</span>}{layout === 'card' && session.statusLabel && <span {...stylex.props(styles.statusLabel)}>{session.statusLabel}</span>}</span><SessionTime seconds={session.mtime} />{session.isPinned && <Pin {...stylex.props(styles.pin)} size={13} strokeWidth={ICON_STROKE} aria-label="Pinned" />}{!isPage && glyph}</button>
+          <button data-session-id={session.id} aria-label={session.title || 'Untitled conversation'} aria-description={[preview !== session.title && preview, session.statusLabel, session.unread && 'Unread'].filter(Boolean).join(' · ') || undefined} {...stylex.props(styles.sessionButton, isPage && styles.pageSessionButton, layout === 'card' && styles.cardButton)} title={session.statusLabel ? `${session.title || 'Untitled conversation'} · ${session.statusLabel}` : session.title || 'Untitled conversation'} aria-current={session.id === chat.sessionId ? 'page' : undefined} onClick={() => onOpen(session.id)}>{isPage && glyph}<span {...stylex.props(styles.sessionCopy)}><span {...stylex.props(styles.sessionTitle)}>{session.title || 'Untitled conversation'}</span>{(!isPage || layout === 'card') && preview && preview !== session.title && <span {...stylex.props(styles.statusLabel)}>{preview}</span>}{layout === 'card' && session.statusLabel && <span {...stylex.props(styles.statusLabel)}>{session.statusLabel}</span>}</span><SessionTime seconds={session.mtime} />{session.isPinned && <Pin {...stylex.props(styles.pin, isPage && styles.pagePin)} size={13} strokeWidth={ICON_STROKE} role="img" aria-label="Pinned"><title>Pinned</title></Pin>}{!isPage && glyph}</button>
           <button type="button" {...stylex.props(styles.options, isPage && styles.pageOptions)} aria-label={'Options for ' + (session.title || 'conversation')} aria-haspopup="menu" onClick={event => onMenu({ id: session.id, title: session.title, anchor: event.currentTarget, archived: session.archived, projectId: session.projectId, unread: session.unread, status: session.status })}><Ellipsis size={17} strokeWidth={ICON_STROKE} aria-hidden="true" /></button>
         </div>;
         if (!isPage) return rowContent;
@@ -247,10 +287,11 @@ export function Sidebar({ chat, isDrawer, onClose, onNew, onNewIncognito, onNewP
           ...(onDelete && !isRunning ? [{ label: 'Delete', color: tokens.swipeActionStrong, icon: <Trash2 size={18} strokeWidth={ICON_STROKE} />, onSelect: () => { setSwipedId(undefined); onDelete({ id: session.id, title: session.title || 'Untitled conversation' }); } }] : []),
         ]}>{rowContent}</SwipeRow>;
       }} />}
+      {!rows.length && showsProjectList && projectList}
       {!rows.length && <p role="status" {...stylex.props(styles.empty)}>{isLoadingNative ? 'Loading conversations…' : nativeError ? 'Could not load conversations.' : chat.isLoadingSessions ? 'Loading conversations…' : chat.authError ? 'Connect in Settings to see your conversations.' : chat.searchQuery ? 'No matching conversations' : isProjectView ? 'No chats in this project yet.' : view === 'archived' ? 'No archived conversations.' : 'Your conversations will appear here.'}</p>}
     </div>
     {(!chat.searchQuery.trim() && !isProjectView && (isShowingAll || recentSessions.length > recentLimit || chat.hasMore) ) && (isPage ? <button type="button" {...stylex.props(styles.pageShowAll)} aria-expanded={isShowingAll} onClick={() => { setShowingAll(current => !current); setView('active'); setProjectId(''); setStatusFilter(''); }}>{isShowingAll ? 'Show recent' : 'Show all'}<ChevronRight size={16} aria-hidden="true" /></button> : <Button {...stylex.props(styles.showAll)} aria-expanded={isShowingAll} onClick={() => { setShowingAll(current => !current); setView('active'); setProjectId(''); setStatusFilter(''); }}>{isShowingAll ? 'Show recent' : 'Show all'}<ChevronRight size={16} aria-hidden="true" /></Button>)}
-    {isPage ? <TabBar /> : <div {...stylex.props(styles.bottom)}><button {...stylex.props(styles.nav)} onClick={onBrowser}><BrowserIcon size={19} />Browser</button><button {...stylex.props(styles.nav)} onClick={onSettings}><Settings2 size={19} strokeWidth={ICON_STROKE} />Settings<span {...stylex.props(styles.connection, chat.isConnected && styles.connected)} role="img" aria-label={chat.isConnected ? 'Connected' : 'Disconnected'} /></button></div>}
+    {!isPage && <div {...stylex.props(styles.bottom)}><button {...stylex.props(styles.nav)} onClick={onBrowser}><BrowserIcon size={19} />Browser</button><button {...stylex.props(styles.nav)} onClick={onSettings}><Settings2 size={19} strokeWidth={ICON_STROKE} />Settings<span {...stylex.props(styles.connection, chat.isConnected && styles.connected)} role="img" aria-label={chat.isConnected ? 'Connected' : 'Disconnected'} /></button></div>}
   </aside>;
 }
 
@@ -375,27 +416,32 @@ const styles = stylex.create({
   pageOptions: { position: 'absolute', top: 0, right: 0, bottom: 0, width: 44, height: 'auto', color: tokens.muted, opacity: { default: 0, ':focus-visible': 1 }, pointerEvents: { default: 'none', ':focus-visible': 'auto' } },
   pageGroup: { minHeight: 0, padding: '14px 12px 4px', fontSize: '.8125rem', fontWeight: 600 },
   pageShowAll: { display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 4, alignSelf: 'center', margin: '0 auto 4px', borderWidth: 0, backgroundColor: 'transparent', color: tokens.text, fontFamily: tokens.font, fontSize: '.9375rem', fontWeight: 600, minHeight: 44, padding: '0 16px' },
-  pins: { display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 10, padding: '4px 8px 14px' },
-  pinWrap: { position: 'relative', minWidth: 0 },
-  pinOptions: { position: 'absolute', top: 0, right: 0, width: 44, height: 44, display: 'grid', placeItems: 'center', borderWidth: 0, backgroundColor: 'transparent', color: tokens.muted, opacity: { default: 0, ':focus-visible': 1 }, pointerEvents: { default: 'none', ':focus-visible': 'auto' } },
-  pinCard: { width: '100%', display: 'flex', flexDirection: 'column', justifyContent: 'space-between', gap: 8, minHeight: 76, padding: '12px 30px 12px 14px', borderWidth: 1, borderStyle: 'solid', borderColor: tokens.border, borderRadius: 18, backgroundColor: { default: tokens.surface, ':hover': tokens.hover }, color: tokens.text, textAlign: 'left', fontFamily: tokens.font },
-  pinTitle: { fontSize: '.9375rem', fontWeight: 650, lineHeight: 1.3, display: '-webkit-box', WebkitBoxOrient: 'vertical', WebkitLineClamp: 2, overflow: 'hidden' },
-  pinGlyph: { position: 'absolute', right: 12, top: 12, color: tokens.muted },
   time: { fontSize: '.6875rem', fontVariantNumeric: 'tabular-nums', color: tokens.muted, whiteSpace: 'nowrap' },
   swipeRow: { position: 'relative', isolation: 'isolate', overflow: 'hidden', borderRadius: 14, marginBottom: 2 },
   swipeActions: { position: 'absolute', zIndex: 0, top: 0, right: 0, bottom: 0, display: 'flex', borderRadius: 13, overflow: 'hidden' },
   swipeAction: { flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 3, borderWidth: 0, color: tokens.text, fontFamily: tokens.font, fontSize: '.75rem', fontWeight: 600 },
   swipeContent: { position: 'relative', zIndex: 1, backgroundColor: tokens.canvas, transitionProperty: 'transform', transitionDuration: '.22s', transitionTimingFunction: 'cubic-bezier(.22,1,.36,1)' },
-  page: { backgroundColor: tokens.sidebar, paddingBottom: 0 },
-  titleRow: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0 16px 10px' },
-  macStatus: { display: 'flex', alignItems: 'center', gap: 6, padding: '5px 10px', borderWidth: 1, borderStyle: 'solid', borderColor: tokens.controlBorder, borderRadius: 999, color: tokens.muted, fontSize: '.75rem' },
-  macDot: { width: 7, height: 7, borderRadius: '50%', borderWidth: 1, borderStyle: 'solid', borderColor: tokens.muted },
-  macDotOn: { backgroundColor: tokens.primary, borderColor: 'transparent' },
-  pageBar: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', minHeight: 52, padding: '4px 12px 6px max(12px, var(--safe-left))', flexShrink: 0 },
-  pageActions: { display: 'flex', alignItems: 'center', gap: 6 },
+  page: { backgroundColor: tokens.sidebar, paddingBottom: 'var(--safe-bottom)' },
+  macStatus: { display: 'flex', alignItems: 'center', gap: 5, color: tokens.muted, fontSize: '.75rem', fontWeight: 500, whiteSpace: 'nowrap' },
+  macDot: { width: 6, height: 6, borderRadius: '50%', borderWidth: 1, borderStyle: 'solid', borderColor: tokens.muted },
+  macDotOn: { backgroundColor: '#22c55e', borderColor: 'transparent' },
+  pageActions: { display: 'flex', alignItems: 'center', gap: 2, flexShrink: 0 },
   largeTitle: { margin: 0, fontSize: '1.35rem', fontWeight: 700, letterSpacing: '-.6px', lineHeight: 1.15, flexShrink: 0 },
-  pageSearch: { margin: '0 16px 10px', padding: '0 12px', borderRadius: 12, backgroundColor: tokens.bubble },
-  pageList: { padding: '0 8px 0' },
+  pageSearch: { flex: 1, minWidth: 0, margin: 0, padding: '0 12px', borderRadius: 12, backgroundColor: tokens.bubble },
+  pageList: { padding: '0 8px 0', maskImage: 'linear-gradient(to bottom, #000 calc(100% - 28px), transparent)', WebkitMaskImage: 'linear-gradient(to bottom, #000 calc(100% - 28px), transparent)' },
+  pageHeader: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, minHeight: 56, padding: '6px 10px 6px max(16px, var(--safe-left))', flexShrink: 0 },
+  titleBlock: { display: 'flex', alignItems: { default: 'baseline', '@media (max-width: 389px)': 'flex-start' }, flexDirection: { default: 'row', '@media (max-width: 389px)': 'column' }, gap: { default: 8, '@media (max-width: 389px)': 2 }, minWidth: 0 },
+  drawerNav: { display: 'flex', alignItems: 'center', color: tokens.muted },
+  badgeWrap: { position: 'relative', display: 'inline-flex' },
+  badge: { position: 'absolute', top: 6, right: 4, minWidth: 16, height: 16, padding: '0 4px', borderRadius: 999, backgroundColor: tokens.text, color: tokens.canvas, fontSize: '.625rem', fontWeight: 700, lineHeight: '16px', textAlign: 'center', pointerEvents: 'none', fontVariantNumeric: 'tabular-nums' },
+  searchRow: { display: 'flex', alignItems: 'center', gap: 8, padding: '0 12px 8px 16px', flexShrink: 0 },
+  projectSection: { display: 'flex', flexDirection: 'column', paddingBottom: 6, marginBottom: 4, borderBottomWidth: 1, borderBottomStyle: 'solid', borderBottomColor: tokens.hairline },
+  projectToggle: { display: 'flex', alignItems: 'center', gap: 6, minHeight: 44, width: '100%', padding: '0 12px', borderWidth: 0, backgroundColor: 'transparent', color: tokens.muted, fontFamily: tokens.font, fontSize: '.8125rem', fontWeight: 600, textAlign: 'left' },
+  projectCount: { fontVariantNumeric: 'tabular-nums', fontWeight: 500 },
+  projectChevron: { marginLeft: 'auto', transitionProperty: 'transform', transitionDuration: '.18s' },
+  projectChevronClosed: { transform: 'rotate(-90deg)' },
+  projectRow: { display: 'flex', alignItems: 'center', gap: 12, minHeight: 44, width: '100%', padding: '0 12px', borderWidth: 0, borderRadius: 12, backgroundColor: { default: 'transparent', ':hover': tokens.hover }, color: tokens.text, fontFamily: tokens.font, fontSize: '1rem', textAlign: 'left' },
+  pagePin: { color: tokens.muted },
   pageSession: { position: 'relative', borderRadius: 14, marginBottom: 0 },
   pageSessionButton: { position: 'relative', minHeight: 44, fontSize: '1rem', padding: '8px 12px', gap: 8 },
   top: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', height: 68, padding: '8px 16px 8px 24px', flexShrink: 0 },

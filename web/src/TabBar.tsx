@@ -29,7 +29,7 @@ const TABS: { id: Tab; label: string }[] = [
   { id: 'settings', label: 'Settings' },
 ];
 
-/** Docked bottom navigation for the phone side drawer. Renders nothing outside a TabContext or on wide screens. */
+/** Docked bottom navigation for the phone Settings and Tabs pages. Counts show only when above zero, so the dock never reads "Chats 0". Renders nothing outside a TabContext or on wide screens. */
 export function TabBar() {
   const tabs = useContext(TabContext);
   const isPhone = useIsPhone();
@@ -37,12 +37,13 @@ export function TabBar() {
   return <div {...stylex.props(styles.dock)}><nav data-mobile-dock="" aria-label="App" {...stylex.props(styles.bar)}>
     {TABS.map(tab => {
       const isCurrent = tab.id === tabs.current;
-      return <button key={tab.id} type="button" aria-current={isCurrent ? 'page' : undefined} {...stylex.props(styles.tab, isCurrent && styles.current)} onClick={event => {
+      const count = tab.id === 'chats' ? tabs.chatCount : tab.id === 'browser' ? tabs.tabCount : undefined;
+      return <button key={tab.id} type="button" aria-label={count === undefined ? undefined : tab.label + ' ' + count} aria-current={isCurrent ? 'page' : undefined} {...stylex.props(styles.tab, isCurrent && styles.current)} onClick={event => {
         if (isCurrent) return;
         if (isHapticTrigger(event.target)) window.setTimeout(() => tabs.select(tab.id), 0);
         else tabs.select(tab.id);
       }}>
-        <span>{tab.label}{tab.id === 'chats' ? ' ' + tabs.chatCount : tab.id === 'browser' ? ' ' + tabs.tabCount : ''}</span>
+        <span>{tab.label}{count ? ' ' + count : ''}</span>
       </button>;
     })}
   </nav></div>;

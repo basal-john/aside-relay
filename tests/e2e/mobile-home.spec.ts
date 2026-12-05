@@ -184,3 +184,46 @@ for (const motion of ['no-preference', 'reduce'] as const) {
     await expect(tray).toHaveCSS('pointer-events', 'none');
   });
 }
+
+test('the phone drawer lists projects, shows status only when it means something, and dims the chat behind it', async ({ page, mockAside }, testInfo) => {
+  test.skip(testInfo.project.name !== 'mobile-webkit', 'Phone drawer layout');
+  await page.setViewportSize({ width: 390, height: 844 });
+  mockAside.sessions[0].status = 'running';
+  Object.assign(mockAside.sessions[1], { unread: true, status: 'idle', statusLabel: 'Completed', suspensionKind: undefined });
+  await page.addInitScript(() => localStorage.setItem('asideTheme', 'dark'));
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Open conversations' }).click();
+  const drawer = page.getByRole('dialog', { name: 'Conversation menu' });
+  const surface = drawer.locator('[data-dialog-surface]');
+  expect(Math.round((await surface.boundingBox())!.width)).toBeLessThanOrEqual(Math.round(390 * .84));
+  const scrim = await drawer.locator('[data-overlay-backdrop]').evaluate(element => getComputedStyle(element).backgroundColor);
+  expect(Number(scrim.match(/[\d.]+(?=\)$)/)?.[0])).toBeGreaterThanOrEqual(.7);
+
+  const projects = drawer.getByRole('navigation', { name: 'Projects' });
+  const toggle = projects.getByRole('button', { name: /^Projects/ });
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  const project = projects.getByRole('button', { name: 'Project One' });
+  const projectBox = (await project.boundingBox())!;
+  expect(projectBox.height).toBeGreaterThanOrEqual(44);
+  expect(projectBox.x + projectBox.width).toBeLessThanOrEqual((await surface.boundingBox())!.width);
+  await toggle.click();
+  await expect(project).toBeHidden();
+  await page.reload();
+  await page.getByRole('button', { name: 'Open conversations' }).click();
+  await expect(drawer.getByRole('navigation', { name: 'Projects' }).getByRole('button', { name: /^Projects/ })).toHaveAttribute('aria-expanded', 'false');
+  await drawer.getByRole('navigation', { name: 'Projects' }).getByRole('button', { name: /^Projects/ }).click();
+  await drawer.getByRole('navigation', { name: 'Projects' }).getByRole('button', { name: 'Project One' }).click();
+  await expect(drawer.getByRole('button', { name: 'All chats' })).toBeVisible();
+
+  await drawer.getByRole('button', { name: 'All chats' }).click();
+  await expect(drawer.getByRole('img', { name: 'Running' })).toHaveCount(1);
+  await expect(drawer.getByRole('img', { name: 'Unread' })).toHaveCount(1);
+  await expect(drawer.getByRole('img', { name: 'Idle' })).toHaveCount(0);
+  await expect(drawer.locator('.status-ring')).toHaveCount(0);
+  await expect(drawer.getByRole('button', { name: 'New incognito chat' })).toHaveCount(1);
+  expect(await surface.evaluate(element => element.scrollWidth - element.clientWidth)).toBe(0);
+
+  await drawer.getByRole('navigation', { name: 'App' }).getByRole('button', { name: 'Settings' }).click();
+  const dock = page.getByRole('dialog', { name: 'Settings', exact: true }).getByRole('navigation', { name: 'App' });
+  await expect(dock).not.toContainText(/\b0\b/);
+});

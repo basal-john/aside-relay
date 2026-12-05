@@ -159,13 +159,13 @@ test.describe('smoke', () => {
     await expect(page.getByRole('button', { name: 'Model, GPT-6 Luna · Low' })).toContainText('GPT-6 Luna');
   });
 
-  test('the mobile dock navigates from Home through Chats, Settings and Tabs', async ({ page }, testInfo) => {
-    test.skip(!isPhone(testInfo.project.name), 'The drawer footer only exists on phones.');
+  test('the drawer header navigates to Home, Settings and Tabs', async ({ page }, testInfo) => {
+    test.skip(!isPhone(testInfo.project.name), 'The drawer header nav only exists on phones.');
     await page.goto('/');
     await expect(page.getByRole('navigation', { name: 'App' })).toHaveCount(0);
     await openChats(page);
     const footer = page.getByRole('navigation', { name: 'App' });
-    await expect(footer.getByRole('button', { name: /^Chats/ })).toHaveAttribute('aria-current', 'page');
+    await expect(footer.getByRole('button', { name: /^Chats/ })).toHaveCount(0);
     await expect(footer.getByRole('button', { name: 'Home' })).toBeVisible();
     await footer.getByRole('button', { name: 'Settings' }).click();
     const settings = page.locator('[data-app-dialog][data-dialog-variant="page"]');
@@ -290,8 +290,8 @@ test.describe('edge cases', () => {
     await expect(browser.getByRole('heading', { name: 'Streaming documentation' })).toHaveCount(0);
   });
 
-  test('pinned chats show as cards on the phone Chats page', async ({ page }, testInfo) => {
-    test.skip(!isPhone(testInfo.project.name), 'Pinned cards are phone-only.');
+  test('pinned chats show as rows with a pin on the phone Chats page', async ({ page }, testInfo) => {
+    test.skip(!isPhone(testInfo.project.name), 'The Chats page is phone-only.');
     await page.goto('/');
     await openChats(page);
     const card = page.getByRole('dialog', { name: 'Conversation menu' }).locator('button[data-session-id="sessionalpha01"]');
