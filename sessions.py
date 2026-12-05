@@ -411,8 +411,9 @@ async def live_sessions() -> list[dict]:
         *args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
     )
     try:
-        out, _ = await asyncio.wait_for(proc.communicate(), timeout=15)
+        out, err = await asyncio.wait_for(proc.communicate(), timeout=15)
     except (TimeoutError, asyncio.CancelledError):
+        log.warning("aside session list timed out or was cancelled")
         if proc.returncode is None:
             try:
                 proc.kill()
@@ -421,6 +422,7 @@ async def live_sessions() -> list[dict]:
         await proc.communicate()
         raise
     if proc.returncode != 0:
+        log.warning("aside session list failed rc=%s err=%s", proc.returncode, err.decode("utf-8", "replace").strip()[:300])
         raise RuntimeError("Aside session list failed")
     text = out.decode("utf-8", "replace").strip()
     if text == "No sessions.":
