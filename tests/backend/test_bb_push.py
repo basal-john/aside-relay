@@ -126,7 +126,7 @@ class RunAlertTests(support.IsolatedBackendTest):
         self.native_call.side_effect = ConnectionError()
         messages = [{"role": "assistant", "seq": 0, "ts": run.started_at * 1000 - 1,
                      "blocks": [{"type": "text", "text": draft}]}]
-        with patch.object(server.sessions, "read_messages", return_value=(messages, 0)), \
+        with patch.object(server.sessions, "load_messages", new_callable=AsyncMock, return_value=(messages, 0)), \
                 self.assertLogs("aside-relay", "WARNING"):
             await self.hub.watch_run(run)
         self.assertEqual(self.deliveries(), [("Needs you: New response", "A draft is ready for approval.")])
@@ -215,7 +215,7 @@ class RunAlertTests(support.IsolatedBackendTest):
     async def test_missing_answer_and_token_like_preview_words(self):
         """Only answer text can supply a Done preview, and token words are removed before truncation."""
         run = self.run_record("", output="private CLI diagnostics")
-        with patch.object(server.sessions, "read_messages", return_value=([], 0)):
+        with patch.object(server.sessions, "load_messages", new_callable=AsyncMock, return_value=([], 0)):
             await self.hub.watch_run(run)
         self.assertEqual(self.deliveries(), [("Done: Travel", "Finished")])
         for token in ("0123456789abcdef01234567", "ghp_abc", "sk-abc", "xoxb-abc"):

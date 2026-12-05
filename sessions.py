@@ -306,6 +306,56 @@ def read_messages(session_id: str, *, tail: int | None = None) -> tuple[list[dic
     return msgs, offset
 
 
+def _has_jsonl(session_id: str) -> bool:
+    d = session_dir(session_id)
+    return d is not None and (d / "messages.jsonl").exists()
+
+
+async def _daemon_transcript(session_id: str) -> list | None:
+    """Aside 2.0 keeps transcripts in bayside.sqlite; read them through the daemon."""
+    try:
+        data = await daemon.call("sessions.messages", {"accountId": ACCOUNT_ID, "sessionId": session_id})
+    except Exception:
+        log.debug("daemon transcript read failed session=%s", session_id, exc_info=True)
+        return None
+    return data if isinstance(data, list) else None
+
+
+def _normalize_entries(entries: list, start: int = 0) -> list[dict]:
+    out: list[dict] = []
+    for seq in range(start, len(entries)):
+        obj = entries[seq]
+        if isinstance(obj, dict):
+            m = normalize(obj, seq)
+            if m:
+                out.append(m)
+    return out
+
+
+async def load_messages(session_id: str, *, tail: int | None = None) -> tuple[list[dict], int]:
+    """Read from messages.jsonl when it exists, otherwise from the daemon transcript."""
+    if _has_jsonl(session_id):
+        return await asyncio.to_thread(read_messages, session_id, tail=tail)
+    entries = await _daemon_transcript(session_id)
+    msgs = _normalize_entries(entries) if entries else []
+    if tail:
+        msgs = msgs[-tail:]
+    return msgs, 0
+
+
+async def _tail_daemon(session_id: str, start_seq: int) -> AsyncIterator[dict]:
+    cursor = start_seq
+    while True:
+        entries = await _daemon_transcript(session_id)
+        if entries is not None:
+            if len(entries) < cursor:
+                cursor = len(entries)
+            for m in _normalize_entries(entries, cursor):
+                yield m
+            cursor = len(entries)
+        await asyncio.sleep(config.JSONL_POLL_SEC * 3)
+
+
 async def tail_messages(session_id: str, start_offset: int = 0,
                         start_seq: int = 0) -> AsyncIterator[dict]:
     """messages.jsonl 에 새로 붙는 줄을 정규화해서 흘려보낸다."""
@@ -314,7 +364,9 @@ async def tail_messages(session_id: str, start_offset: int = 0,
     while d is None and time.time() < deadline:
         await asyncio.sleep(0.3)
         d = session_dir(session_id)
-    if d is None:
+    if d is None or not (d / "messages.jsonl").exists():
+        async for m in _tail_daemon(session_id, start_seq):
+            yield m
         return
     f = d / "messages.jsonl"
     offset, seq, buf = start_offset, start_seq, b""

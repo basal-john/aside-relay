@@ -670,7 +670,7 @@ async def api_delete_session(session_id: str):
 
 @app.get("/api/sessions/{session_id}/messages", dependencies=[Auth])
 async def api_messages(session_id: str, tail: int = Query(400, ge=1, le=5000)):
-    msgs, offset = sessions.read_messages(session_id, tail=tail)
+    msgs, offset = await sessions.load_messages(session_id, tail=tail)
     return {
         "sessionId": session_id,
         "messages": msgs,
@@ -1072,7 +1072,7 @@ class Hub:
             self._subs.setdefault(session_id, set()).add(ws)
             task = self._tasks.get(session_id)
             if task and not task.done():
-                messages, offset = await asyncio.to_thread(sessions.read_messages, session_id)
+                messages, offset = await sessions.load_messages(session_id)
                 try:
                     for message in messages:
                         if message["seq"] >= from_seq:
@@ -1245,7 +1245,7 @@ class Hub:
             snapshot = run.stream_snapshot
             text = sessions.rewrite_local_paths(snapshot["text"]) if snapshot and snapshot.get("done") is True else ""
             if not text:
-                messages, _offset = await asyncio.to_thread(sessions.read_messages, session_id)
+                messages, _offset = await sessions.load_messages(session_id)
                 text = next(("\n".join(block["text"] for block in message["blocks"] if block["type"] == "text")
                              for message in reversed(messages)
                              if message["role"] == "assistant" and message["seq"] >= run.canonical_start_seq
@@ -1347,7 +1347,7 @@ async def _start_followup(session_id: str, item: dict, *, allow_paused: bool = F
     if not prompt:
         return False
     next_seq, expected_text = await _ensure_acceptance_marker(session_id, item, prompt)
-    if _has_user_message(session_id, next_seq, expected_text):
+    if await _has_user_message(session_id, next_seq, expected_text):
         return True
     async with followup_queue.launch(session_id, allow_paused=allow_paused):
         await asyncio.to_thread(daemondb.ensure_alive, session_id)
@@ -1371,7 +1371,7 @@ async def _ensure_acceptance_marker(session_id: str, item: dict,
     next_seq = item.get("acceptanceSeq")
     if isinstance(next_seq, int):
         return next_seq, expected_text
-    messages, _offset = sessions.read_messages(session_id)
+    messages, _offset = await sessions.load_messages(session_id)
     next_seq = messages[-1]["seq"] + 1 if messages else 0
     item_id = item.get("id")
     if isinstance(item_id, str):
@@ -1381,8 +1381,8 @@ async def _ensure_acceptance_marker(session_id: str, item: dict,
     return next_seq, expected_text
 
 
-def _has_user_message(session_id: str, next_seq: int, expected_text: str) -> bool:
-    messages, _offset = sessions.read_messages(session_id)
+async def _has_user_message(session_id: str, next_seq: int, expected_text: str) -> bool:
+    messages, _offset = await sessions.load_messages(session_id)
     return any(
         message.get("role") == "user" and message.get("seq", -1) >= next_seq
         and "".join(block.get("text", "") for block in message.get("blocks", [])
@@ -1395,7 +1395,7 @@ async def _wait_for_user_message(session_id: str, next_seq: int, expected_text: 
                                  run: "runner.Run") -> bool:
     while True:
         try:
-            if _has_user_message(session_id, next_seq, expected_text):
+            if await _has_user_message(session_id, next_seq, expected_text):
                 return True
         except OSError:
             pass
@@ -1404,7 +1404,7 @@ async def _wait_for_user_message(session_id: str, next_seq: int, expected_text: 
         await asyncio.sleep(0.1)
     await asyncio.sleep(config.JSONL_POLL_SEC * 3)
     try:
-        if _has_user_message(session_id, next_seq, expected_text):
+        if await _has_user_message(session_id, next_seq, expected_text):
             return True
     except OSError:
         pass
@@ -1710,8 +1710,8 @@ async def _handle_ws(ws: WebSocket, msg: dict) -> None:
         # 데몬이 퍼지한 세션이면(재시작으로 잊음) 레지스트리 행을 재삽입해 되살린다.
         try:
             await asyncio.to_thread(daemondb.ensure_alive, sid)
-            _msgs, offset = sessions.read_messages(sid)
-            await hub.subscribe(ws, sid, len(_msgs), offset)
+            _msgs, offset = await sessions.load_messages(sid)
+            await hub.subscribe(ws, sid, _msgs[-1]["seq"] + 1 if _msgs else 0, offset)
             run = await runner.continue_run(sid, prompt)
         except Exception as exc:
             log.exception("websocket conversation continue failed session=%s", sid)

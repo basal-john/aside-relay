@@ -655,7 +655,7 @@ async def _resume_run(session_id: str, prompt: str | None) -> Run:
             args.append(prompt)
         try:
             await repair_browser_binding(session_id)
-            messages, _offset = await asyncio.to_thread(sessions.read_messages, session_id)
+            messages, _offset = await sessions.load_messages(session_id)
             next_seq = messages[-1]["seq"] + 1 if messages else 0
             proc, master = await _spawn(args)
         except (Exception, asyncio.CancelledError):
