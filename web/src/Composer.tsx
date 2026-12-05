@@ -35,8 +35,8 @@ const MAX_DRAFT_HEIGHT = 160;
 
 export type ComposerHandle = { attachTab: (tab: BrowserTab) => void };
 
-export function Composer({ ref, chat, modelSelection, starter, onChooseModel, onBrowser, draft, setDraft, revision, notify, textSize, uiFont, isKeyboardOpen, runOptions, onNewChat, onConfirmClear }: {
-  chat: UseChat; modelSelection: ReturnType<typeof useModelSelection>; starter?: Starter; ref?: Ref<ComposerHandle>; onChooseModel: () => void; onBrowser: () => void; draft: string; setDraft: (value: string) => void; revision: number; notify: (text: string, kind?: 'error' | 'success') => void; textSize: number; uiFont: string; isKeyboardOpen: boolean; runOptions?: RunOptions; onNewChat: () => void; onConfirmClear: () => void;
+export function Composer({ ref, chat, modelSelection, starter, onChooseModel, onBrowser, draft, setDraft, revision, notify, textSize, uiFont, isKeyboardOpen, runOptions, projectName, onNewChat, onConfirmClear }: {
+  projectName?: string; chat: UseChat; modelSelection: ReturnType<typeof useModelSelection>; starter?: Starter; ref?: Ref<ComposerHandle>; onChooseModel: () => void; onBrowser: () => void; draft: string; setDraft: (value: string) => void; revision: number; notify: (text: string, kind?: 'error' | 'success') => void; textSize: number; uiFont: string; isKeyboardOpen: boolean; runOptions?: RunOptions; onNewChat: () => void; onConfirmClear: () => void;
 }) {
   const input = useRef<HTMLTextAreaElement>(null);
   const footerRef = useRef<HTMLElement>(null);
@@ -371,7 +371,7 @@ export function Composer({ ref, chat, modelSelection, starter, onChooseModel, on
         </button>
         <UsageBadge chat={chat} provider={modelSelection.current?.provider} modelId={modelSelection.current?.modelId} modelName={modelName(modelSelection)} /></>}
       </div>
-      <textarea ref={input} id="draft" aria-label="Message" placeholder={chat.authError ? 'Connect in Settings' : chat.sessionId || chat.isRunning ? 'Follow up…' : 'Message Aside…'} rows={1} value={draft} disabled={!chat.isReady || chat.isOpening || !!chat.authError} {...stylex.props(styles.input, isExpanded && styles.expandedInput)} onChange={event => { draftRef.current = event.target.value; setDraft(event.target.value); setCursor(event.target.selectionStart); }} onSelect={event => setCursor(event.currentTarget.selectionStart)} onClick={event => setCursor(event.currentTarget.selectionStart)} onKeyUp={event => setCursor(event.currentTarget.selectionStart)} onPaste={event => { const files = [...event.clipboardData.files]; if (files.length) { event.preventDefault(); void addFiles(files); } }} onKeyDown={event => {
+      <textarea ref={input} id="draft" aria-label="Message" placeholder={chat.authError ? 'Connect in Settings' : chat.sessionId || chat.isRunning ? 'Follow up…' : runOptions?.projectId && projectName ? `Message Aside in ${projectName}…` : 'Message Aside…'} rows={1} value={draft} disabled={!chat.isReady || chat.isOpening || !!chat.authError} {...stylex.props(styles.input, isExpanded && styles.expandedInput)} onChange={event => { draftRef.current = event.target.value; setDraft(event.target.value); setCursor(event.target.selectionStart); }} onSelect={event => setCursor(event.currentTarget.selectionStart)} onClick={event => setCursor(event.currentTarget.selectionStart)} onKeyUp={event => setCursor(event.currentTarget.selectionStart)} onPaste={event => { const files = [...event.clipboardData.files]; if (files.length) { event.preventDefault(); void addFiles(files); } }} onKeyDown={event => {
         if (slashOpen && slashItems.length) {
           if (event.key === 'ArrowDown') { event.preventDefault(); setSlashIndex(index => (index + 1) % slashItems.length); return; }
           if (event.key === 'ArrowUp') { event.preventDefault(); setSlashIndex(index => (index - 1 + slashItems.length) % slashItems.length); return; }

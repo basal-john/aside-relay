@@ -88,6 +88,32 @@ class RunnerTests(support.IsolatedBackendTest):
         self.assertEqual(self.native_call.await_args_list[-1].args[0], "sessions.delete")
         self.assertEqual(self.native_call.await_args_list[-1].args[1]["sessionId"], SESSION_ID)
 
+    async def test_delete_confirms_without_a_terminal(self):
+        directory = runner.config.SESSIONS_DIR / f"2026-12-05_{SESSION_ID}"
+        directory.mkdir(parents=True)
+        proc = AsyncMock(returncode=0)
+        spawn = AsyncMock(return_value=proc)
+        with patch("runner.sessions.session_dir", return_value=directory), \
+                patch("runner.asyncio.create_subprocess_exec", new=spawn), \
+                patch("runner._communicate", new=AsyncMock(return_value=(b"Deleted", b""))):
+            self.assertTrue(await runner.delete_session(SESSION_ID))
+        self.assertIn("--yes", spawn.await_args.args)
+        self.assertFalse(directory.exists())
+
+    async def test_delete_succeeds_when_aside_already_removed_the_folder(self):
+        directory = runner.config.SESSIONS_DIR / f"2026-12-05_{SESSION_ID}"
+        directory.mkdir(parents=True)
+        proc = AsyncMock(returncode=0)
+
+        async def communicate(*_args, **_kwargs):
+            directory.rmdir()
+            return b"Deleted", b""
+
+        with patch("runner.sessions.session_dir", return_value=directory), \
+                patch("runner.asyncio.create_subprocess_exec", new=AsyncMock(return_value=proc)), \
+                patch("runner._communicate", new=communicate):
+            self.assertTrue(await runner.delete_session(SESSION_ID))
+
     async def test_remote_native_start_is_rejected_before_native_calls(self):
         with self.assertRaisesRegex(ValueError, "local host"):
             await runner._start_native_run(

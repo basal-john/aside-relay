@@ -4,7 +4,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNo
 import * as stylex from '@stylexjs/stylex';
 import { motion, useReducedMotion } from 'motion/react';
 import { Virtuoso } from 'react-virtuoso';
-import { Archive, ArrowDownUp, Ban, ChevronRight, Ellipsis, EyeOff, Grid2X2, List, PanelLeft, Pin, PinOff, Plus, Search, Settings2, SquarePen, Trash2, X } from 'lucide-react';
+import { Archive, ArrowDownUp, Ban, ChevronLeft, ChevronRight, Ellipsis, EyeOff, Folder, Grid2X2, List, PanelLeft, Pin, PinOff, Plus, Search, Settings2, SquarePen, Trash2, X } from 'lucide-react';
 import type { ChatSession, SessionSettings, UseChat } from './types';
 import type { SessionMenuTarget } from './SessionMenu';
 import { tokens } from './tokens.stylex';
@@ -22,8 +22,8 @@ type SidebarSession = ChatSession & { archived?: boolean; projectId?: string; st
 type SidebarRow = { kind: 'heading'; group: string } | { kind: 'session'; session: SidebarSession } | { kind: 'pins'; sessions: SidebarSession[] } | { kind: 'more' };
 const SWIPE_ACTION_WIDTH = 74;
 
-export function Sidebar({ chat, isDrawer, onClose, onNew, onNewIncognito, onOpen, onSettings, onBrowser, onMenu, onDelete }: {
-  chat: UseChat; isDrawer?: boolean; onClose?: () => void; onNew: () => void; onNewIncognito?: () => void; onOpen: (id: string) => void; onSettings: () => void; onBrowser: () => void; onMenu: (target: SessionMenuTarget) => void; onDelete?: (session: { id: string; title: string }) => void;
+export function Sidebar({ chat, isDrawer, onClose, onNew, onNewIncognito, onNewProjectChat, onOpen, onSettings, onBrowser, onMenu, onDelete }: {
+  chat: UseChat; isDrawer?: boolean; onClose?: () => void; onNew: () => void; onNewIncognito?: () => void; onNewProjectChat?: (project: { id: string; name: string }) => void; onOpen: (id: string) => void; onSettings: () => void; onBrowser: () => void; onMenu: (target: SessionMenuTarget) => void; onDelete?: (session: { id: string; title: string }) => void;
 }) {
   const shouldReduceMotion = useReducedMotion();
   const isPhone = useIsPhone();
@@ -71,7 +71,9 @@ export function Sidebar({ chat, isDrawer, onClose, onNew, onNewIncognito, onOpen
   nativeSessionsRef.current = nativeSessions;
   const activeQuery = nativeQueryKey({ view, sort, projectId, status: statusFilter, query: chat.searchQuery });
   activeQueryRef.current = activeQuery;
-  const isExpanded = isShowingAll || !!chat.searchQuery.trim();
+  const isExpanded = isShowingAll || !!projectId || !!chat.searchQuery.trim();
+  const selectedProject = projects.find(project => project.id === projectId);
+  const isProjectView = !!projectId && !isShowingAll && !chat.searchQuery.trim();
   const pinnedSessions = chat.sessions.filter(session => !session.archived && session.isPinned);
   const recentSessions = chat.sessions.filter(session => !session.archived && !session.isPinned);
   const chatSessionsRevision = chat.sessions.map(session => `${session.id}:${session.status}:${Number(session.unread)}:${session.mtime}`).join('|');
@@ -128,11 +130,11 @@ export function Sidebar({ chat, isDrawer, onClose, onNew, onNewIncognito, onOpen
     return () => window.removeEventListener(SESSION_CHANGE_EVENT, refresh);
   }, []);
   useEffect(() => {
-    if (!isShowingAll) return;
+    if (!chat.isReady || chat.authError) return;
     const controller = new AbortController();
     void chat.request('/api/native/projects', { cache: 'no-store', signal: controller.signal }).then(response => response.json()).then(value => { if (!controller.signal.aborted) setProjects(parseProjects(value).filter(project => !project.archivedAt)); }).catch(() => undefined);
     return () => controller.abort();
-  }, [chat.request, isShowingAll]);
+  }, [chat.request, chat.isReady, chat.authError, isShowingAll, refreshRevision]);
   const visibleSessions: SidebarSession[] = isExpanded ? nativeSessions.filter(session => !!session.archived === (view === 'archived')) : [...pinnedSessions, ...recentSessions.slice(0, recentLimit)];
   const press = useRef<{ x: number; y: number; timer: ReturnType<typeof setTimeout> } | undefined>(undefined);
   const hasLongPressed = useRef(false);
@@ -209,6 +211,14 @@ export function Sidebar({ chat, isDrawer, onClose, onNew, onNewIncognito, onOpen
       <div {...stylex.props(styles.newChatRow)}><button {...stylex.props(styles.newChat)} onClick={onNew}><Plus size={20} strokeWidth={ICON_STROKE} />New chat</button>{onNewIncognito && <IconButton label="New incognito chat" onClick={onNewIncognito}><EyeOff size={19} strokeWidth={ICON_STROKE} /></IconButton>}</div>
     </>}
     <div {...stylex.props(styles.search, isPage && styles.pageSearch)}><Search size={17} strokeWidth={ICON_STROKE} /><input aria-label="Search conversations" placeholder="Search" value={chat.searchQuery} onChange={event => chat.setSearchQuery(event.target.value)} {...stylex.props(styles.searchInput)} />{chat.searchQuery && <button {...stylex.props(styles.clear)} aria-label="Clear search" onClick={() => chat.setSearchQuery('')}><X size={16} /></button>}</div>
+    {!isShowingAll && !chat.searchQuery.trim() && (isProjectView ? <div {...stylex.props(styles.projectBar)}>
+      <button type="button" {...stylex.props(styles.projectBack)} aria-label="All chats" onClick={() => setProjectId('')}><ChevronLeft size={18} strokeWidth={ICON_STROKE} aria-hidden="true" /></button>
+      <span {...stylex.props(styles.projectTitle)}><Folder size={16} strokeWidth={ICON_STROKE} aria-hidden="true" /><span {...stylex.props(styles.projectName)}>{selectedProject?.name ?? 'Project'}</span></span>
+      {onNewProjectChat && <IconButton label={'New chat in ' + (selectedProject?.name ?? 'project')} onClick={() => onNewProjectChat({ id: projectId, name: selectedProject?.name ?? '' })}><SquarePen size={18} strokeWidth={ICON_STROKE} /></IconButton>}
+    </div> : projects.length > 0 && <nav aria-label="Projects" {...stylex.props(styles.projectStrip)}>
+      <h2 {...stylex.props(styles.projectHeading)}>Projects</h2>
+      <div {...stylex.props(styles.projectChips)}>{projects.map(project => <button key={project.id} type="button" {...stylex.props(styles.projectChip)} onClick={() => { setView('active'); setStatusFilter(''); setProjectId(project.id); }}><Folder size={15} strokeWidth={ICON_STROKE} aria-hidden="true" /><span {...stylex.props(styles.projectName)}>{project.name}</span></button>)}</div>
+    </nav>)}
     {isShowingAll && <div {...stylex.props(styles.controls)}>
       <div {...stylex.props(styles.segment)}><button type="button" aria-pressed={view === 'active'} {...stylex.props(styles.control, view === 'active' && styles.activeControl)} onClick={() => setView('active')}>Chats</button><button type="button" aria-pressed={view === 'archived'} {...stylex.props(styles.control, view === 'archived' && styles.activeControl)} onClick={() => setView('archived')}><span>Archive</span></button></div>
       <select aria-label="Filter by project" value={projectId} {...stylex.props(styles.projectFilter)} onChange={event => setProjectId(event.target.value)}><option value="">All projects</option>{projects.map(project => <option key={project.id} value={project.id}>{project.name}</option>)}</select>
@@ -237,9 +247,9 @@ export function Sidebar({ chat, isDrawer, onClose, onNew, onNewIncognito, onOpen
           ...(onDelete && !isRunning ? [{ label: 'Delete', color: tokens.swipeActionStrong, icon: <Trash2 size={18} strokeWidth={ICON_STROKE} />, onSelect: () => { setSwipedId(undefined); onDelete({ id: session.id, title: session.title || 'Untitled conversation' }); } }] : []),
         ]}>{rowContent}</SwipeRow>;
       }} />}
-      {!rows.length && <p role="status" {...stylex.props(styles.empty)}>{isLoadingNative ? 'Loading conversations…' : nativeError ? 'Could not load conversations.' : chat.isLoadingSessions ? 'Loading conversations…' : chat.authError ? 'Connect in Settings to see your conversations.' : chat.searchQuery ? 'No matching conversations' : view === 'archived' ? 'No archived conversations.' : 'Your conversations will appear here.'}</p>}
+      {!rows.length && <p role="status" {...stylex.props(styles.empty)}>{isLoadingNative ? 'Loading conversations…' : nativeError ? 'Could not load conversations.' : chat.isLoadingSessions ? 'Loading conversations…' : chat.authError ? 'Connect in Settings to see your conversations.' : chat.searchQuery ? 'No matching conversations' : isProjectView ? 'No chats in this project yet.' : view === 'archived' ? 'No archived conversations.' : 'Your conversations will appear here.'}</p>}
     </div>
-    {(!chat.searchQuery.trim() && (isShowingAll || recentSessions.length > recentLimit || chat.hasMore) ) && (isPage ? <button type="button" {...stylex.props(styles.pageShowAll)} aria-expanded={isShowingAll} onClick={() => { setShowingAll(current => !current); setView('active'); setProjectId(''); setStatusFilter(''); }}>{isShowingAll ? 'Show recent' : 'Show all'}<ChevronRight size={16} aria-hidden="true" /></button> : <Button {...stylex.props(styles.showAll)} aria-expanded={isShowingAll} onClick={() => { setShowingAll(current => !current); setView('active'); setProjectId(''); setStatusFilter(''); }}>{isShowingAll ? 'Show recent' : 'Show all'}<ChevronRight size={16} aria-hidden="true" /></Button>)}
+    {(!chat.searchQuery.trim() && !isProjectView && (isShowingAll || recentSessions.length > recentLimit || chat.hasMore) ) && (isPage ? <button type="button" {...stylex.props(styles.pageShowAll)} aria-expanded={isShowingAll} onClick={() => { setShowingAll(current => !current); setView('active'); setProjectId(''); setStatusFilter(''); }}>{isShowingAll ? 'Show recent' : 'Show all'}<ChevronRight size={16} aria-hidden="true" /></button> : <Button {...stylex.props(styles.showAll)} aria-expanded={isShowingAll} onClick={() => { setShowingAll(current => !current); setView('active'); setProjectId(''); setStatusFilter(''); }}>{isShowingAll ? 'Show recent' : 'Show all'}<ChevronRight size={16} aria-hidden="true" /></Button>)}
     {isPage ? <TabBar /> : <div {...stylex.props(styles.bottom)}><button {...stylex.props(styles.nav)} onClick={onBrowser}><BrowserIcon size={19} />Browser</button><button {...stylex.props(styles.nav)} onClick={onSettings}><Settings2 size={19} strokeWidth={ICON_STROKE} />Settings<span {...stylex.props(styles.connection, chat.isConnected && styles.connected)} role="img" aria-label={chat.isConnected ? 'Connected' : 'Disconnected'} /></button></div>}
   </aside>;
 }
@@ -400,6 +410,14 @@ const styles = stylex.create({
   segment: { display: 'flex', minWidth: 0, flexBasis: '100%', padding: 2, borderRadius: 12, backgroundColor: tokens.canvas },
   control: { minHeight: 44, flex: 1, minWidth: 0, padding: '0 8px', borderWidth: 0, borderRadius: 10, color: tokens.muted, backgroundColor: 'transparent', fontSize: '0.75rem' },
   activeControl: { color: tokens.text, backgroundColor: tokens.hover },
+  projectStrip: { flexShrink: 0, padding: '0 0 8px' },
+  projectHeading: { margin: 0, padding: '2px 22px 6px', fontSize: '.75rem', fontWeight: 600, color: tokens.muted },
+  projectChips: { display: 'flex', gap: 8, overflowX: 'auto', padding: '0 16px 2px', scrollbarWidth: 'none' },
+  projectChip: { display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0, maxWidth: 220, minHeight: 40, padding: '0 14px', borderWidth: 1, borderStyle: 'solid', borderColor: tokens.border, borderRadius: 999, backgroundColor: { default: tokens.canvas, ':hover': tokens.hover }, color: tokens.text, fontFamily: tokens.font, fontSize: '.875rem', fontWeight: 550 },
+  projectBar: { display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0, padding: '0 10px 8px' },
+  projectBack: { display: 'grid', placeItems: 'center', width: 44, height: 44, flexShrink: 0, borderWidth: 0, borderRadius: 12, backgroundColor: { default: 'transparent', ':hover': tokens.hover }, color: tokens.text },
+  projectTitle: { display: 'flex', alignItems: 'center', gap: 8, flex: 1, minWidth: 0, fontSize: '1rem', fontWeight: 650 },
+  projectName: { minWidth: 0, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' },
   projectFilter: { flex: 1, minWidth: 0, height: 44, padding: '0 8px', borderWidth: 1, borderStyle: 'solid', borderColor: tokens.border, borderRadius: 10, backgroundColor: tokens.canvas, color: tokens.text, fontFamily: tokens.font, fontSize: '0.75rem' },
   group: { minHeight: 50, margin: 0, padding: '20px 12px 7px', fontSize: '0.75rem', color: tokens.muted, fontWeight: 500 },
   session: { display: 'flex', alignItems: 'center', minWidth: 0, borderRadius: 12, marginBottom: 2, backgroundColor: { default: 'transparent', ':hover': tokens.hover } },

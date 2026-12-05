@@ -85,6 +85,7 @@ export function App() {
   const [panel, setPanel] = useState<Panel | undefined>(() => panelsByPath[location.pathname]);
   const [filesSessionId, setFilesSessionId] = useState<string | undefined>(() => new URLSearchParams(location.search).get('session') ?? undefined);
   const [runOptions, setRunOptions] = useState<RunOptions>();
+  const [projectName, setProjectName] = useState<string>();
   const [workspaceState, setWorkspaceState] = useState<SessionWorkspaceState>();
   const [sidechat, setSidechat] = useState<{ messageId: string; text: string }>();
   const [sidechatPrompt, setSidechatPrompt] = useState('');
@@ -130,7 +131,7 @@ export function App() {
     ? currentSession.title : promptTitle(firstPrompt) || promptTitle(currentSession?.lastPrompt) || (chat.sessionId ? 'Conversation' : 'New chat');
   const hasSessionMenu = !!chat.sessionId && !chat.authError;
   const hasConversation = !!(chat.sessionId || chat.messages.length || chat.pendingPrompt !== undefined || chat.isRunning || chat.liveAssistant?.text);
-  const headerStatus = runOptions?.mode === 'incognito' && !chat.sessionId ? 'Incognito' : workspaceState && workspaceState.sessionId === chat.sessionId && workspaceState.suspension ? workspaceState.suspension.title : !chat.isRunning && workspaceState?.sessionId === chat.sessionId && workspaceState?.status === 'errored' ? 'Task failed' : '';
+  const headerStatus = runOptions?.mode === 'incognito' && !chat.sessionId ? 'Incognito' : runOptions?.projectId && !chat.sessionId && projectName ? projectName : workspaceState && workspaceState.sessionId === chat.sessionId && workspaceState.suspension ? workspaceState.suspension.title : !chat.isRunning && workspaceState?.sessionId === chat.sessionId && workspaceState?.status === 'errored' ? 'Task failed' : '';
   const toasts = [...chat.toasts, ...localToasts].sort((first, second) => first.createdAt - second.createdAt);
 
   function changeAtBottom(isAtBottom: boolean) { setCanJump(!isAtBottom); }
@@ -225,7 +226,7 @@ export function App() {
     window.addEventListener('hashchange', openSharedPrompt);
     return () => window.removeEventListener('hashchange', openSharedPrompt);
   }, []);
-  function newChat() { chat.newChat(); setRunOptions(undefined); setStarter(undefined); setDraft(''); setRevision(value => value + 1); setDrawer(false); setMenuSession(undefined); changeAtBottom(true); }
+  function newChat() { chat.newChat(); setRunOptions(undefined); setProjectName(undefined); setStarter(undefined); setDraft(''); setRevision(value => value + 1); setDrawer(false); setMenuSession(undefined); changeAtBottom(true); }
   async function clearChatMessages() {
     if (!chat.sessionId || isClearing) return;
     setClearing(true);
@@ -240,7 +241,8 @@ export function App() {
     finally { setClearing(false); }
   }
   function newIncognitoChat() { newChat(); setRunOptions({ mode: 'incognito' }); }
-  function openSession(id: string) { void chat.openSession(id); setRunOptions(undefined); setStarter(undefined); setDraft(''); setRevision(value => value + 1); setDrawer(false); setMenuSession(undefined); changeAtBottom(true); }
+  function newProjectChat(project: { id: string; name: string }) { newChat(); setRunOptions({ projectId: project.id }); setProjectName(project.name || undefined); }
+  function openSession(id: string) { void chat.openSession(id); setRunOptions(undefined); setProjectName(undefined); setStarter(undefined); setDraft(''); setRevision(value => value + 1); setDrawer(false); setMenuSession(undefined); changeAtBottom(true); }
   function openPanel(next: Panel, targetId?: string) {
     const sessionId = targetId ?? chat.sessionId;
     const path = next === 'browser' ? '/tabs' : next === 'files' && sessionId ? '/files?session=' + encodeURIComponent(sessionId) : '/' + next;
@@ -491,7 +493,7 @@ export function App() {
   }, []);
 
   return <MotionConfig reducedMotion="user"><div ref={viewportRef} {...stylex.props(styles.app)}><DialogBackdropReset />
-    <div {...stylex.props(styles.desktopSidebar)}><Sidebar chat={chat} onNew={newChat} onNewIncognito={newIncognitoChat} onOpen={openSession} onSettings={() => openPanel('settings')} onBrowser={() => openPanel('browser')} onMenu={setMenuSession} /></div>
+    <div {...stylex.props(styles.desktopSidebar)}><Sidebar chat={chat} onNew={newChat} onNewIncognito={newIncognitoChat} onNewProjectChat={newProjectChat} onOpen={openSession} onSettings={() => openPanel('settings')} onBrowser={() => openPanel('browser')} onMenu={setMenuSession} /></div>
     <main aria-label="Chat" data-chat-main="" data-chat-view={hasConversation ? 'conversation' : 'start'} {...stylex.props(styles.main)}>
       <div className="sr-only" role="status" aria-atomic="true">{announcement}</div>
       <header ref={headerRef} id="header" {...stylex.props(styles.header, hasSessionMenu && styles.conversationHeader)}>
@@ -531,9 +533,9 @@ export function App() {
         {!isPhone && chat.sessionId && chat.isReady && !chat.isOpening && !chat.authError && <BrowserLive key={chat.sessionId} sessionId={chat.sessionId} request={chat.request} isBrowserOpen={panel === 'browser'} isVisible={!panel && !isDrawer && !menuSession && !deleteTarget && !zoom} onOpen={targetId => openPanel('browser', targetId)} />}
       </div>
       {chat.isReady && !chat.isOpening && !chat.authError && <SessionWorkspace chat={chat} notify={notify} onOpenSession={openSession} onOutputs={() => openPanel('files')} onStateChange={setWorkspaceState} />}
-      <Composer ref={composerRef} onChooseModel={chooseModel} runOptions={runOptions} chat={chat} modelSelection={modelSelection} starter={starter} onBrowser={() => openPanel('browser')} draft={draft} setDraft={setDraft} revision={revision} notify={notify} textSize={textSize} uiFont={appearance.uiFont} isKeyboardOpen={isKeyboardOpen} onNewChat={newChat} onConfirmClear={() => setClearConfirm(true)} />
+      <Composer ref={composerRef} onChooseModel={chooseModel} runOptions={runOptions} projectName={projectName} chat={chat} modelSelection={modelSelection} starter={starter} onBrowser={() => openPanel('browser')} draft={draft} setDraft={setDraft} revision={revision} notify={notify} textSize={textSize} uiFont={appearance.uiFont} isKeyboardOpen={isKeyboardOpen} onNewChat={newChat} onConfirmClear={() => setClearConfirm(true)} />
     </main>
-    <TabContext.Provider value={isPhone && (isDrawer || panel === 'browser' || panel === 'settings') ? dock : undefined}><AnimatePresence>{isDrawer && <Drawer key="drawer" instantRef={drawerInstantRef} onClose={() => { drawerInstantRef.current = false; setMenuSession(undefined); setDrawer(false); }}><Sidebar chat={chat} isDrawer onClose={() => { drawerInstantRef.current = false; setMenuSession(undefined); setDrawer(false); }} onNew={newChat} onNewIncognito={newIncognitoChat} onOpen={openSession} onSettings={() => openPanel('settings')} onBrowser={() => openPanel('browser')} onMenu={setMenuSession} onDelete={setDeleteTarget} /></Drawer>}</AnimatePresence>
+    <TabContext.Provider value={isPhone && (isDrawer || panel === 'browser' || panel === 'settings') ? dock : undefined}><AnimatePresence>{isDrawer && <Drawer key="drawer" instantRef={drawerInstantRef} onClose={() => { drawerInstantRef.current = false; setMenuSession(undefined); setDrawer(false); }}><Sidebar chat={chat} isDrawer onClose={() => { drawerInstantRef.current = false; setMenuSession(undefined); setDrawer(false); }} onNew={newChat} onNewIncognito={newIncognitoChat} onNewProjectChat={newProjectChat} onOpen={openSession} onSettings={() => openPanel('settings')} onBrowser={() => openPanel('browser')} onMenu={setMenuSession} onDelete={setDeleteTarget} /></Drawer>}</AnimatePresence>
     <AnimatePresence>{panel === 'settings' ? <Dialog key="settings" title="Settings" headerMeta={<span role="status" {...stylex.props(styles.drawerMacStatus)}><span aria-hidden="true" {...stylex.props(styles.drawerMacDot, chat.isConnected && styles.drawerMacDotOn)} />{chat.isConnected ? 'Mac' : 'Mac offline'}</span>} onClose={closePanel}><Settings userPhoto={userPhoto} onUserPhotoChange={setUserPhoto} chat={chat} notifications={notifications} notify={notify} isDarkMode={theme === 'dark'} themeMode={themeMode} onThemeModeChange={changeThemeMode} appearance={appearance} onAppearanceChange={changeAppearance} textSize={textSize} onTextSizeChange={changeTextSize} onWorkspace={() => openPanel('workspace')} /></Dialog> : panel === 'browser' ? <Sheet key={`browser:${chat.sessionId ?? "new"}:${browserTarget ?? "all"}`} title="Browser" isWide isFullWidth={isBrowserDetail} onClose={closePanel}><BrowserPanel onCountChange={setBrowserCount} onDetailChange={setBrowserDetail} headerMeta={<span role="status" {...stylex.props(styles.drawerMacStatus)}><span aria-hidden="true" {...stylex.props(styles.drawerMacDot, chat.isConnected && styles.drawerMacDotOn)} />{chat.isConnected ? 'Mac' : 'Mac offline'}</span>} initialTargetId={browserTarget} sessionId={chat.sessionId} request={chat.request} notify={notify} onClose={closePanel} onStart={prompt => { closePanel();  if (!chat.sessionId) newChat(); setDraft(prompt); }} /></Sheet> : panel === 'workspace' ? <Suspense key="workspace" fallback={<Dialog title="Workspace & preferences" onClose={closePanel}><DialogDescription>Loading workspace…</DialogDescription></Dialog>}><Workspace chat={chat} notify={notify} onClose={closePanel} onOpenSession={id => { closePanel(); openSession(id); }} onNewProjectChat={projectId => { closePanel(); newChat(); setRunOptions({ projectId }); }} /></Suspense> : panel === 'files' && effectiveFilesSessionId ? <Suspense key={effectiveFilesSessionId} fallback={<Dialog title="Files & outputs" onClose={closePanel}><DialogDescription>Loading files…</DialogDescription></Dialog>}><Artifacts sessionId={effectiveFilesSessionId} request={chat.request} notify={notify} onZoom={setZoom} onClose={closePanel} /></Suspense> : undefined}</AnimatePresence>
     </TabContext.Provider>
     {menuSession && !chat.authError && <SessionMenu key={menuSession.id} target={menuSession} chat={chat} onClose={() => setMenuSession(undefined)} notify={notify} onRename={setRenameTarget} onDelete={setDeleteTarget} onFiles={id => openPanel('files', id)} onModel={menuSession.id === chat.sessionId ? chooseModel : undefined} />}
