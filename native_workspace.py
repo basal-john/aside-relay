@@ -9,7 +9,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 import httpx
 from fastapi import APIRouter, HTTPException, Query
 
-from daemon import ACCOUNT_ID, daemon
+from daemon import ACCOUNT_ID, daemon, model_to_daemon
 
 
 router = APIRouter(prefix="/api/native/workspace", tags=["native-workspace"])
@@ -266,6 +266,12 @@ async def update_project_instructions(project_id: str, payload: dict):
     }, mutation=True)
 
 
+def _daemon_session_model(value: dict) -> None:
+    config = value.get("sessionConfig")
+    if isinstance(config, dict) and isinstance(config.get("model"), dict):
+        value["sessionConfig"] = {**config, "model": model_to_daemon(config["model"])}
+
+
 @router.get("/routines")
 async def list_routines(project_id: str | None = Query(default=None)):
     value = {"projectId": project_id} if project_id else {}
@@ -288,6 +294,7 @@ async def create_routine(payload: dict):
         "permissionMode": settings.get("defaultPermissionMode"),
         "notificationsEnabled": True,
     })
+    _daemon_session_model(value)
     return await _call("routines.create", value, mutation=True)
 
 
@@ -314,6 +321,7 @@ async def update_routine(routine_id: str, payload: dict):
     if "prompt" in value:
         value["prompt"] = _text(value["prompt"], "routine prompt", maximum=100_000)
     value.setdefault("revision", routine.get("revision"))
+    _daemon_session_model(value)
     return await _call("routines.update", {"routineId": routine_id, **value}, mutation=True)
 
 

@@ -306,7 +306,7 @@ class NativeWorkspaceContractTests(support.IsolatedBackendTest):
                 "environment": "device",
                 "attachment": {"type": "standalone"},
                 "sessionConfig": {
-                    "model": self.settings["defaultModel"],
+                    "model": {**self.settings["defaultModel"], "speed": "standard"},
                     "permissionMode": "default",
                     "notificationsEnabled": True,
                 },

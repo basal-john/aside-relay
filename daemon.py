@@ -119,6 +119,23 @@ class DaemonClient:
 
 daemon = DaemonClient()
 
+FAST_SPEEDS = ("fast", "ultrafast")
+
+
+def model_to_client(model: dict) -> dict:
+    """Return a daemon model config with the boolean fastMode the web client reads."""
+    speed = model.get("speed")
+    fast = speed in FAST_SPEEDS if speed is not None else bool(model.get("fastMode"))
+    return {**model, "fastMode": fast, "speed": speed if speed is not None else "fast" if fast else "standard"}
+
+
+def model_to_daemon(model: dict) -> dict:
+    """Return a model config in the Aside 2.0 daemon shape, which uses speed instead of fastMode."""
+    speed = model.get("speed")
+    if speed not in ("standard", *FAST_SPEEDS):
+        speed = "fast" if model.get("fastMode") else "standard"
+    return {**{key: value for key, value in model.items() if key != "fastMode"}, "speed": speed}
+
 
 async def repair_browser_binding(session_id: str):
     session = await daemon.call("sessions.get", {"accountId": ACCOUNT_ID, "sessionId": session_id})

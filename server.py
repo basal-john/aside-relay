@@ -47,7 +47,7 @@ import native_browser
 import native_queue
 import native_workspace
 import ota
-from daemon import ACCOUNT_ID, daemon
+from daemon import ACCOUNT_ID, daemon, model_to_client, model_to_daemon
 from mcp_client import ReplError, mcp
 
 logging.basicConfig(
@@ -206,9 +206,9 @@ async def api_models(session_id: str | None = None):
             if sessions.session_dir(session_id) is None:
                 raise HTTPException(404, "unknown session")
             session = await daemon.call("sessions.get", {"accountId": ACCOUNT_ID, "sessionId": session_id})
-            current = session["model"]
+            current = model_to_client(session["model"])
         else:
-            current = await daemon.call("settings.get", {"accountId": ACCOUNT_ID, "key": "defaultModel"})
+            current = model_to_client(await daemon.call("settings.get", {"accountId": ACCOUNT_ID, "key": "defaultModel"}))
         return {"items": [{"id": model["id"], "name": model["name"], "provider": model["provider"],
                            "thinkingLevels": model["availableThinkingLevels"],
                            "supportsFastMode": model["supportsFastMode"]} for model in available],
@@ -238,15 +238,15 @@ async def api_select_model(session_id: str, payload: dict):
             if sessions.session_dir(session_id) is None:
                 raise HTTPException(404, "unknown session")
             session = await daemon.call("sessions.get", {"accountId": ACCOUNT_ID, "sessionId": session_id})
-            current = session["model"]
+            current = model_to_client(session["model"])
             model = {"provider": selected["provider"], "modelId": selected["id"],
                      "thinkingLevel": thinking_level if thinking_level is not None
                          else current["thinkingLevel"] if current["thinkingLevel"] in levels
                          else "high" if "high" in levels else levels[0],
                      "fastMode": bool(current["fastMode"] and selected["supportsFastMode"])}
             updated = await daemon.call("sessions.update", {"accountId": ACCOUNT_ID,
-                "sessionId": session_id, "model": model}, mutation=True)
-        return updated["model"]
+                "sessionId": session_id, "model": model_to_daemon(model)}, mutation=True)
+        return model_to_client(updated["model"])
     except HTTPException:
         raise
     except Exception:

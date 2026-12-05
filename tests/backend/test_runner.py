@@ -111,7 +111,7 @@ class RunnerTests(support.IsolatedBackendTest):
 
         self.assertEqual(result, {
             "provider": "anthropic", "modelId": "claude",
-            "thinkingLevel": "high", "fastMode": True,
+            "thinkingLevel": "high", "speed": "fast",
         })
 
     async def test_permission_mapping_uses_guard_for_ask_and_preserves_full_access(self):
