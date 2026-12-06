@@ -4,11 +4,13 @@ from __future__ import annotations
 import asyncio
 import re
 import uuid
+from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import httpx
 from fastapi import APIRouter, HTTPException, Query
 
+import config
 from daemon import ACCOUNT_ID, daemon, model_to_daemon
 
 
@@ -43,7 +45,117 @@ SKILL_HIDDEN_NAMES = {
     "1password", "dashlane", "kakaotalk", "lastpass", "linkedin", "onboarding",
     "proton-pass", "x-twitter",
 }
+SKILL_FRONTMATTER_FIELD = re.compile(
+    r"^(?P<key>name|description):\s*(?:\"(?P<dq>(?:\\.|[^\"])*)\"|'"
+    r"(?P<sq>(?:\\.|[^'])*)'|(?P<bare>.+?))\s*$",
+    re.MULTILINE,
+)
 PREFERENCE_WRITE_LOCK = asyncio.Lock()
+
+
+def _skills_root() -> Path:
+    return Path(config.ASIDE_USER_DIR) / "skills"
+
+
+def _parse_skill_frontmatter(content: str) -> dict[str, str]:
+    match = SKILL_FRONTMATTER.match(content)
+    if not match:
+        return {}
+    fields: dict[str, str] = {}
+    for item in SKILL_FRONTMATTER_FIELD.finditer(match.group(0)):
+        raw = item.group("dq") if item.group("dq") is not None else (
+            item.group("sq") if item.group("sq") is not None else item.group("bare") or ""
+        )
+        fields[item.group("key")] = raw.replace(r'\"', '"').replace(r"\'", "'").strip()
+    return fields
+
+
+def _skill_from_file(path: Path, *, group: str, relative: str) -> dict | None:
+    try:
+        content = path.read_text(encoding="utf-8")
+    except OSError:
+        return None
+    fields = _parse_skill_frontmatter(content)
+    name = fields.get("name") or path.parent.name
+    skill_path = relative.replace("\\", "/")
+    return {
+        "name": name,
+        "path": skill_path,
+        "definitionPath": f"{skill_path}/SKILL.md",
+        "group": group,
+        "description": fields.get("description", ""),
+        "enabled": True,
+        "metadata": {"agents": ["aside"]},
+    }
+
+
+def _list_skills_from_disk() -> list[dict]:
+    root = _skills_root()
+    if not root.is_dir():
+        return []
+    skills: list[dict] = []
+    for group, pattern in (
+        ("user", "user/*/SKILL.md"),
+        ("builtin", "builtin/*/SKILL.md"),
+        ("builtin-site-specific", "builtin/site-specific/*/SKILL.md"),
+    ):
+        for path in sorted(root.glob(pattern)):
+            relative = str(path.parent.relative_to(root))
+            skill = _skill_from_file(path, group=group, relative=relative)
+            if skill:
+                skills.append(skill)
+    return skills
+
+
+def _read_skill_file_from_disk(definition_path: str) -> dict | None:
+    root = _skills_root().resolve()
+    candidate = (root / definition_path).resolve()
+    try:
+        candidate.relative_to(root)
+    except ValueError:
+        return None
+    if not candidate.is_file():
+        return None
+    try:
+        content = candidate.read_text(encoding="utf-8")
+    except OSError:
+        return None
+    fields = _parse_skill_frontmatter(content)
+    return {
+        "content": content,
+        "metadata": {
+            "agents": ["aside"],
+            **({"autoInject": {}} if not fields else {}),
+        },
+    }
+
+
+async def _list_skills_for_settings(project_id: str | None = None) -> list[dict]:
+    try:
+        skills = await _call("projects.listSkillsForSettings", {"projectId": project_id})
+        if isinstance(skills, list):
+            return skills
+    except HTTPException as exc:
+        if exc.status_code != 501:
+            raise
+    return _list_skills_from_disk()
+
+
+async def _read_skill_definition(project_id: str | None, definition_path: str) -> dict:
+    try:
+        definition = await _call("projects.readSkillFile", {
+            "projectId": project_id,
+            "skillPath": definition_path,
+        })
+        if isinstance(definition, dict) and isinstance(definition.get("content"), str):
+            return definition
+    except HTTPException as exc:
+        if exc.status_code != 501:
+            raise
+    definition = _read_skill_file_from_disk(definition_path)
+    if definition is None:
+        raise HTTPException(404, "Skill definition not found.")
+    return definition
 
 
 def _input(payload: dict, allowed: set[str], *, required: set[str] | None = None) -> dict:
@@ -145,6 +257,9 @@ async def workspace():
 
     settings = results[0]
     loaded = dict(zip(keys, results[1:], strict=True))
+    daemon_skills = not isinstance(loaded["skills"], Exception)
+    if not daemon_skills:
+        loaded["skills"] = _list_skills_from_disk()
 
     def result(name: str, fallback):
         value = loaded[name]
@@ -155,14 +270,14 @@ async def workspace():
         "routines": not isinstance(loaded["routines"], Exception),
         "memories": not isinstance(loaded["memoryFiles"], Exception),
         "contextAwareness": not isinstance(loaded["contextStatus"], Exception),
-        "skills": not isinstance(loaded["skills"], Exception),
+        "skills": isinstance(loaded["skills"], list),
         "connections": isinstance(settings.get("mcp"), dict),
         "providers": not isinstance(loaded["providers"], Exception),
         "account": not isinstance(loaded["account"], Exception),
         "preferences": True,
         "projectInstructions": not isinstance(loaded["projects"], Exception),
-        "skillCatalog": not isinstance(loaded["skills"], Exception),
-        "skillCustomization": not isinstance(loaded["skills"], Exception),
+        "skillCatalog": isinstance(loaded["skills"], list),
+        "skillCustomization": daemon_skills,
         "toolPermissions": isinstance(settings.get("permission"), dict),
     }
     mcp = settings.get("mcp") if isinstance(settings.get("mcp"), dict) else {}
@@ -452,7 +567,7 @@ async def clear_context_history(payload: dict):
 
 @router.get("/skills")
 async def list_skills(project_id: str | None = Query(default=None)):
-    return await _call("projects.listSkillsForSettings", {"projectId": project_id})
+    return await _list_skills_for_settings(project_id)
 
 
 def _skill_is_hidden(skill: dict) -> bool:
@@ -468,7 +583,7 @@ def _skill_is_hidden(skill: dict) -> bool:
 
 @router.get("/skills/catalog")
 async def skill_catalog(project_id: str | None = Query(default=None)):
-    skills = await _call("projects.listSkillsForSettings", {"projectId": project_id})
+    skills = await _list_skills_for_settings(project_id)
     visible = [skill for skill in skills if skill.get("group") == "user" or not _skill_is_hidden(skill)]
     groups = {"personal": [], "builtin": [], "system": [], "passwordManager": []}
     for skill in visible:
@@ -487,7 +602,7 @@ async def skill_catalog(project_id: str | None = Query(default=None)):
 
 
 async def _skill(skill_path: str, project_id: str | None) -> dict:
-    skills = await _call("projects.listSkillsForSettings", {"projectId": project_id})
+    skills = await _list_skills_for_settings(project_id)
     skill = next((item for item in skills if item.get("path") == skill_path), None)
     if not isinstance(skill, dict):
         raise HTTPException(404, "Skill not found.")
@@ -500,12 +615,7 @@ async def get_skill(skill_path: str, project_id: str | None = Query(default=None
     definition_path = skill.get("definitionPath")
     if not isinstance(definition_path, str) or not definition_path:
         raise HTTPException(404, "Skill definition not found.")
-    definition = await _call("projects.readSkillFile", {
-        "projectId": project_id,
-        "skillPath": definition_path,
-    })
-    if not isinstance(definition, dict) or not isinstance(definition.get("content"), str):
-        raise HTTPException(502, "Aside returned an invalid skill definition.")
+    definition = await _read_skill_definition(project_id, definition_path)
     metadata = definition.get("metadata")
     if not isinstance(metadata, dict):
         metadata = skill.get("metadata") if isinstance(skill.get("metadata"), dict) else {}

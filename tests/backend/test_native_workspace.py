@@ -618,6 +618,52 @@ class NativeWorkspaceContractTests(support.IsolatedBackendTest):
             "completionSound", "timezone", "completionSound",
         ])
 
+
+    async def test_skills_fall_back_to_disk_when_aside_2_drops_list_procedure(self):
+        from pathlib import Path
+
+        import config
+
+        skill_dir = Path(config.ASIDE_USER_DIR) / 'skills' / 'user' / 'disk-demo'
+        skill_dir.mkdir(parents=True, exist_ok=True)
+        content = chr(10).join([
+            '---',
+            'name: "disk-demo"',
+            'description: "Demo skill from disk."',
+            '---',
+            '',
+            'Body.',
+            '',
+        ])
+        (skill_dir / 'SKILL.md').write_text(content, encoding='utf-8')
+        self.addCleanup(lambda: __import__('shutil').rmtree(skill_dir.parent.parent, ignore_errors=True))
+        unsupported = HTTPException(
+            501, 'This Aside version does not support that feature.',
+        )
+        calls = self.stub({
+            'projects.listSkillsForSettings': unsupported,
+            'projects.readSkillFile': unsupported,
+        })
+        async with support.api_client() as client:
+            response = await client.get('/api/native/workspace/skills')
+            catalog = await client.get('/api/native/workspace/skills/catalog')
+            detail = await client.get('/api/native/workspace/skills/user/disk-demo')
+        self.assertEqual(response.status_code, 200)
+        skills = response.json()
+        self.assertTrue(any(
+            item.get('name') == 'disk-demo' and item.get('path') == 'user/disk-demo'
+            for item in skills
+        ))
+        self.assertEqual(catalog.status_code, 200)
+        self.assertTrue(any(item.get('name') == 'disk-demo' for item in catalog.json()['skills']))
+        self.assertEqual(detail.status_code, 200)
+        self.assertIn('Body.', detail.json().get('body', ''))
+        self.assertTrue(any(
+            procedure == 'projects.listSkillsForSettings' and not mutation
+            for procedure, _, mutation in calls
+        ))
+
+
     async def test_invalid_inputs_are_rejected_without_native_mutations(self):
         cases = [
             ("PATCH", "/api/native/workspace/projects/project-one", {}, 400),
