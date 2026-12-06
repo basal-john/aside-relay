@@ -129,11 +129,14 @@ export function ModelSheet({ selection, disabled, isRunning, onClose }: {
     { id: 'gemini-4-neon', name: 'Gemini 4 Neon', role: 'Daily default' },
     { id: 'claude-opus-5-5', name: 'Claude Opus 5.5', role: 'Deep reasoning & judgment' },
     { id: 'gemini-3.8-flash', name: 'Gemini 3.8 Flash', role: 'Fast lightweight tasks' },
+    { id: 'auto', name: 'Auto', provider: 'cursor', role: 'Cursor Auto' },
   ];
   const sorted = sortModels(selection.items);
   const everyday = new Map<AvailableModel, string>();
-  for (const { id, name, role } of priorities) {
-    const model = sorted.find(model => model.id === id) ?? sorted.find(model => model.name.toLowerCase() === name.toLowerCase());
+  for (const { id, name, role, provider } of priorities) {
+    const matchProvider = (model: AvailableModel) => !provider || model.provider === provider;
+    const model = sorted.find(model => matchProvider(model) && model.id === id)
+      ?? sorted.find(model => matchProvider(model) && model.name.toLowerCase() === name.toLowerCase());
     if (model) everyday.set(model, role);
   }
   if (!everyday.size) sorted.slice(0, 3).forEach(model => everyday.set(model, model.provider));
