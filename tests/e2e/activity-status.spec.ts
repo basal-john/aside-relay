@@ -196,6 +196,35 @@ test('completed replies fold only trailing provenance and keep the full text sel
   await expect.poll(() => page.evaluate(() => window.getSelection()?.toString().trim())).toBe(reply);
 });
 
+test('settled thoughts come before activity and 100x provenance keeps the original footer', async ({ page, mockAside }) => {
+  const ts = Date.now();
+  const footer = '**10x:** Checked the changes.\n\n**100x:** Reused the test runner.';
+  mockAside.messages.set(SESSION_A, [
+    { seq: 0, role: 'user', ts, blocks: [{ type: 'text', text: 'Update the script' }] },
+    { seq: 1, role: 'assistant', ts, blocks: [
+      { type: 'thinking', text: '**Planning**\nCheck the script first.' },
+      { type: 'toolCall', name: 'edit_file', args: { path: '/Users/test/.aside/u/0/sessions/fixture/script.py', old_string: 'old', new_string: 'new' } },
+    ] },
+    { seq: 2, role: 'assistant', ts, blocks: [{ type: 'text', text: 'Updated the script.\n\n' + footer }] },
+  ]);
+  await page.goto('/c/' + SESSION_A);
+  const thought = page.getByText('thought ▾', { exact: true });
+  const activity = page.getByText('Edited a file', { exact: true });
+  const diff = page.getByLabel('Diff for script.py, 1 added, 1 removed', { exact: true });
+  await expect(thought).toBeVisible();
+  await expect(activity).toBeVisible();
+  await expect(diff).toBeVisible();
+  expect((await thought.boundingBox())!.y).toBeLessThan((await activity.boundingBox())!.y);
+  expect((await activity.boundingBox())!.y).toBeLessThan((await diff.boundingBox())!.y);
+  await thought.click();
+  await expect(page.getByText('Planning', { exact: true })).toBeVisible();
+  await expect(page.getByText('**Planning**', { exact: false })).toHaveCount(0);
+  const response = page.locator('article[data-message-id="2"]');
+  await expect(response.locator('summary')).toHaveText('100x');
+  await response.locator('summary').click();
+  expect(await response.locator('details > div').textContent()).toBe(footer);
+});
+
 test('streamed footers remain inline until the response is complete', async ({ page }) => {
   let stream: ((done: boolean) => void) | undefined;
   await page.routeWebSocket('**/ws', socket => {

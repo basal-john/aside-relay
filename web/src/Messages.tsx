@@ -276,10 +276,8 @@ export function Messages({ chat, userPhoto, selectedModel, modelCatalog, listRef
       const live = group === desktopActivity;
       const representedByStream = pendingPrompt === undefined && index > lastUserIndex && hasLiveActivity(liveAssistant);
       const feed = representedByStream ? undefined : committedQuietFeed(group.messages, results, live);
-      return <>
-        <Activity messages={group.messages} results={results} onZoom={onZoom} expanded={expanded} onExpandedChange={changeExpanded} onOpenSession={onOpenSession} agentIds={agentIds} />
-        {feed && <QuietFeed thinkingPhases={feed.thinkingPhases} tools={feed.tools} progress={live ? feed.progress : undefined} live={live} />}
-      </>;
+      const activity = <Activity messages={group.messages} results={results} onZoom={onZoom} expanded={expanded} onExpandedChange={changeExpanded} onOpenSession={onOpenSession} agentIds={agentIds} />;
+      return <QuietFeed thinkingPhases={feed?.thinkingPhases} tools={feed?.tools} progress={live ? feed?.progress : undefined} live={live} afterReasoning={activity} />;
     }
     if (group.kind === 'committed-stop') return index <= lastUserIndex || !isStoppedReason(liveAssistant?.stopReason) ? <StoppedTurn /> : null;
     if (group.kind === 'stopped') return <StoppedTurn />;
@@ -314,7 +312,7 @@ export function Messages({ chat, userPhoto, selectedModel, modelCatalog, listRef
   }
 }
 
-const footerMarker = /^\*\*(10x:|Sources:|Skills:|Checked:|For Basal)\*\*[ \t]*(.*)$/;
+const footerMarker = /^\*\*(100?x:|Sources:|Skills:|Checked:|For Basal)\*\*[ \t]*(.*)$/;
 
 function countEntries(content: string) {
   if (!content.trim() || /^none\b/i.test(content.trim())) return 0;
@@ -330,7 +328,7 @@ function countEntries(content: string) {
 }
 
 function trailingProvenance(text: string) {
-  if (!/^\*\*(?:10x|Sources|Skills):\*\*/m.test(text)) return;
+  if (!/^\*\*(?:100?x|Sources|Skills):\*\*/m.test(text)) return;
   const lines = text.trimEnd().split(/\r?\n/);
   const markerLines = new Map<number, number>();
   function visit(node: Nodes) {
@@ -350,7 +348,8 @@ function trailingProvenance(text: string) {
       start = i;
     } else if (line.trim() && !/^(?:(?:Done|Know|Remember): |[-*+] |\d+[.)] |[ \t])/.test(line)) break;
   }
-  if (!['10x', 'Skills', 'Sources'].some(section => sections.has(section))) return;
+  const leverage = sections.has('100x') ? '100x' : sections.has('10x') ? '10x' : undefined;
+  if (!leverage && !sections.has('Skills') && !sections.has('Sources')) return;
   const labels: string[] = [];
   for (const [section, noun] of [['Sources', 'source'], ['Skills', 'skill']]) {
     const entries = sections.get(section);
@@ -359,7 +358,7 @@ function trailingProvenance(text: string) {
       labels.push(`${count} ${noun}${count === 1 ? '' : 's'}`);
     }
   }
-  if (sections.has('10x')) labels.push('10x');
+  if (leverage) labels.push(leverage);
   const offset = markerLines.get(start)!;
   return { body: text.slice(0, offset).trimEnd(), footer: text.slice(offset), label: labels.join(' · ') };
 }

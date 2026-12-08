@@ -78,7 +78,7 @@ await waitFor(() => document.querySelector('[aria-label="Your message"]'));
 check('closing settings returns to the restored conversation and its messages', document.querySelector('[aria-label="Your message"]')?.textContent.includes('Inspect this'));
 
 console.log('activity state and mobile drawer');
-const activity = document.querySelector('details');
+const activity = [...document.querySelectorAll('details > summary')].find(summary => summary.textContent === 'Ran actions')?.parentElement;
 check('activity is rendered collapsed', activity && !activity.open);
 activity.open = true;
 await waitFor(() => activity.querySelector('details'));

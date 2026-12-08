@@ -12,6 +12,9 @@ const categories = {
 
 type Category = keyof typeof categories;
 type Diff = NonNullable<LiveToolStep['diff']>;
+const reasoningHeading = /^\*\*([^*\r\n]+)\*\*[ \t]*\r?$/gm;
+const sessionRoot = /^(?:(?:\/Users|\/home)\/[^/]+|~)\/\.aside\/u\/\d+\/sessions\/[^/]+[/]/;
+const homeRoot = /^\/(?:Users|home)\/[^/]+[/]/;
 
 function record(value: unknown): Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : {};
@@ -40,7 +43,7 @@ function clip(text: string, limit: number) {
 /** Uses the latest bold section while reasoning streams and the first once settled. */
 export function parseReasoningHeadline(raw: string, live: boolean) {
   const text = raw.trim();
-  const sections = [...text.matchAll(/^\*\*([^*\r\n]+)\*\*[ \t]*\r?$/gm)];
+  const sections = [...text.matchAll(reasoningHeading)];
   if (sections[0]?.index === 0) {
     const index = live ? sections.length - 1 : 0;
     const section = sections[index];
@@ -54,6 +57,49 @@ export function parseReasoningHeadline(raw: string, live: boolean) {
   const title = clip(prose.slice(0, end), 80);
   const remainder = prose.slice(title.endsWith('…') && end > 80 ? title.length - 1 : end).trim();
   return { title, excerpt: clip(remainder.slice(0, sentenceEnd(remainder)), 160), detail: raw };
+}
+
+/** Keeps line breaks in the drawer and exposes standalone bold headings. */
+export function splitReasoningSections(raw: string) {
+  const text = raw.trim();
+  const headings = [...text.matchAll(reasoningHeading)];
+  const intro = text.slice(0, headings[0]?.index).trimEnd();
+  return [
+    ...(intro ? [{ heading: undefined, body: intro }] : []),
+    ...headings.map((heading, index) => ({
+      heading: heading[1].trim(),
+      body: text.slice(heading.index + heading[0].length, headings[index + 1]?.index).trim(),
+    })),
+  ];
+}
+
+function displayPath(path: string) {
+  return path.replace(sessionRoot, '').replace(homeRoot, '~/');
+}
+
+/** Shows the last two parent folders without exposing the Aside session prefix. */
+export function shortDiffDir(path: string) {
+  return displayPath(path).split('/').filter(Boolean).slice(0, -1).slice(-2).join('/');
+}
+
+/** Shortens local paths for display while preserving the original tool target. */
+export function formatToolTarget(category: Category | undefined, target: string) {
+  if (category === 'read' || category === 'edit') {
+    return displayPath(target).split('/').filter(Boolean).slice(-2).join('/') || target;
+  }
+  if (category !== 'shell') return target;
+  const shellPrefix = /^(?:\/usr\/bin\/env\s+)?\/(?:usr\/)?bin\/(?:bash|sh)\s+-l?c\s+/;
+  const command = shellPrefix.test(target)
+    ? target.replace(shellPrefix, '').replace(/^(['"])([\s\S]*)\1$/, '$2')
+    : target;
+  return command
+    .replace(/^\/usr\/bin\/env\s+/, '')
+    .replace(/^(?:\/usr\/bin\/)?python3\s+/, '')
+    .replace(/^(?:"(\/[^"]+)"|'(\/[^']+)'|(\/[^\s'";|&]+))/, (match, double, single, unquoted) => {
+      const path = double ?? single ?? unquoted;
+      return path.includes('/', 1) ? match.replace(path, path.split('/').at(-1)!) : match;
+    })
+    .replace(/(^|[\s'"=])(?:(?:\/Users|\/home)\/[^/\s'"]+|~)\/\.aside\/u\/\d+\/sessions\/[^/\s'"]+[/]/g, '$1');
 }
 
 /** Formats the hidden steps in a stable category order. */
@@ -96,7 +142,7 @@ export function classifyTool(name: string, args: unknown, status: LiveToolStep['
     input.path, input.file_path, input.query, queries, input.url,
     input.title, input.description, input.action, input.session_id, fallback,
   ].find((value): value is string => typeof value === 'string' && !!value.trim());
-  return { verb: status === 'running' ? running : completed, target: target && clip(target.trim(), 500), mono: category === 'shell', category };
+  return { verb: status === 'running' ? running : completed, target: target?.trim(), mono: category === 'shell', category };
 }
 
 /** Accepts only known todo fields from either source. */
@@ -173,7 +219,7 @@ export function parseLiveTools(value: unknown): LiveToolStep[] | undefined {
       target: string(target) ?? classified.target,
       mono: typeof mono === 'boolean' ? mono : classified.mono,
       category: typeof category === 'string' && Object.hasOwn(categories, category) ? category as Category : classified.category,
-      errorText: string(errorText)?.slice(0, 200),
+      errorText: typeof errorText === 'string' ? clip(errorText.replace(/\s+/g, ' ').trim(), 160) || undefined : undefined,
       diff: validDiff
         ? { path: file.path as string, added: file.added as number, removed: file.removed as number, preview: string(file.preview) }
         : classified.category === 'edit' ? extractFileDiff(args) : undefined,
