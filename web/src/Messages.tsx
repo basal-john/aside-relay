@@ -420,9 +420,9 @@ const styles = stylex.create({
   provider: { fontSize: '.75rem', lineHeight: 1.35, color: tokens.muted, overflow: 'hidden', whiteSpace: 'nowrap', textOverflow: 'ellipsis' },
   message: { minWidth: 0, maxWidth: '100%', color: tokens.text },
   user: {
-    display: 'flex', flexDirection: 'column', alignItems: 'flex-end', alignSelf: 'flex-end', maxWidth: '82%', textAlign: 'right',
+    display: 'flex', flexDirection: 'column', alignItems: 'flex-start', alignSelf: 'flex-end', maxWidth: '82%', textAlign: 'left',
     padding: 0, borderWidth: 0, borderRadius: 0, backgroundColor: 'transparent',
-    color: 'var(--quiet-user-text)', fontSize: '1rem', fontWeight: 450, lineHeight: 1.5,
+    color: tokens.text, fontSize: '1rem', fontWeight: 400, lineHeight: 1.6,
   },
   userText: { fontFamily: 'var(--font-content)', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' },
   citation: { display: 'inline-flex', alignItems: 'center', justifyContent: 'center', minWidth: 24, minHeight: 24, padding: '0 7px', margin: '0 2px', borderRadius: 12, backgroundColor: { default: tokens.surface, ':hover': tokens.hover }, color: tokens.muted, fontSize: '0.6875rem', fontWeight: 600, lineHeight: 1.3, textDecoration: 'none', verticalAlign: 'middle' },

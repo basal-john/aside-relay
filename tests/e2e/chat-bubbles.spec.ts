@@ -1,6 +1,28 @@
+import type { Locator } from '@playwright/test';
 import { test, expect, SESSION_A, type MockAside } from './fixture';
 
 declare const process: { env: Record<string, string | undefined> };
+
+const themeText = { light: 'rgb(23, 23, 23)', dark: 'rgb(255, 255, 255)' };
+
+async function expectProse(prose: Locator, color: string) {
+  await expect(prose).toHaveCSS('color', color);
+  await expect(prose).toHaveCSS('font-size', '16px');
+  await expect(prose).toHaveCSS('font-weight', '400');
+  await expect(prose).toHaveCSS('line-height', '25.6px');
+}
+
+async function expectRightMessage(message: Locator, color: string, replyLeft: number, right: number) {
+  await expect(message).toHaveCSS('text-align', 'left');
+  await expectProse(message, color);
+  await expect(message).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+  await expect(message).toHaveCSS('border-top-width', '0px');
+  await expect(message).toHaveCSS('border-left-width', '0px');
+  const box = (await message.boundingBox())!;
+  expect(box.x).toBeGreaterThan(replyLeft);
+  expect(Math.abs(box.x + box.width - right)).toBeLessThanOrEqual(1);
+  return box;
+}
 
 for (const theme of ['light', 'dark'] as const) {
   test(`grouped conversation and typing in ${theme} mode`, async ({ page, mockAside }, testInfo) => {
@@ -61,22 +83,46 @@ for (const theme of ['light', 'dark'] as const) {
       await expect(users).toHaveCount(2);
       const replyBox = (await replies.first().boundingBox())!;
       const right = width === 390 ? 370 : replyBox.x + replyBox.width;
+      await expectProse(replies.last().getByText(lines[4].text, { exact: true }), themeText[theme]);
       for (const [i, user] of (await users.all()).entries()) {
         const dot = userDots.nth(i);
-        await expect(dot).toHaveCSS('background-color', theme === 'dark' ? 'rgb(94, 156, 255)' : 'rgb(29, 94, 170)');
+        await expect(dot).toHaveCSS('background-color', themeText[theme]);
         const dotBox = (await dot.boundingBox())!;
         expect([dotBox.width, dotBox.height]).toEqual([6, 6]);
         expect(Math.abs(dotBox.x + dotBox.width - right)).toBeLessThanOrEqual(1);
-        await expect(user).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
-        await expect(user).toHaveCSS('border-top-width', '0px');
-        await expect(user).toHaveCSS('border-left-width', '0px');
-        await expect(user).toHaveCSS('text-align', 'right');
-        await expect(user).toHaveCSS('color', theme === 'dark' ? 'rgb(207, 224, 255)' : 'rgb(23, 74, 139)');
-        const userBox = (await user.boundingBox())!;
-        expect(userBox.x).toBeGreaterThan(replyBox.x);
-        expect(Math.abs(userBox.x + userBox.width - right)).toBeLessThanOrEqual(1);
+        await expectRightMessage(user, themeText[theme], replyBox.x, right);
       }
     }
+  });
+
+  test(`long and short prompts hug the right edge on mobile in ${theme} mode`, async ({ page, mockAside }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.addInitScript(value => localStorage.setItem('asideTheme', value), theme);
+    const longPrompt = [
+      'Please review the mobile chat changes before I share the build. Open a conversation with a long prompt and check where each new line starts.',
+      'Replay the send with docs/releases/mobile-quiet-chat-attachment-overflow-regression-acceptance.md attached so we can see how the filename wraps.',
+      'Let me know which checks passed and include the commit SHA in your reply.',
+    ].join('\n\n');
+    const shortPrompt = 'Push it to fork.';
+    const messages = mockAside.messages.get(SESSION_A)!;
+    for (const [index, text] of [longPrompt, shortPrompt].entries()) {
+      messages.push({ seq: index + 2, ts: Date.now() + index, role: 'user', blocks: [{ type: 'text', text }] });
+    }
+
+    await page.goto(`/c/${SESSION_A}`);
+    const history = page.getByRole('region', { name: 'Conversation', exact: true });
+    const reply = history.getByRole('article', { name: 'Response' });
+    await expectProse(reply.locator('.markdown'), themeText[theme]);
+    const replyBox = (await reply.boundingBox())!;
+    const users = history.getByRole('article', { name: 'Your message' });
+    const long = users.filter({ hasText: 'Please review the mobile chat changes' });
+    await expectRightMessage(long, themeText[theme], replyBox.x, 370);
+    expect(await long.textContent()).toBe(longPrompt);
+    expect(await long.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
+
+    const short = users.filter({ hasText: shortPrompt });
+    const shortBox = await expectRightMessage(short, themeText[theme], replyBox.x, 370);
+    expect(shortBox.width).toBeLessThan(200);
   });
 }
 
@@ -133,35 +179,36 @@ test('one Basal header and consecutive user messages share the right edge', asyn
   }
 });
 
-test('a pending user message stays flat and right-aligned when sent', async ({ page, mockAside }) => {
-  await page.setViewportSize({ width: 390, height: 844 });
-  await page.addInitScript(() => localStorage.setItem('asideTheme', 'light'));
-  mockAside.pauseRuns = true;
-  await page.goto(`/c/${SESSION_A}`);
-  const history = page.getByRole('region', { name: 'Conversation', exact: true });
-  const reply = history.getByRole('article', { name: 'Response' });
-  await expect(reply).toBeInViewport();
-  const prompt = 'Please check the release notes:\n/Users/basalona/projects/aside-relay/docs/releases/2026-12-08/mobile-quiet-chat-acceptance.md';
-  await page.getByRole('textbox', { name: 'Message' }).fill(prompt);
-  await page.getByRole('button', { name: 'Send message' }).click();
+for (const theme of ['light', 'dark'] as const) {
+  for (const width of [390, 1440]) {
+    test(`a pending message keeps its styling and size when sent at ${width}px in ${theme} mode`, async ({ page, mockAside }) => {
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+      await page.addInitScript(value => localStorage.setItem('asideTheme', value), theme);
+      mockAside.pauseRuns = true;
+      await page.goto(`/c/${SESSION_A}`);
+      const history = page.getByRole('region', { name: 'Conversation', exact: true });
+      const reply = history.getByRole('article', { name: 'Response' });
+      await expectProse(reply.locator('.markdown'), themeText[theme]);
+      const replyBox = (await reply.boundingBox())!;
+      const right = width === 390 ? 370 : replyBox.x + replyBox.width;
+      const prompt = 'Please check the release notes:\ndocs/releases/2026-12-08/mobile-quiet-chat-acceptance.md';
+      await page.getByRole('textbox', { name: 'Message' }).fill(prompt);
+      await page.getByRole('button', { name: 'Send message' }).click();
 
-  const pending = history.getByRole('article', { name: 'Sending message' });
-  await expect(pending).toContainText(prompt);
-  const appearance = [['background-color', 'rgba(0, 0, 0, 0)'], ['color', 'rgb(23, 74, 139)'], ['text-align', 'right']] as const;
-  for (const [property, value] of appearance) await expect(pending).toHaveCSS(property, value);
-  const pendingBox = (await pending.boundingBox())!;
-  expect(Math.abs(pendingBox.x + pendingBox.width - 370)).toBeLessThanOrEqual(1);
-  expect(pendingBox.x).toBeGreaterThan((await reply.first().boundingBox())!.x);
+      const pending = history.getByRole('article', { name: 'Sending message' });
+      await expect(pending).toContainText(prompt);
+      const pendingBox = await expectRightMessage(pending, themeText[theme], replyBox.x, right);
 
-  await expect.poll(() => mockAside.socketMessages.some(message => message.op === 'continue')).toBe(true);
-  mockAside.releaseRun();
-  await expect(pending).toHaveCount(0);
-  const sent = history.getByRole('article', { name: 'Your message' }).last();
-  await expect(sent).toContainText(prompt);
-  for (const [property, value] of appearance) await expect(sent).toHaveCSS(property, value);
-  const sentBox = (await sent.boundingBox())!;
-  expect([sentBox.x, sentBox.width, sentBox.height]).toEqual([pendingBox.x, pendingBox.width, pendingBox.height]);
-});
+      await expect.poll(() => mockAside.socketMessages.some(message => message.op === 'continue')).toBe(true);
+      mockAside.releaseRun();
+      await expect(pending).toHaveCount(0);
+      const sent = history.getByRole('article', { name: 'Your message' }).last();
+      await expect(sent).toContainText(prompt);
+      const sentBox = await expectRightMessage(sent, themeText[theme], replyBox.x, right);
+      expect([sentBox.x, sentBox.width, sentBox.height]).toEqual([pendingBox.x, pendingBox.width, pendingBox.height]);
+    });
+  }
+}
 
 for (const theme of ['light', 'dark'] as const) {
   test(`Aside header precedes opening activity in ${theme} mode`, async ({ page, mockAside }, testInfo) => {
