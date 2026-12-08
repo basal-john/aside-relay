@@ -19,6 +19,8 @@ import { VISUAL_MESSAGE_PREFIX, visualDocument, visualTheme } from './visual';
 import { parseUrl } from './browser';
 import { useIsPhone } from './TabBar';
 import { Activity } from './Activity';
+import { QuietFeed, QuietLiveFeed, StoppedTurn } from './QuietFeed';
+import { committedQuietFeed, hasLiveActivity, isStoppedReason } from './quietChat';
 import { useMessageMenu } from './useMessageMenu';
 import { QueuedBubble } from './QueuedMessages';
 import { Button } from './Button';
@@ -175,9 +177,14 @@ export function Messages({ chat, userPhoto, selectedModel, modelCatalog, listRef
   }, [pendingPrompt, chat.queuedMessages.length, listRef]);
   const results = new Map(messages.flatMap(message => message.role === 'toolResult' && message.toolCallId ? [[message.toolCallId, message] as const] : []));
   const callIds = new Set(messages.flatMap(message => message.blocks.flatMap(block => block.type === 'toolCall' && block.id ? [block.id] : [])));
-  const groups: ({ kind: 'message'; message: ChatMessage } | { kind: 'activity'; messages: ChatMessage[] } | { kind: 'pending' | 'live' | 'working' | 'paused' } | { kind: 'queue'; index: number })[] = [];
+  const groups: ({ kind: 'message'; message: ChatMessage } | { kind: 'activity'; messages: ChatMessage[] } | { kind: 'pending' | 'live' | 'working' | 'paused' | 'stopped' } | { kind: 'committed-stop'; seq: number } | { kind: 'queue'; index: number })[] = [];
+  let lastUserIndex = -1;
   messages.forEach(message => {
-    if (message.role === 'user') { groups.push({ kind: 'message', message }); return; }
+    if (message.role === 'user') {
+      lastUserIndex = groups.length;
+      groups.push({ kind: 'message', message });
+      return;
+    }
     if (message.role === 'toolResult' && message.toolCallId && callIds.has(message.toolCallId)) return;
     const textBlocks = message.blocks.filter(block => block.type === 'text' || block.type === 'image');
     const activities = message.role === 'toolResult' || message.role === 'system' ? message.blocks : message.blocks.filter(block => block.type !== 'text' && block.type !== 'image');
@@ -186,13 +193,21 @@ export function Messages({ chat, userPhoto, selectedModel, modelCatalog, listRef
       if (previous?.kind === 'activity') previous.messages.push(activity); else groups.push({ kind: 'activity', messages: [activity] });
     }
     if (textBlocks.length && message.role !== 'toolResult' && message.role !== 'system') groups.push({ kind: 'message', message: { ...message, blocks: textBlocks } });
+    if (message.role === 'assistant' && isStoppedReason(message.stopReason)) groups.push({ kind: 'committed-stop', seq: message.seq });
   });
+  const currentTurn = groups.slice(lastUserIndex + 1);
+  const canonicalStopped = currentTurn.some(group => group.kind === 'committed-stop');
+  const showLive = !!liveAssistant?.text || hasLiveActivity(liveAssistant);
+  const desktopActivity = isRunning && !showLive && pendingPrompt === undefined
+    ? currentTurn.reverse().find(group => group.kind === 'activity')
+    : undefined;
   if (pendingPrompt !== undefined) groups.push({ kind: 'pending' });
-  if (liveAssistant?.text) groups.push({ kind: 'live' });
-  else if (isRunning) groups.push({ kind: 'working' });
+  if (showLive) groups.push({ kind: 'live' });
+  else if (isRunning && !desktopActivity) groups.push({ kind: 'working' });
+  if (chat.turnStopped && !isRunning && !canonicalStopped && !isStoppedReason(liveAssistant?.stopReason)) groups.push({ kind: 'stopped' });
   chat.queuedMessages.forEach((_, index) => groups.push({ kind: 'queue', index }));
   if (chat.isQueuePaused) groups.push({ kind: 'paused' });
-  return <div ref={containerRef} id="messages" {...stylex.props(styles.messages)} {...handlers} onClickCapture={event => { if (event.target instanceof Element && event.target.closest('summary')) isFollowingRef.current = false; }} onPointerDownCapture={event => { if (event.target instanceof Element && event.target.id === 'chatScroll') isFollowingRef.current = false; }} onWheelCapture={() => { isFollowingRef.current = false; }} onTouchMoveCapture={() => { isFollowingRef.current = false; }} onKeyDownCapture={event => { if (['ArrowUp', 'PageUp', 'Home'].includes(event.key)) isFollowingRef.current = false; }}><Virtuoso ref={listRef} data={groups} components={messageListComponents} initialTopMostItemIndex={initialLocation} initialItemCount={8} defaultItemHeight={96} increaseViewportBy={240} atBottomThreshold={2} atBottomStateChange={isAtBottom => { if (isAtBottom) isFollowingRef.current = true; onAtBottomChange(isAtBottom); }} followOutput={false} totalListHeightChanged={followLatest} style={{ height: '100%', visibility: isFontReady ? 'visible' : 'hidden' }} computeItemKey={(_, group) => group.kind === 'message' ? group.message.responseId ?? 'message-' + group.message.seq : group.kind === 'activity' ? 'activity-' + group.messages[0].seq : group.kind === 'queue' ? chat.queuedMessages[group.index].id : group.kind === 'live' ? liveAssistant?.responseId ?? liveAssistant?.streamId ?? 'live' : group.kind} itemContent={(index, group) => <div {...stylex.props(styles.row, group.kind === 'activity' && styles.activityRow, index === 0 && styles.firstRow)}>{renderRow(group, index)}</div>} />{menu}{isNavigatingTurns && <Dialog title="Jump to turn" onClose={() => setNavigatingTurns(false)}><div {...stylex.props(styles.turnList)}>{groups.flatMap((group, index) => group.kind === 'message' && group.message.role === 'user' ? [<button key={group.message.seq} type="button" {...stylex.props(styles.turnButton)} onClick={() => { isFollowingRef.current = false; setNavigatingTurns(false); requestAnimationFrame(() => listRef.current?.scrollToIndex({ index, align: 'start' })); }}>{messageText(group.message).replace(attachmentPrompt, '') || 'Attachment'}</button>] : [])}</div>{!messages.some(message => message.role === 'user') && <DialogDescription>No turns in this conversation.</DialogDescription>}</Dialog>}</div>;
+  return <div ref={containerRef} id="messages" {...stylex.props(styles.messages)} {...handlers} onClickCapture={event => { if (event.target instanceof Element && event.target.closest('summary')) isFollowingRef.current = false; }} onPointerDownCapture={event => { if (event.target instanceof Element && event.target.id === 'chatScroll') isFollowingRef.current = false; }} onWheelCapture={() => { isFollowingRef.current = false; }} onTouchMoveCapture={() => { isFollowingRef.current = false; }} onKeyDownCapture={event => { if (['ArrowUp', 'PageUp', 'Home'].includes(event.key)) isFollowingRef.current = false; }}><Virtuoso ref={listRef} data={groups} components={messageListComponents} initialTopMostItemIndex={initialLocation} initialItemCount={8} defaultItemHeight={96} increaseViewportBy={240} atBottomThreshold={2} atBottomStateChange={isAtBottom => { if (isAtBottom) isFollowingRef.current = true; onAtBottomChange(isAtBottom); }} followOutput={false} totalListHeightChanged={followLatest} style={{ height: '100%', visibility: isFontReady ? 'visible' : 'hidden' }} computeItemKey={(_, group) => group.kind === 'message' ? group.message.responseId ?? 'message-' + group.message.seq : group.kind === 'activity' ? 'activity-' + group.messages[0].seq : group.kind === 'queue' ? chat.queuedMessages[group.index].id : group.kind === 'live' ? liveAssistant?.runId ?? 'live' : group.kind === 'committed-stop' ? 'stopped-' + group.seq : group.kind} itemContent={(index, group) => <div {...stylex.props(styles.row, group.kind === 'activity' && styles.activityRow, index === 0 && styles.firstRow)}>{renderRow(group, index)}</div>} />{menu}{isNavigatingTurns && <Dialog title="Jump to turn" onClose={() => setNavigatingTurns(false)}><div {...stylex.props(styles.turnList)}>{groups.flatMap((group, index) => group.kind === 'message' && group.message.role === 'user' ? [<button key={group.message.seq} type="button" {...stylex.props(styles.turnButton)} onClick={() => { isFollowingRef.current = false; setNavigatingTurns(false); requestAnimationFrame(() => listRef.current?.scrollToIndex({ index, align: 'start' })); }}>{messageText(group.message).replace(attachmentPrompt, '') || 'Attachment'}</button>] : [])}</div>{!messages.some(message => message.role === 'user') && <DialogDescription>No turns in this conversation.</DialogDescription>}</Dialog>}</div>;
 
   function followLatest() {
     cancelAnimationFrame(scrollFrameRef.current);
@@ -250,9 +265,22 @@ export function Messages({ chat, userPhoto, selectedModel, modelCatalog, listRef
   }
 
   function renderGroup(group: typeof groups[number], index: number) {
-    if (group.kind === 'activity') return <Activity messages={group.messages} results={results} onZoom={onZoom} expanded={expanded} onExpandedChange={changeExpanded} onOpenSession={onOpenSession} agentIds={agentIds} />;
+    if (group.kind === 'activity') {
+      const live = group === desktopActivity;
+      const representedByStream = pendingPrompt === undefined && index > lastUserIndex && hasLiveActivity(liveAssistant);
+      const feed = representedByStream ? undefined : committedQuietFeed(group.messages, results, live);
+      return <>
+        <Activity messages={group.messages} results={results} onZoom={onZoom} expanded={expanded} onExpandedChange={changeExpanded} onOpenSession={onOpenSession} agentIds={agentIds} />
+        {feed && <QuietFeed thinkingPhases={feed.thinkingPhases} tools={feed.tools} progress={live ? feed.progress : undefined} live={live} />}
+      </>;
+    }
+    if (group.kind === 'committed-stop') return index <= lastUserIndex || !isStoppedReason(liveAssistant?.stopReason) ? <StoppedTurn /> : null;
+    if (group.kind === 'stopped') return <StoppedTurn />;
     if (group.kind === 'pending') return <article aria-label="Sending message" {...stylex.props(styles.message, styles.user)}>{chat.pendingAttachments.map(attachment => attachment.mime.startsWith('image/') ? <img key={attachment.id} src={attachment.url} alt={attachment.name} {...stylex.props(styles.image)} /> : <a key={attachment.id} href={attachment.url} target="_blank" rel="noopener noreferrer" {...stylex.props(styles.fileAttachment)}><FileText size={20} strokeWidth={ICON_STROKE} aria-hidden="true" /><span>{attachment.name}</span></a>)}<div {...stylex.props(styles.userText)}>{pendingPrompt}</div></article>;
-    if (group.kind === 'live' && liveAssistant) return <article data-message-id={liveAssistant.streamId} data-message-role="assistant" data-selectable={selectableId === liveAssistant.streamId} tabIndex={0} aria-haspopup="menu" aria-keyshortcuts="Shift+F10" aria-label="Response" aria-busy={!liveAssistant.done} data-streaming={!liveAssistant.done} {...stylex.props(styles.message)}><ResponseMarkdown text={liveAssistant.text} sources={sources} sessionId={chat.sessionId} isStreaming={!liveAssistant.done} notify={notify} onZoom={onZoom} onAction={liveAssistant.done ? onDraftAction : undefined} /></article>;
+    if (group.kind === 'live' && liveAssistant) return <>
+      <QuietLiveFeed assistant={liveAssistant} isRunning={isRunning} />
+      {liveAssistant.text && <article data-message-id={liveAssistant.streamId} data-message-role="assistant" data-selectable={selectableId === liveAssistant.streamId} tabIndex={0} aria-haspopup="menu" aria-keyshortcuts="Shift+F10" aria-label="Response" aria-busy={!liveAssistant.done} data-streaming={!liveAssistant.done} {...stylex.props(styles.message)}><ResponseMarkdown text={liveAssistant.text} sources={sources} sessionId={chat.sessionId} isStreaming={!liveAssistant.done} notify={notify} onZoom={onZoom} onAction={liveAssistant.done ? onDraftAction : undefined} /></article>}
+    </>;
     if (group.kind === 'working') return <div role="status" aria-label={ASSISTANT_NAME + ' is typing…'} {...stylex.props(styles.assistantHeader, styles.typing)}>
       {runSender(groups[index - 1]) !== 'assistant' && (isPhone ? <i className="assistant-dot" aria-hidden="true" /> : <Avatar name={ASSISTANT_NAME} photo={portraitUrl} />)}
       <span>{ASSISTANT_NAME} is typing</span>

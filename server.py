@@ -1054,7 +1054,7 @@ class Hub:
         self._subs: dict[str, set[WebSocket]] = {}
         self._tasks: dict[str, asyncio.Task] = {}
         self._subscription_locks: dict[str, asyncio.Lock] = {}
-        self._stream_tasks: dict[str, asyncio.Task] = {}
+        self._stream_tasks: dict[str, tuple[runner.Run, asyncio.Task]] = {}
         self._committed_assistants: dict[str, list[tuple[object, object]]] = {}
 
     async def close_revoked(self, ws: WebSocket) -> None:
@@ -1122,7 +1122,9 @@ class Hub:
         for ws in list(self._subs.get(session_id, ())):
             self.unsubscribe(ws, session_id)
         self._committed_assistants.pop(session_id, None)
-        self._stream_tasks.pop(session_id, None)
+        stream = self._stream_tasks.pop(session_id, None)
+        if stream is not None:
+            stream[1].cancel()
 
     async def _pump(self, session_id: str, offset: int, seq: int) -> None:
         try:
@@ -1141,6 +1143,8 @@ class Hub:
             log.exception("pump failed for %s", session_id)
 
     def _stream_is_committed(self, session_id: str, snapshot: dict) -> bool:
+        if not snapshot.get("done") or snapshot.get("stopReason") in ("aborted", "error"):
+            return False
         message_ts = snapshot.get("messageTs")
         response_id = snapshot.get("responseId")
         return any(
@@ -1159,8 +1163,8 @@ class Hub:
 
     async def send_stream_snapshot(self, ws: WebSocket, session_id: str) -> None:
         run = runner.get_run(session_id)
-        task = self._stream_tasks.get(session_id)
-        if run and (task is None or task.done()):
+        stream = self._stream_tasks.get(session_id)
+        if run and (stream is None or stream[0] is not run or stream[1].done()):
             while not run.stream_queue.empty():
                 try:
                     run.stream_queue.get_nowait()
@@ -1174,9 +1178,13 @@ class Hub:
         sid = run.session_id
         if not sid:
             return
-        task = self._stream_tasks.get(sid)
-        if task is None or task.done():
-            self._stream_tasks[sid] = asyncio.create_task(self.watch_stream(run))
+        stream = self._stream_tasks.get(sid)
+        if stream is not None:
+            previous_run, task = stream
+            if previous_run is run and not task.done():
+                return
+            task.cancel()
+        self._stream_tasks[sid] = (run, asyncio.create_task(self.watch_stream(run)))
 
     async def watch_stream(self, run: "runner.Run") -> None:
         sid = run.session_id
@@ -1211,7 +1219,7 @@ class Hub:
         sessions.invalidate_index()   # 목록 캐시(TTL 4s)를 기다리지 않고 즉시 반영
         payload = {
             "op": "run.done", "sessionId": sid, "runId": run.stream_id,
-            "exitCode": run.exit_code,
+            "exitCode": run.exit_code, "aborted": run.is_aborted,
         }
         if run.error or run.exit_code:
             payload["message"] = runner.safe_run_error(run.error or run.output)

@@ -1,4 +1,7 @@
 """Boundary tests for runner options and native session creation."""
+import asyncio
+import json
+from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 from tests.backend import support
@@ -176,3 +179,128 @@ class RunnerTests(support.IsolatedBackendTest):
 
         self.assertIs(result, expected)
         resume.assert_awaited_once_with(SESSION_ID, None)
+
+
+class StreamLogTests(support.IsolatedBackendTest):
+    async def test_activity_is_published_before_text_and_retained_across_assistant_steps(self):
+        path = runner._stream_log()
+        run = runner.Run(SESSION_ID, "Test", None, -1, path)
+        self.addCleanup(runner._remove_stream_log, path)
+
+        def append(*events):
+            with open(path, "a", encoding="utf-8") as dump:
+                for event in events:
+                    dump.write(json.dumps(event) + "\n")
+
+        def message(kind, timestamp, response_id, **fields):
+            return {"type": kind, "message": {
+                "role": "assistant", "timestamp": timestamp, "responseId": response_id, **fields,
+            }}
+
+        def update(kind, **fields):
+            return {"type": "message_update", "assistantMessageEvent": {"type": kind, **fields}}
+
+        def tool(kind, tool_id, name, **fields):
+            return {"type": "tool_execution_" + kind, "toolCallId": tool_id, "toolName": name, **fields}
+
+        task = asyncio.create_task(runner._tail_stream_log(run))
+        self.addAsyncCleanup(self._stop_tailer, task)
+        append(
+            message("message_start", 11, "first"),
+            update("thinking_start", contentIndex=0),
+            update("thinking_delta", contentIndex=0, delta="**Checking**"),
+            update("thinking_end", contentIndex=0, content="**Checking**\nInspect the inputs."),
+            update("toolcall_end", toolCall={"id": "edit", "name": "edit_file", "arguments": {
+                "file_path": "src/chat.ts", "old_string": "old\n", "new_string": "new\nmore\n",
+            }}),
+            message("message_end", 11, "first", stopReason="toolUse"),
+            tool("start", "edit", "edit_file", args={"file_path": "src/chat.ts", "private": "excluded"}),
+            tool("end", "edit", "edit_file", result={"content": [{"text": "OK"}]}, isError=False),
+            tool("start", "todos", "write_todos", args={"todos": [{"content": "Check result", "status": "in_progress"}]}),
+            tool("end", "todos", "write_todos", isError=False),
+            tool("start", "shell", "bash", args={"command": "x" * 10_000, "url": {"nested": "excluded"}}),
+            tool("end", "shell", "bash", result={"content": [{"type": "text", "text": "\n\nFailure " + "x" * 400 + "\nTrace"}]}, isError=True),
+        )
+        activity = [await asyncio.wait_for(run.stream_queue.get(), 2) for _ in range(12)]
+        self.assertEqual([item["revision"] for item in activity], list(range(1, 13)))
+        self.assertTrue(all(item["text"] == "" and not item["done"] for item in activity))
+        self.assertEqual(activity[1]["thinkingPhases"], [""])
+        self.assertEqual(activity[2]["thinking"], "**Checking**")
+        self.assertEqual(activity[3]["thinking"], "**Checking**\nInspect the inputs.")
+        self.assertEqual(activity[4]["tools"][0]["status"], "running")
+        self.assertEqual(activity[7]["tools"][0]["status"], "done")
+        self.assertNotIn("errorText", activity[7]["tools"][0])
+        self.assertEqual(activity[7]["tools"][0]["args"], {"file_path": "src/chat.ts"})
+        self.assertEqual(activity[-1]["todos"], [{"content": "Check result", "status": "in_progress"}])
+        edit, _, shell = activity[-1]["tools"]
+        self.assertEqual((edit["diff"]["added"], edit["diff"]["removed"]), (2, 1))
+        self.assertIn("-old\n+new\n+more", edit["diff"]["preview"])
+        self.assertEqual(shell["args"], {"command": "x" * 500})
+        self.assertEqual(shell["status"], "error")
+        self.assertEqual(shell["errorText"], ("Failure " + "x" * 400)[:200])
+
+        append(
+            message("message_start", 22, "second"),
+            update("text_delta", delta="Final"),
+            message("message_end", 22, "second", content=[
+                {"type": "thinking", "thinking": "**Reviewing**\nLooks good."},
+                {"type": "toolCall", "id": "read", "name": "read_file", "arguments": {"path": "notes"}},
+                {"type": "text", "text": "Final answer."},
+            ]),
+        )
+        run.finished_at = 1
+        await asyncio.wait_for(task, 2)
+        next_step, text, final = [run.stream_queue.get_nowait() for _ in range(3)]
+        self.assertEqual(next_step["runId"], activity[-1]["runId"])
+        self.assertNotEqual(next_step["streamId"], activity[-1]["streamId"])
+        self.assertEqual((next_step["messageTs"], next_step["responseId"]), (22, "second"))
+        self.assertEqual(next_step["tools"], activity[-1]["tools"])
+        self.assertEqual(next_step["text"], "")
+        self.assertEqual(text["text"], "Final")
+        self.assertEqual(final["text"], "Final answer.")
+        self.assertTrue(final["done"])
+        self.assertEqual(final["thinkingPhases"], ["**Checking**\nInspect the inputs.", "**Reviewing**\nLooks good."])
+        self.assertEqual([entry["id"] for entry in final["tools"]], ["edit", "todos", "shell", "read"])
+
+    async def test_abort_without_message_end_still_settles_tool_only_snapshot(self):
+        path = runner._stream_log()
+        run = runner.Run(SESSION_ID, "Test", None, -1, path, finished_at=1, is_aborted=True)
+        self.addCleanup(runner._remove_stream_log, path)
+        Path(path).write_text(json.dumps({
+            "type": "tool_execution_start", "toolCallId": "edit", "toolName": "edit_file",
+            "args": {"path": "a", "old_string": "old", "new_string": "new\n" * 10000},
+        }), encoding="utf-8")
+
+        await runner._tail_stream_log(run)
+
+        active, stopped = [run.stream_queue.get_nowait() for _ in range(2)]
+        self.assertEqual((active["text"], active["done"]), ("", False))
+        self.assertEqual(active["tools"][0]["diff"]["added"], 10000)
+        self.assertLess(len(active["tools"][0]["diff"]["preview"]), 1100)
+        self.assertEqual((stopped["stopReason"], stopped["done"]), ("aborted", True))
+
+    async def test_message_end_recovers_missing_phases_and_a_stop_reported_as_error(self):
+        run = runner.Run(SESSION_ID, "Test", None, -1, "")
+        state = runner._StreamState(run)
+        state.consume({"type": "message_start", "message": {"role": "assistant"}})
+        state.consume({"type": "message_update", "assistantMessageEvent": {
+            "type": "thinking_delta", "contentIndex": 2, "delta": "Second thought",
+        }})
+        state.consume({"type": "message_end", "message": {
+            "role": "assistant", "stopReason": "error", "errorMessage": "The turn was stopped",
+            "content": [
+                {"type": "thinking", "thinking": "Missed first thought"},
+                {"type": "text", "text": "Partial answer"},
+                {"type": "thinking"},
+            ],
+        }})
+
+        snapshot = run.stream_snapshot
+        self.assertEqual(snapshot["thinkingPhases"], ["Missed first thought", "Second thought"])
+        self.assertEqual(snapshot["thinking"], "Second thought")
+        self.assertEqual((snapshot["stopReason"], snapshot["done"]), ("aborted", True))
+
+    async def _stop_tailer(self, task):
+        if not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)

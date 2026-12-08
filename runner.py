@@ -4,7 +4,7 @@
   - 파이프로 실행하면 stdout 0바이트. TTY 가 있어야 동작한다 → pty 필수.
   - PTY 를 주면 최종 답변만 깔끔하게 나온다. 중간 과정(thinking/tool)은 안 나온다.
   - 중간 과정은 messages.jsonl 에 실시간으로 쌓인다 → 스트리밍은 sessions.tail_messages 담당.
-  - Final-answer text deltas come from the CLI's hidden --log-dump raw-event stream.
+  - Live assistant events come from the CLI's hidden --log-dump raw-event stream.
   - exec 는 자기 session id 를 출력하지 않는다. 새로 생긴 세션 디렉토리로 역추적해야 한다.
     그래서 신규 실행은 뮤텍스로 직렬화한다. (데스크탑에서 동시에 Aside 를 쓰면 오탐 가능 —
     이 설계의 유일한 취약점이라 로그를 남긴다.)
@@ -162,11 +162,235 @@ def _publish_stream(run: Run, snapshot: dict) -> None:
     run.stream_queue.put_nowait(snapshot)
 
 
+_TOOL_TEXT_KEYS = (
+    "title", "command", "path", "file_path", "query", "url",
+    "description", "action", "session_id",
+)
+_THINKING_LIMIT = 12_000
+
+
+def _live_diff(name: str, args: dict) -> dict | None:
+    """Summarize a replacement or new file, with a bounded unified preview."""
+    path = args.get("path") or args.get("file_path")
+    if name not in ("edit_file", "write_file") or not isinstance(path, str) or not path:
+        return None
+    old = args.get("old_string", "") if name == "edit_file" else ""
+    new = args.get("new_string") if name == "edit_file" else args.get("content")
+    if not isinstance(old, str) or not isinstance(new, str):
+        return None
+    removed = old.count("\n") + int(bool(old) and not old.endswith("\n"))
+    added = new.count("\n") + int(bool(new) and not new.endswith("\n"))
+    lines = [f"--- {path[:300]}", f"+++ {path[:300]}", f"@@ -{int(bool(removed))},{removed} +{int(bool(added))},{added} @@"]
+    lines.extend("-" + line for line in old[:1000].splitlines()[:12])
+    lines.extend("+" + line for line in new[:1000].splitlines()[:12])
+    if max(len(old), len(new)) > 1000 or max(added, removed) > 12:
+        lines.append("…")
+    return {"path": path[:500], "added": added, "removed": removed, "preview": "\n".join(lines)}
+
+
+def _live_tool_args(args: dict) -> dict:
+    """Only keep bounded display fields from a tool invocation."""
+    preview = {key: args[key][:500] for key in _TOOL_TEXT_KEYS if isinstance(args.get(key), str)}
+    if isinstance(args.get("queries"), list):
+        preview["queries"] = [query[:180] for query in args["queries"][:6] if isinstance(query, str)]
+    return preview
+
+
+def _tool_error(result: object) -> str:
+    """Read the first displayable error line without forwarding the tool result."""
+    if isinstance(result, dict):
+        result = result.get("content") or result.get("error") or result.get("message")
+    parts = result if isinstance(result, list) else [result]
+    for part in parts:
+        value = part.get("text") if isinstance(part, dict) else part
+        if isinstance(value, str):
+            for line in _strip_ansi(value[:4096]).splitlines():
+                if line.strip():
+                    return line.strip()[:200]
+    return ""
+
+
+class _StreamState:
+    """Retain activity across the assistant messages that make up a CLI run."""
+
+    def __init__(self, run: Run):
+        self.run = run
+        self.index = 0
+        self.current: dict = {}
+        self.phases: list[str] = []
+        self.phase_positions: dict[int, int] = {}
+        self.phase_index = 0
+        self.tools: dict[str, dict] = {}
+        self.todos: list[dict] | None = None
+
+    def _identity(self, message: dict) -> None:
+        if isinstance(message.get("timestamp"), (int, float)):
+            self.current["messageTs"] = message["timestamp"]
+        if isinstance(message.get("responseId"), str):
+            self.current["responseId"] = message["responseId"]
+
+    def _start(self, message: dict) -> None:
+        self.index += 1
+        self.current = {
+            "runId": self.run.stream_id,
+            "streamId": f"{self.run.stream_id}:{self.index}",
+            "revision": 0,
+            "text": "",
+            "done": False,
+        }
+        self.phase_positions.clear()
+        self.phase_index = 0
+        self._identity(message)
+
+    def _publish(self) -> None:
+        self.current["revision"] += 1
+        snapshot = dict(self.current)
+        if self.phases:
+            snapshot.update(thinking=self.phases[-1], thinkingPhases=list(self.phases))
+        if self.tools:
+            snapshot["tools"] = list(self.tools.values())
+        if self.todos is not None:
+            snapshot["todos"] = self.todos
+        _publish_stream(self.run, snapshot)
+
+    def _thinking(self, index: int, text: str, append: bool = False) -> None:
+        position = self.phase_positions.get(index)
+        if position is None:
+            position = self.phase_positions[index] = len(self.phases)
+            self.phases.append("")
+        previous = self.phases[position]
+        self.phases[position] = ((previous + text[:_THINKING_LIMIT]) if append else text)[:_THINKING_LIMIT]
+
+    def _tool(self, tool_id: object, name: object, args: object,
+              status: str | None = None, error: str = "") -> bool:
+        if not isinstance(tool_id, str) or not tool_id:
+            return False
+        previous = self.tools.get(tool_id, {})
+        entry = {"id": tool_id, "name": "", "status": "running", **previous}
+        if isinstance(name, str) and name:
+            entry["name"] = name[:120]
+        if isinstance(args, dict):
+            entry["args"] = {**entry.get("args", {}), **_live_tool_args(args)}
+            diff = _live_diff(entry["name"], args)
+            if diff is not None:
+                entry["diff"] = diff
+            todos = args.get("todos")
+            if entry["name"] == "write_todos" and isinstance(todos, list):
+                self.todos = [
+                    {"content": item["content"][:300], "status": item["status"][:40]}
+                    for item in todos[:100] if isinstance(item, dict)
+                    and isinstance(item.get("content"), str) and isinstance(item.get("status"), str)
+                ]
+        if status:
+            entry["status"] = status
+        if error:
+            entry["errorText"] = error
+        self.tools[tool_id] = entry
+        return True
+
+    def _update(self, update: dict) -> bool:
+        kind = update.get("type")
+        delta = update.get("delta")
+        if kind == "text_delta" and isinstance(delta, str) and delta:
+            self.current["text"] += delta
+            return True
+        index = update.get("contentIndex")
+        if kind in ("thinking_start", "thinking_delta", "thinking_end"):
+            if not isinstance(index, int):
+                if kind == "thinking_start" and self.phase_index in self.phase_positions:
+                    self.phase_index += 1
+                index = self.phase_index
+            self.phase_index = index
+            value = delta if kind == "thinking_delta" else update.get("content")
+            if isinstance(value, str) or index not in self.phase_positions:
+                self._thinking(index, value if isinstance(value, str) else "", kind == "thinking_delta")
+            return True
+        if kind in ("toolcall_start", "toolcall_end"):
+            tool = update.get("toolCall")
+            if not isinstance(tool, dict):
+                partial = update.get("partial")
+                blocks = partial.get("content") if isinstance(partial, dict) else None
+                if isinstance(blocks, list) and isinstance(index, int) and 0 <= index < len(blocks):
+                    tool = blocks[index]
+            if isinstance(tool, dict):
+                return self._tool(tool.get("id"), tool.get("name"), tool.get("arguments", tool.get("args")))
+        return False
+
+    def _end(self, message: dict) -> None:
+        self._identity(message)
+        self.current["text"] = _assistant_text(message) or self.current["text"]
+        stop = message.get("stopReason")
+        if isinstance(stop, str):
+            error = message.get("errorMessage")
+            if stop == "error" and isinstance(error, str) and re.search(r"\b(?:aborted|stopped)\b", error, re.I):
+                stop = "aborted"
+            self.current["stopReason"] = stop
+        blocks = message.get("content")
+        if isinstance(blocks, list):
+            canonical_phases: dict[int, str] = {}
+            for index, block in enumerate(blocks):
+                if not isinstance(block, dict):
+                    continue
+                if block.get("type") == "thinking":
+                    value = block.get("thinking", block.get("text"))
+                    position = self.phase_positions.get(index)
+                    if not isinstance(value, str) or not value:
+                        value = self.phases[position] if position is not None else ""
+                    canonical_phases[index] = value[:_THINKING_LIMIT]
+                if block.get("type") == "toolCall":
+                    self._tool(block.get("id"), block.get("name"), block.get("arguments", block.get("args")))
+            if canonical_phases:
+                start = len(self.phases) - len(self.phase_positions)
+                self.phases[start:] = canonical_phases.values()
+                self.phase_positions = {index: start + position for position, index in enumerate(canonical_phases)}
+        self.current["done"] = bool(self.current["text"]) or stop in ("aborted", "error")
+
+    def consume(self, event: dict) -> None:
+        """Apply one raw event and publish an independent snapshot when it changes."""
+        kind = event.get("type")
+        message = event.get("message")
+        if kind in ("message_start", "message_end"):
+            if not isinstance(message, dict) or message.get("role") != "assistant":
+                return
+            if kind == "message_start" or not self.current:
+                self._start(message)
+            if kind == "message_end":
+                self._end(message)
+        elif kind == "message_update":
+            update = event.get("assistantMessageEvent")
+            if not self.current or not isinstance(update, dict) or not self._update(update):
+                return
+        elif kind in ("tool_execution_start", "tool_execution_end"):
+            if not self.current:
+                self._start({})
+            status = None
+            if kind == "tool_execution_end":
+                status = "error" if event.get("isError") else "done"
+            if not self._tool(event.get("toolCallId"), event.get("toolName"), event.get("args"),
+                              status, _tool_error(event.get("result")) if status == "error" else ""):
+                return
+        else:
+            return
+        self._publish()
+
+    def finish(self) -> None:
+        """Settle a partial message when the CLI exits without a final event."""
+        if not self.current:
+            if not self.run.is_aborted:
+                return
+            self._start({})
+        if self.run.is_aborted:
+            self.current["stopReason"] = "aborted"
+        elif self.current["done"] or not (self.current["text"] or self.tools or self.phases):
+            return
+        self.current["done"] = True
+        self._publish()
+
+
 async def _tail_stream_log(run: Run) -> None:
-    """Read the CLI's hidden raw-event dump and retain only final-answer text deltas."""
+    """Read the CLI raw-event dump and publish a live assistant timeline."""
     offset, buf = 0, b""
-    assistant_index = 0
-    current: dict | None = None
+    state = _StreamState(run)
     stable_after_finish = 0
     try:
         while run.running or stable_after_finish < 3:
@@ -191,48 +415,8 @@ async def _tail_stream_log(run: Run) -> None:
                             event = json.loads(raw)
                         except (json.JSONDecodeError, UnicodeDecodeError):
                             continue
-                        if not isinstance(event, dict):
-                            continue
-                        event_type = event.get("type")
-                        message = event.get("message")
-                        if (event_type == "message_start" and isinstance(message, dict)
-                                and message.get("role") == "assistant"):
-                            assistant_index += 1
-                            run.stream_snapshot = None
-                            current = {
-                                "runId": run.stream_id,
-                                "streamId": f"{run.stream_id}:{assistant_index}",
-                                "revision": 0,
-                                "text": "",
-                                "done": False,
-                            }
-                            if isinstance(message.get("timestamp"), (int, float)):
-                                current["messageTs"] = message["timestamp"]
-                            if isinstance(message.get("responseId"), str):
-                                current["responseId"] = message["responseId"]
-                            continue
-                        if event_type == "message_update" and current is not None:
-                            update = event.get("assistantMessageEvent")
-                            if not isinstance(update, dict) or update.get("type") != "text_delta":
-                                continue
-                            delta = update.get("delta")
-                            if not isinstance(delta, str) or not delta:
-                                continue
-                            current = {**current, "revision": current["revision"] + 1,
-                                       "text": current["text"] + delta}
-                            _publish_stream(run, current)
-                            continue
-                        if (event_type == "message_end" and current is not None
-                                and isinstance(message, dict) and message.get("role") == "assistant"):
-                            text = _assistant_text(message)
-                            current = {**current, "revision": current["revision"] + 1,
-                                       "text": text or current["text"], "done": True}
-                            if isinstance(message.get("timestamp"), (int, float)):
-                                current["messageTs"] = message["timestamp"]
-                            if isinstance(message.get("responseId"), str):
-                                current["responseId"] = message["responseId"]
-                            _publish_stream(run, current)
-                            current = None
+                        if isinstance(event, dict):
+                            state.consume(event)
             except OSError:
                 pass
             if run.running:
@@ -240,9 +424,7 @@ async def _tail_stream_log(run: Run) -> None:
                 continue
             stable_after_finish = 0 if changed else stable_after_finish + 1
             await asyncio.sleep(_STREAM_POLL_SEC)
-        if current is not None and current["text"] and not current["done"]:
-            current = {**current, "revision": current["revision"] + 1, "done": True}
-            _publish_stream(run, current)
+        state.finish()
     finally:
         run.stream_complete = True
         _remove_stream_log(run.stream_log_path)

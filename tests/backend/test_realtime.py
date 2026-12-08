@@ -217,6 +217,44 @@ class HubStreamTests(support.IsolatedBackendTest):
         self.assertEqual(socket.payloads[0]["text"], "latest")
         self.assertTrue(stream_queue.empty())
 
+    async def test_activity_only_snapshot_is_delivered_after_canonical_and_on_reconnect(self):
+        hub = server.Hub()
+        first = FakeSocket()
+        reconnected = FakeSocket()
+        hub._subs[SESSION_ID] = {first}
+        hub._committed_assistants[SESSION_ID] = [(123, "response")]
+        activity = {
+            "runId": "run", "streamId": "stream", "revision": 3,
+            "text": "", "done": False, "messageTs": 123, "responseId": "response",
+            "thinking": "**Checking**", "thinkingPhases": ["Planning", "**Checking**"],
+            "tools": [{"id": "shell", "name": "bash", "status": "error", "errorText": "Test failed"}],
+            "todos": [{"content": "Check result", "status": "in_progress"}],
+        }
+
+        async def frames(_run):
+            yield activity
+
+        run = SimpleNamespace(session_id=SESSION_ID, stream_snapshot=activity, stream_queue=asyncio.Queue())
+        with patch("server.runner.stream_events", new=frames), patch("server.runner.get_run", return_value=run):
+            await hub.watch_stream(run)
+            await hub.send_stream_snapshot(reconnected, SESSION_ID)
+
+        expected = {"op": "msg.delta", "sessionId": SESSION_ID, **activity}
+        self.assertEqual(first.payloads, [expected])
+        self.assertEqual(reconnected.payloads, [expected])
+
+    async def test_run_done_preserves_the_aborted_status(self):
+        hub = server.Hub()
+        socket = FakeSocket()
+        hub._subs[SESSION_ID] = {socket}
+        run = SimpleNamespace(session_id=SESSION_ID, running=False, stream_id="run",
+                              is_aborted=True, exit_code=0, error=None)
+        with patch("server.push_ntfy", new=AsyncMock()), patch("server.config.JSONL_POLL_SEC", new=0):
+            await hub.watch_run(run)
+        self.assertEqual(socket.payloads, [{
+            "op": "run.done", "sessionId": SESSION_ID, "runId": "run", "exitCode": 0, "aborted": True,
+        }])
+
     async def test_broadcast_removes_dead_socket_and_cancels_unused_subscription(self):
         hub = server.Hub()
         dead = FakeSocket(fail=True)

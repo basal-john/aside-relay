@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react"
+import { hasLiveActivity, isStoppedReason, parseLiveTodos, parseLiveTools } from "./quietChat"
 import { formatRequestError } from "./errors"
 import { useAutoRefresh } from "./useAutoRefresh"
 import { SESSION_CHANGE_EVENT } from "./ui"
@@ -93,12 +94,14 @@ type PendingRequest = {
 
 type ActiveLiveAssistant = LiveAssistant & {
   canonicalStartSeq: number
+  committed?: boolean
 }
 
 type QueueResponse = { items: QueuedMessage[]; isPaused: boolean }
 type QueueMutation = { id: string; sessionId?: string; generation: number; update: (state: QueueResponse) => QueueResponse }
 
-type SocketMessage = {
+type SocketMessage = Pick<LiveAssistant, "thinking" | "thinkingPhases" | "tools" | "todos" | "stopReason"> & {
+  aborted?: boolean
   op: string
   requestId?: string
   sessionId?: string
@@ -221,6 +224,14 @@ const parseSocketMessage = (raw: string): SocketMessage | undefined => {
           ? value.messageTs
           : undefined,
       responseId: typeof value.responseId === "string" ? value.responseId : undefined,
+      thinking: typeof value.thinking === "string" ? value.thinking : undefined,
+      thinkingPhases: Array.isArray(value.thinkingPhases)
+        ? value.thinkingPhases.filter((item): item is string => typeof item === "string")
+        : undefined,
+      tools: parseLiveTools(value.tools),
+      todos: parseLiveTodos(value.todos),
+      stopReason: typeof value.stopReason === "string" ? value.stopReason : undefined,
+      aborted: value.aborted === true,
       error:
         typeof value.message === "string"
           ? formatRequestError({ message: value.message })
@@ -253,6 +264,7 @@ export const useChat = (): UseChat => {
   const [sessions, setSessions] = useState<ChatSession[]>([])
   const [messages, setMessages] = useState<ChatMessage[]>([])
   const [liveAssistant, setLiveAssistant] = useState<LiveAssistant>()
+  const [stoppedSessionId, setStoppedSessionId] = useState<string>()
   const [cursor, setCursor] = useState<string>()
   const [total, setTotal] = useState(0)
   const [matched, setMatched] = useState(0)
@@ -285,7 +297,7 @@ export const useChat = (): UseChat => {
   const liveAssistantRef = useRef<ActiveLiveAssistant | undefined>(undefined)
   const activeRunIdsRef = useRef(new Map<string, string>())
   const retiredStreamIdsRef = useRef(new Set<string>())
-  const abortedRunIdsRef = useRef(new Set<string>())
+  const closedRunIdsRef = useRef(new Set<string>())
   const isUnmountedRef = useRef(false)
   const queueMutationRef = useRef<string | undefined>(undefined)
   const queueRevisionRef = useRef(0)
@@ -327,12 +339,31 @@ export const useChat = (): UseChat => {
     [rememberRetiredStream],
   )
 
+  /** Remembers completed runs so queued frames cannot revive them. */
+  const closeRunStream = useCallback((sessionId: string, runId: string) => {
+    const closed = closedRunIdsRef.current
+    closed.add(getRunKey(sessionId, runId))
+    if (closed.size > MAX_STALE_STREAM_KEYS) {
+      const oldest = closed.values().next().value
+      if (typeof oldest === "string") closed.delete(oldest)
+    }
+  }, [])
+
+  /** Switches to canonical prose while retaining activity for the active run. */
   const reconcileLiveAssistant = useCallback(
-    (canonicalMessages: ChatMessage[]) => {
+    (canonicalMessages: ChatMessage[], running = true) => {
       const active = liveAssistantRef.current
       if (!active || active.sessionId !== sessionIdRef.current) return
-      const reconciled = canonicalMessages.some((message) => isCanonicalMatch(active, message))
-      if (reconciled) retireLiveAssistant(active.sessionId, active.streamId)
+      running = running && !closedRunIdsRef.current.has(getRunKey(active.sessionId, active.runId))
+      const committed = active.committed || canonicalMessages.some((message) => isCanonicalMatch(active, message))
+      if (!running && isStoppedReason(active.stopReason)) setStoppedSessionId(active.sessionId)
+      if ((!running && (committed || !active.text)) || (committed && !hasLiveActivity(active))) {
+        retireLiveAssistant(active.sessionId, active.streamId)
+      } else if (committed && !active.committed) {
+        const next = { ...active, committed: true, done: active.done || !!active.text }
+        liveAssistantRef.current = next
+        setLiveAssistant({ ...next, text: "" })
+      }
     },
     [retireLiveAssistant],
   )
@@ -468,7 +499,7 @@ export const useChat = (): UseChat => {
         : result.messages
       messagesRef.current = nextMessages
       setMessages(nextMessages)
-      reconcileLiveAssistant(nextMessages)
+      reconcileLiveAssistant(nextMessages, result.running)
       nextSeqRef.current = Math.max(result.nextSeq, (nextMessages.at(-1)?.seq ?? -1) + 1)
       offsetRef.current = result.offset
       if (
@@ -721,6 +752,8 @@ export const useChat = (): UseChat => {
       const accepted = settlePendingRequest(requestId, true)
       if (!accepted) return
       activeRunIdsRef.current.set(acceptedSessionId, runId)
+      setStoppedSessionId(current => current === acceptedSessionId ? undefined : current)
+      if (liveAssistantRef.current?.runId !== runId) retireLiveAssistant(acceptedSessionId)
       setRunningSessionIds((current) =>
         current.includes(acceptedSessionId) ? current : [...current, acceptedSessionId],
       )
@@ -744,7 +777,7 @@ export const useChat = (): UseChat => {
       }
       void refreshSessions()
     },
-    [bindStartingQueue, fetchMessages, refreshSessions, settlePendingRequest, subscribe],
+    [bindStartingQueue, fetchMessages, refreshSessions, retireLiveAssistant, settlePendingRequest, subscribe],
   )
 
   const recoverPendingRequest = useCallback(
@@ -814,6 +847,8 @@ export const useChat = (): UseChat => {
       if (payload.op === "run.started" && !payload.requestId && payload.sessionId && payload.runId) {
         const startedSessionId = payload.sessionId
         activeRunIdsRef.current.set(startedSessionId, payload.runId)
+        setStoppedSessionId(current => current === startedSessionId ? undefined : current)
+        if (liveAssistantRef.current?.runId !== payload.runId) retireLiveAssistant(startedSessionId)
         setRunningSessionIds((current) => current.includes(startedSessionId) ? current : [...current, startedSessionId])
         if (payload.sessionId === sessionIdRef.current) {
           void fetchMessages(payload.sessionId, openGenerationRef.current).catch(() => undefined)
@@ -844,10 +879,12 @@ export const useChat = (): UseChat => {
         payload.done !== undefined
       ) {
         if (payload.sessionId !== sessionIdRef.current || payload.revision < 0) return
+        const activeRunId = activeRunIdsRef.current.get(payload.sessionId)
+        if (activeRunId && activeRunId !== payload.runId) return
         const streamKey = getStreamKey(payload.sessionId, payload.streamId)
         if (
           retiredStreamIdsRef.current.has(streamKey) ||
-          abortedRunIdsRef.current.has(getRunKey(payload.sessionId, payload.runId))
+          closedRunIdsRef.current.has(getRunKey(payload.sessionId, payload.runId))
         ) {
           return
         }
@@ -871,8 +908,13 @@ export const useChat = (): UseChat => {
           messageTs: payload.messageTs ?? (sameStream ? current.messageTs : undefined),
           responseId: payload.responseId ?? (sameStream ? current.responseId : undefined),
           canonicalStartSeq: sameStream ? current.canonicalStartSeq : nextSeqRef.current,
+          thinking: payload.thinking,
+          thinkingPhases: payload.thinkingPhases,
+          tools: payload.tools,
+          todos: payload.todos,
+          stopReason: payload.stopReason,
         }
-        const alreadyCanonical = messagesRef.current.some((message) => {
+        const alreadyCanonical = (sameStream && current.committed) || messagesRef.current.some((message) => {
           if (isCanonicalMatch(next, message)) return true
           return (
             !next.responseId &&
@@ -883,7 +925,7 @@ export const useChat = (): UseChat => {
             getAssistantText(message) === next.text
           )
         })
-        if (alreadyCanonical) {
+        if (alreadyCanonical && !hasLiveActivity(next)) {
           if (sameStream) retireLiveAssistant(next.sessionId, next.streamId)
           rememberRetiredStream(next.sessionId, next.streamId)
           return
@@ -891,18 +933,13 @@ export const useChat = (): UseChat => {
         if (current && !sameStream) {
           retireLiveAssistant(current.sessionId, current.streamId)
         }
+        if (alreadyCanonical) {
+          next.committed = true
+          next.done ||= !!next.text
+        }
         liveAssistantRef.current = next
         activeRunIdsRef.current.set(next.sessionId, next.runId)
-        setLiveAssistant({
-          sessionId: next.sessionId,
-          runId: next.runId,
-          streamId: next.streamId,
-          revision: next.revision,
-          text: next.text,
-          done: next.done,
-          messageTs: next.messageTs,
-          responseId: next.responseId,
-        })
+        setLiveAssistant(alreadyCanonical ? { ...next, text: "" } : next)
         return
       }
       if (payload.op === "msg" && payload.sessionId && payload.message) {
@@ -946,8 +983,12 @@ export const useChat = (): UseChat => {
           return
         }
         activeRunIdsRef.current.delete(payload.sessionId)
+        closeRunStream(payload.sessionId, payload.runId)
         setRunningSessionIds((current) => current.filter((id) => id !== payload.sessionId))
         if (payload.sessionId === sessionIdRef.current) {
+          const active = liveAssistantRef.current
+          const stopped = payload.aborted || (active?.runId === payload.runId && isStoppedReason(active.stopReason))
+          if (stopped) setStoppedSessionId(payload.sessionId)
           const generation = openGenerationRef.current
           void fetchMessages(payload.sessionId, generation)
             .then(() => {
@@ -965,7 +1006,7 @@ export const useChat = (): UseChat => {
                 setPendingAttachments([])
                 pendingAttachmentsRef.current = []
                 pushToast(`${payload.error ?? "The response couldn't start."} Your message was restored.`)
-              } else if (payload.error) {
+              } else if (payload.error && !stopped) {
                 pushToast(payload.error)
               }
             })
@@ -998,6 +1039,7 @@ export const useChat = (): UseChat => {
     },
     [
       acceptRun,
+      closeRunStream,
       fetchMessages,
       newChat,
       pushToast,
@@ -1042,6 +1084,7 @@ export const useChat = (): UseChat => {
       }
     }
     socket.onmessage = (event: MessageEvent<string>) => {
+      if (socketRef.current !== socket) return
       lastSocketMessageAtRef.current = Date.now()
       handleSocketMessage(event)
     }
@@ -1049,6 +1092,7 @@ export const useChat = (): UseChat => {
     socket.onclose = (event) => {
       if (socketRef.current !== socket || isUnmountedRef.current) return
       socketRef.current = undefined
+      activeRunIdsRef.current.clear()
       setIsConnected(false)
       const closedWithToken = tokenRef.current
       const tokenSaveRevision = tokenSaveRevisionRef.current
@@ -1235,6 +1279,8 @@ export const useChat = (): UseChat => {
             history.pushState({}, "", `/c/${encodeURIComponent(result.sessionId)}`)
           }
           activeRunIdsRef.current.set(result.sessionId, result.runId)
+          if (liveAssistantRef.current?.runId !== result.runId) retireLiveAssistant(result.sessionId)
+          setStoppedSessionId(current => current === result.sessionId ? undefined : current)
           setRunningSessionIds((current) =>
             current.includes(result.sessionId) ? current : [...current, result.sessionId],
           )
@@ -1521,14 +1567,8 @@ export const useChat = (): UseChat => {
         setRunningSessionIds((current) => current.filter((id) => id !== selectedSessionId))
         const active = liveAssistantRef.current
         const runId = activeRunIdsRef.current.get(selectedSessionId) ?? active?.runId
-        if (runId) {
-          const abortedRuns = abortedRunIdsRef.current
-          abortedRuns.add(getRunKey(selectedSessionId, runId))
-          if (abortedRuns.size > MAX_STALE_STREAM_KEYS) {
-            const oldest = abortedRuns.values().next().value
-            if (typeof oldest === "string") abortedRuns.delete(oldest)
-          }
-        }
+        if (runId) closeRunStream(selectedSessionId, runId)
+        setStoppedSessionId(selectedSessionId)
         activeRunIdsRef.current.delete(selectedSessionId)
         retireLiveAssistant(selectedSessionId)
         setPendingPrompt(undefined)
@@ -1543,7 +1583,7 @@ export const useChat = (): UseChat => {
       return false
     }
     finally { setStoppingSessionId(current => current === selectedSessionId ? undefined : current) }
-  }, [api, pushToast, refreshQueue, retireLiveAssistant, stoppingSessionId])
+  }, [api, closeRunStream, pushToast, refreshQueue, retireLiveAssistant, stoppingSessionId])
 
   const setSearchQuery = useCallback(
     (query: string) => {
@@ -1768,6 +1808,7 @@ export const useChat = (): UseChat => {
     sessions,
     messages,
     liveAssistant,
+    turnStopped: !!sessionId && stoppedSessionId === sessionId,
     hasMore: Boolean(cursor),
     total,
     matched,

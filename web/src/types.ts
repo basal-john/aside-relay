@@ -57,6 +57,21 @@ export type ChatMessage = {
   }
 }
 
+/** A tool invocation shown in the compact activity timeline. */
+export type LiveToolStep = {
+  id: string
+  name: string
+  status: "running" | "done" | "error"
+  title?: string
+  target?: string
+  mono?: boolean
+  category?: "read" | "search" | "shell" | "fetch" | "edit" | "agent" | "tool"
+  errorText?: string
+  diff?: { path: string; added: number; removed: number; preview?: string }
+}
+
+export type LiveTodo = { content: string; status: string }
+
 export type LiveAssistant = {
   sessionId: string
   runId: string
@@ -66,6 +81,11 @@ export type LiveAssistant = {
   done: boolean
   messageTs?: number
   responseId?: string
+  thinking?: string
+  thinkingPhases?: string[]
+  tools?: LiveToolStep[]
+  todos?: LiveTodo[]
+  stopReason?: string
 }
 
 export type ChatSession = {
@@ -140,6 +160,7 @@ export type UseChat = {
   sessions: ChatSession[]
   messages: ChatMessage[]
   liveAssistant?: LiveAssistant
+  turnStopped?: boolean
   hasMore: boolean
   total: number
   matched: number
