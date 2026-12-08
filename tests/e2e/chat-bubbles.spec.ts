@@ -32,20 +32,19 @@ for (const theme of ['light', 'dark'] as const) {
     console.log(`390×844 ${theme} pre=${codeWidth} table=${tableWidth}`);
     expect(codeWidth).toBeGreaterThanOrEqual(330);
     await expect(history.getByText('Aside', { exact: true })).toHaveCount(2);
-    await expect(history.getByText('Basal', { exact: true })).toHaveCount(2);
-    await expect(history.getByText('B', { exact: true })).toHaveCount(2);
+    const userHeaders = history.getByText('Basal', { exact: true }).locator('..');
+    const userDots = userHeaders.locator('.user-dot');
+    await expect(userHeaders).toHaveCount(2);
     await expect(typing.locator('.assistant-dot')).toHaveCount(0);
     await expect(history.locator('.assistant-dot')).toHaveCount(2);
     for (const provider of ['Claude', 'Gemini', 'ChatGPT']) {
       await expect(history.getByText(provider, { exact: true })).toBeInViewport();
     }
     await expect(history.getByText(lines[0].text)).toBeInViewport();
-    const user = history.getByRole('article', { name: 'Your message' }).first();
+    const users = history.getByRole('article', { name: 'Your message' });
     const replies = history.getByRole('article', { name: 'Response' });
-    await expect(user).not.toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
     await expect(replies.first()).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
     const left = (await replies.first().boundingBox())!.x;
-    expect((await user.boundingBox())!.x).toBeGreaterThan(left);
     expect(left).toBe(20);
     expect((await typing.getByText('Aside is typing', { exact: true }).boundingBox())!.x).toBe(left);
     expect((await table.boundingBox())!.x).toBe(left);
@@ -53,6 +52,30 @@ for (const theme of ['light', 'dark'] as const) {
     await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
     if (process.env.BUBBLE_SHOTS && testInfo.project.name === 'mobile-webkit') {
       await page.screenshot({ path: `${process.env.BUBBLE_SHOTS}/typing-continued-${theme}.png`, scale: 'css' });
+    }
+
+    for (const width of [390, 1440]) {
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+      await expect(history.getByText('B', { exact: true })).toHaveCount(0);
+      await expect(userDots).toHaveCount(2);
+      await expect(users).toHaveCount(2);
+      const replyBox = (await replies.first().boundingBox())!;
+      const right = width === 390 ? 370 : replyBox.x + replyBox.width;
+      for (const [i, user] of (await users.all()).entries()) {
+        const dot = userDots.nth(i);
+        await expect(dot).toHaveCSS('background-color', theme === 'dark' ? 'rgb(94, 156, 255)' : 'rgb(29, 94, 170)');
+        const dotBox = (await dot.boundingBox())!;
+        expect([dotBox.width, dotBox.height]).toEqual([6, 6]);
+        expect(Math.abs(dotBox.x + dotBox.width - right)).toBeLessThanOrEqual(1);
+        await expect(user).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+        await expect(user).toHaveCSS('border-top-width', '0px');
+        await expect(user).toHaveCSS('border-left-width', '0px');
+        await expect(user).toHaveCSS('text-align', 'right');
+        await expect(user).toHaveCSS('color', theme === 'dark' ? 'rgb(207, 224, 255)' : 'rgb(23, 74, 139)');
+        const userBox = (await user.boundingBox())!;
+        expect(userBox.x).toBeGreaterThan(replyBox.x);
+        expect(Math.abs(userBox.x + userBox.width - right)).toBeLessThanOrEqual(1);
+      }
     }
   });
 }
@@ -84,30 +107,60 @@ function activityFirstConversation(mockAside: MockAside, includeReply = true) {
   });
 }
 
-test('Basal header and consecutive bubbles share the right edge', async ({ page, mockAside }) => {
+test('one Basal header and consecutive user messages share the right edge', async ({ page, mockAside }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   activityFirstConversation(mockAside);
   await page.goto(`/c/${SESSION_A}`);
   const history = page.getByRole('region', { name: 'Conversation', exact: true });
   const name = history.getByText('Basal', { exact: true });
-  const avatar = history.getByText('B', { exact: true });
-  const bubbles = history.getByRole('article', { name: 'Your message' });
+  const dot = name.locator('..').locator('.user-dot');
+  const messages = history.getByRole('article', { name: 'Your message' });
   await expect(name).toHaveCount(1);
-  await expect(avatar).toHaveCount(1);
-  await expect(bubbles).toHaveCount(2);
+  await expect(dot).toHaveCount(1);
+  await expect(messages).toHaveCount(2);
   await expect(name).toBeInViewport();
   const nameBox = (await name.boundingBox())!;
-  const avatarBox = (await avatar.boundingBox())!;
-  const right = avatarBox.x + avatarBox.width;
-  const centerOffset = (nameBox.y + nameBox.height / 2) - (avatarBox.y + avatarBox.height / 2);
+  const dotBox = (await dot.boundingBox())!;
+  const right = dotBox.x + dotBox.width;
+  const centerOffset = (nameBox.y + nameBox.height / 2) - (dotBox.y + dotBox.height / 2);
   expect.soft(Math.abs(centerOffset)).toBeLessThanOrEqual(2);
-  expect(nameBox.x + nameBox.width).toBeLessThan(avatarBox.x);
+  expect(nameBox.x + nameBox.width).toBeLessThan(dotBox.x);
   expect(Math.abs(right - 370)).toBeLessThanOrEqual(1);
-  for (const bubble of await bubbles.all()) {
-    const box = (await bubble.boundingBox())!;
+  for (const message of await messages.all()) {
+    const box = (await message.boundingBox())!;
     expect.soft(Math.abs(right - (box.x + box.width))).toBeLessThanOrEqual(1);
-    expect(box.y).toBeGreaterThan(avatarBox.y + avatarBox.height);
+    expect(box.y).toBeGreaterThan(dotBox.y + dotBox.height);
   }
+});
+
+test('a pending user message stays flat and right-aligned when sent', async ({ page, mockAside }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.addInitScript(() => localStorage.setItem('asideTheme', 'light'));
+  mockAside.pauseRuns = true;
+  await page.goto(`/c/${SESSION_A}`);
+  const history = page.getByRole('region', { name: 'Conversation', exact: true });
+  const reply = history.getByRole('article', { name: 'Response' });
+  await expect(reply).toBeInViewport();
+  const prompt = 'Please check the release notes:\n/Users/basalona/projects/aside-relay/docs/releases/2026-12-08/mobile-quiet-chat-acceptance.md';
+  await page.getByRole('textbox', { name: 'Message' }).fill(prompt);
+  await page.getByRole('button', { name: 'Send message' }).click();
+
+  const pending = history.getByRole('article', { name: 'Sending message' });
+  await expect(pending).toContainText(prompt);
+  const appearance = [['background-color', 'rgba(0, 0, 0, 0)'], ['color', 'rgb(23, 74, 139)'], ['text-align', 'right']] as const;
+  for (const [property, value] of appearance) await expect(pending).toHaveCSS(property, value);
+  const pendingBox = (await pending.boundingBox())!;
+  expect(Math.abs(pendingBox.x + pendingBox.width - 370)).toBeLessThanOrEqual(1);
+  expect(pendingBox.x).toBeGreaterThan((await reply.first().boundingBox())!.x);
+
+  await expect.poll(() => mockAside.socketMessages.some(message => message.op === 'continue')).toBe(true);
+  mockAside.releaseRun();
+  await expect(pending).toHaveCount(0);
+  const sent = history.getByRole('article', { name: 'Your message' }).last();
+  await expect(sent).toContainText(prompt);
+  for (const [property, value] of appearance) await expect(sent).toHaveCSS(property, value);
+  const sentBox = (await sent.boundingBox())!;
+  expect([sentBox.x, sentBox.width, sentBox.height]).toEqual([pendingBox.x, pendingBox.width, pendingBox.height]);
 });
 
 for (const theme of ['light', 'dark'] as const) {
@@ -207,8 +260,10 @@ test('a chat photo survives a reload as a local 128 pixel avatar', async ({ page
   await settings.getByLabel('Chat photo').setInputFiles('web/icons/icon-512.png');
   await expect(settings.locator('img[src^="data:image/png;base64,"]')).toBeVisible();
   await page.goto(`/c/${SESSION_A}`);
-  const photo = page.locator('#messages img[src^="data:image/png;base64,"]');
+  const header = page.locator('#messages').getByText('Basal', { exact: true }).locator('..');
+  const photo = header.locator('img[src^="data:image/png;base64,"]');
   await expect(photo).toBeVisible();
+  await expect(header.locator('.user-dot')).toHaveCount(0);
   expect(await photo.evaluate(async node => {
     const image = node as HTMLImageElement;
     await image.decode();

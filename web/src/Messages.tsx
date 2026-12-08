@@ -255,7 +255,7 @@ export function Messages({ chat, userPhoto, selectedModel, modelCatalog, listRef
     if (role === 'user') return <>
       {first && <div {...stylex.props(styles.assistantHeader, styles.userHeader)}>
         <strong>{USER_NAME}</strong>
-        <Avatar name={USER_NAME} photo={userPhoto} />
+        {userPhoto ? <Avatar name={USER_NAME} photo={userPhoto} /> : <i className="user-dot" aria-hidden="true" />}
       </div>}
       {content}
     </>;
@@ -419,7 +419,11 @@ const styles = stylex.create({
   userHeader: { alignSelf: 'flex-end' },
   provider: { fontSize: '.75rem', lineHeight: 1.35, color: tokens.muted, overflow: 'hidden', whiteSpace: 'nowrap', textOverflow: 'ellipsis' },
   message: { minWidth: 0, maxWidth: '100%', color: tokens.text },
-  user: { '@media (max-width: 820px)': { padding: '8px 12px', borderWidth: 1, borderStyle: 'solid', borderColor: tokens.border, backgroundColor: tokens.bubble, color: tokens.text, borderRadius: '16px 16px 4px 16px', lineHeight: 1.45 }, alignSelf: 'flex-end', maxWidth: '80%', padding: '9px 14px', backgroundColor: tokens.primary, color: tokens.primaryForeground, borderRadius: '18px 4px 18px 18px', fontSize: '1rem', lineHeight: 1.55 },
+  user: {
+    display: 'flex', flexDirection: 'column', alignItems: 'flex-end', alignSelf: 'flex-end', maxWidth: '82%', textAlign: 'right',
+    padding: 0, borderWidth: 0, borderRadius: 0, backgroundColor: 'transparent',
+    color: 'var(--quiet-user-text)', fontSize: '1rem', fontWeight: 450, lineHeight: 1.5,
+  },
   userText: { fontFamily: 'var(--font-content)', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' },
   citation: { display: 'inline-flex', alignItems: 'center', justifyContent: 'center', minWidth: 24, minHeight: 24, padding: '0 7px', margin: '0 2px', borderRadius: 12, backgroundColor: { default: tokens.surface, ':hover': tokens.hover }, color: tokens.muted, fontSize: '0.6875rem', fontWeight: 600, lineHeight: 1.3, textDecoration: 'none', verticalAlign: 'middle' },
   code: { minWidth: 0, maxWidth: '100%', borderRadius: 16, borderWidth: 1, borderStyle: 'solid', borderColor: tokens.border, overflow: 'hidden', marginTop: 16, marginBottom: 20, backgroundColor: tokens.surface },
