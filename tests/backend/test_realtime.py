@@ -201,6 +201,7 @@ class HubStreamTests(support.IsolatedBackendTest):
         stream_queue.put_nowait({"revision": 1, "text": "old"})
         run = SimpleNamespace(
             session_id=SESSION_ID,
+            running=True,
             stream_snapshot={
                 "runId": "run-1", "streamId": "stream-1", "revision": 2,
                 "text": "latest", "done": False,
@@ -234,7 +235,7 @@ class HubStreamTests(support.IsolatedBackendTest):
         async def frames(_run):
             yield activity
 
-        run = SimpleNamespace(session_id=SESSION_ID, stream_snapshot=activity, stream_queue=asyncio.Queue())
+        run = SimpleNamespace(session_id=SESSION_ID, running=True, stream_snapshot=activity, stream_queue=asyncio.Queue())
         with patch("server.runner.stream_events", new=frames), patch("server.runner.get_run", return_value=run):
             await hub.watch_stream(run)
             await hub.send_stream_snapshot(reconnected, SESSION_ID)
@@ -242,6 +243,39 @@ class HubStreamTests(support.IsolatedBackendTest):
         expected = {"op": "msg.delta", "sessionId": SESSION_ID, **activity}
         self.assertEqual(first.payloads, [expected])
         self.assertEqual(reconnected.payloads, [expected])
+
+    async def test_reconnect_does_not_restore_finished_or_aborted_activity(self):
+        hub = server.Hub()
+        socket = FakeSocket()
+        run = SimpleNamespace(running=False, stream_queue=asyncio.Queue(), stream_snapshot={
+            "runId": "run", "streamId": "stream", "revision": 9,
+            "text": "", "done": True, "stopReason": "aborted", "thinking": "Old activity",
+        })
+
+        with patch("server.runner.get_run", return_value=run):
+            await hub.send_stream_snapshot(socket, SESSION_ID)
+            run.stream_snapshot["stopReason"] = "stop"
+            await hub.send_stream_snapshot(socket, SESSION_ID)
+
+        self.assertEqual(socket.payloads, [])
+
+    async def test_shared_timestamp_does_not_hide_another_response(self):
+        hub = server.Hub()
+        socket = FakeSocket()
+        hub._subs[SESSION_ID] = {socket}
+        hub._committed_assistants[SESSION_ID] = [(123, "earlier")]
+        snapshot = {"done": True, "text": "New reply", "messageTs": 123}
+
+        async def frames(_run):
+            yield snapshot
+            yield {**snapshot, "responseId": "later"}
+
+        with patch("server.runner.stream_events", new=frames):
+            await hub.watch_stream(SimpleNamespace(session_id=SESSION_ID))
+
+        self.assertEqual(socket.payloads, [{
+            "op": "msg.delta", "sessionId": SESSION_ID, **snapshot, "responseId": "later",
+        }])
 
     async def test_run_done_preserves_the_aborted_status(self):
         hub = server.Hub()

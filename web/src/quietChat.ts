@@ -96,7 +96,7 @@ export function classifyTool(name: string, args: unknown, status: LiveToolStep['
     input.path, input.file_path, input.query, queries, input.url,
     input.title, input.description, input.action, input.session_id, fallback,
   ].find((value): value is string => typeof value === 'string' && !!value.trim());
-  return { verb: status === 'done' ? completed : running, target: target && clip(target.trim(), 500), mono: category === 'shell', category };
+  return { verb: status === 'running' ? running : completed, target: target && clip(target.trim(), 500), mono: category === 'shell', category };
 }
 
 /** Accepts only known todo fields from either source. */
@@ -186,16 +186,18 @@ export function parseLiveTools(value: unknown): LiveToolStep[] | undefined {
 export function committedQuietFeed(messages: readonly ChatMessage[], results: ReadonlyMap<string, ChatMessage>, running: boolean) {
   const thinkingPhases: string[] = [];
   const tools: unknown[] = [];
+  const singleCall = messages.flatMap(message => message.blocks.filter(block => block.type === 'toolCall')).length === 1;
   function step(id: string, name: string, args: unknown, result?: ChatMessage) {
-    const errorText = result?.blocks.flatMap(block => block.type === 'text' ? block.text.split(/\r?\n/) : [])
-      .find(line => line.trim())?.trim();
+    const errorText = result?.isError ? result.blocks.flatMap(block => block.type === 'text' ? block.text.split(/\r?\n/) : [])
+      .find(line => line.trim())?.trim() : undefined;
     tools.push({ id, name, args, status: result?.isError ? 'error' : result || !running ? 'done' : 'running', errorText });
   }
   for (const message of messages) {
     for (const [index, block] of message.blocks.entries()) {
       if (block.type === 'thinking' && block.text.trim()) thinkingPhases.push(block.text);
       if (block.type === 'toolCall') {
-        step(block.id ?? `${message.seq}-${index}`, block.name ?? '', block.args, block.id ? results.get(block.id) : undefined);
+        const { title: _summaryTitle, ...distinctArgs } = record(block.args);
+        step(block.id ?? `${message.seq}-${index}`, block.name ?? '', singleCall ? distinctArgs : block.args, block.id ? results.get(block.id) : undefined);
       }
     }
     if (message.role === 'toolResult' || message.isError) {

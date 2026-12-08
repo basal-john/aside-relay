@@ -245,21 +245,29 @@ class _StreamState:
     def _publish(self) -> None:
         self.current["revision"] += 1
         snapshot = dict(self.current)
-        if self.phases:
-            snapshot.update(thinking=self.phases[-1], thinkingPhases=list(self.phases))
+        if len(self.phases) == 1 and self.phases[0]:
+            snapshot["thinking"] = self.phases[0]
+        elif self.phases:
+            snapshot["thinkingPhases"] = list(self.phases)
         if self.tools:
             snapshot["tools"] = list(self.tools.values())
         if self.todos is not None:
             snapshot["todos"] = self.todos
         _publish_stream(self.run, snapshot)
 
-    def _thinking(self, index: int, text: str, append: bool = False) -> None:
+    def _thinking(self, index: int, text: str, append: bool = False) -> bool:
         position = self.phase_positions.get(index)
         if position is None:
-            position = self.phase_positions[index] = len(self.phases)
-            self.phases.append("")
+            self.phase_positions[index] = len(self.phases)
+            self.phases.append(text[:_THINKING_LIMIT])
+            return True
         previous = self.phases[position]
-        self.phases[position] = ((previous + text[:_THINKING_LIMIT]) if append else text)[:_THINKING_LIMIT]
+        remaining = _THINKING_LIMIT - len(previous)
+        next_text = previous + text[:remaining] if append else text[:_THINKING_LIMIT]
+        if next_text == previous:
+            return False
+        self.phases[position] = next_text
+        return True
 
     def _tool(self, tool_id: object, name: object, args: object,
               status: str | None = None, error: str = "") -> bool:
@@ -302,9 +310,9 @@ class _StreamState:
                 index = self.phase_index
             self.phase_index = index
             value = delta if kind == "thinking_delta" else update.get("content")
-            if isinstance(value, str) or index not in self.phase_positions:
-                self._thinking(index, value if isinstance(value, str) else "", kind == "thinking_delta")
-            return True
+            if isinstance(value, str) and value:
+                return self._thinking(index, value, kind == "thinking_delta")
+            return kind == "thinking_start" and self._thinking(index, "", append=True)
         if kind in ("toolcall_start", "toolcall_end"):
             tool = update.get("toolCall")
             if not isinstance(tool, dict):
@@ -343,7 +351,7 @@ class _StreamState:
                 start = len(self.phases) - len(self.phase_positions)
                 self.phases[start:] = canonical_phases.values()
                 self.phase_positions = {index: start + position for position, index in enumerate(canonical_phases)}
-        self.current["done"] = bool(self.current["text"]) or stop in ("aborted", "error")
+        self.current["done"] = stop in ("aborted", "error") or (bool(self.current["text"]) and stop != "toolUse")
 
     def consume(self, event: dict) -> None:
         """Apply one raw event and publish an independent snapshot when it changes."""
@@ -369,6 +377,8 @@ class _StreamState:
             if not self._tool(event.get("toolCallId"), event.get("toolName"), event.get("args"),
                               status, _tool_error(event.get("result")) if status == "error" else ""):
                 return
+            if self.current.get("stopReason") not in ("aborted", "error"):
+                self.current["done"] = False
         else:
             return
         self._publish()

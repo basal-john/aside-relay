@@ -43,6 +43,7 @@
     --primary: #111111; --primary-foreground: #ffffff; --primary-hover: color-mix(in srgb, var(--primary), black 12%);
     --control-border: #dcdcdc; --selection: color-mix(in srgb, var(--primary) 20%, var(--canvas));
     --syntax-keyword: #a626a4; --syntax-string: #36713b; --syntax-number: #855b00; --syntax-title: #205cc9;
+    --quiet-blue: #1d5eaa; --quiet-amber: #805100; --quiet-red: #a52727; --quiet-green: #126735;
     --font-sans: "Wanted Sans Variable", "Wanted Sans", sans-serif;
     --font-content: var(--font-sans); --font-code: "D2Coding", monospace; --code-line-height: 1.4;
     color-scheme: light; background: var(--canvas); -webkit-text-size-adjust: 100%; font-size: var(--text-size, 100%);
@@ -62,6 +63,7 @@
     --glass: rgb(24 24 24 / .68); --glass-border: rgb(255 255 255 / .12);
     --glass-shadow: inset 0 1px 1px rgb(255 255 255 / .1), 0 4px 20px rgb(0 0 0 / .16);
     --syntax-keyword: #dda5df; --syntax-string: #a7d6a7; --syntax-number: #e5c07b; --syntax-title: #9ec4ff;
+    --quiet-blue: #5e9cff; --quiet-amber: #f1c17c; --quiet-red: #ff9696; --quiet-green: #2dba70;
     color-scheme: dark;
   }
   html[data-wallpaper="on"] {

@@ -53,6 +53,7 @@ test('tool display uses the tool target, state and shell monospace', () => {
     { id: 'other', name: 'read_file', status: 'unknown' },
   ]);
   assert.equal(tool.status, 'error');
+  assert.equal(tool.title, 'Ran');
   assert.equal(tool.errorText, 'Build failed');
   assert.equal(tool.target, 'npm test');
   assert.equal(tool.mono, true);
@@ -103,4 +104,14 @@ test('canonical activity reconciles tool results and distinguishes stops from fa
   assert.equal(isStoppedReason('error'), false);
   assert.equal(hasLiveActivity({ text: '', tools: feed.tools }), true);
   assert.equal(hasLiveActivity({ text: '' }), false);
+});
+
+test('a single canonical tool leaves its title in Activity and keeps the concrete target in the tail', () => {
+  const tool = { type: 'toolCall', id: 'tool', name: 'read_file', args: { title: 'Inspect the input', path: 'input.txt' } };
+  const message = blocks => ({ seq: 1, role: 'assistant', blocks });
+  assert.equal(committedQuietFeed([message([tool])], new Map(), true).tools[0].target, 'input.txt');
+
+  const titledOnly = { ...tool, args: { title: 'Inspect the input' } };
+  assert.equal(committedQuietFeed([message([titledOnly])], new Map(), true).tools[0].target, undefined);
+  assert.equal(committedQuietFeed([message([titledOnly, { ...tool, id: 'other' }])], new Map(), true).tools[0].target, 'Inspect the input');
 });

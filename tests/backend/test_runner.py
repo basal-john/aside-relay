@@ -210,6 +210,7 @@ class StreamLogTests(support.IsolatedBackendTest):
             update("thinking_start", contentIndex=0),
             update("thinking_delta", contentIndex=0, delta="**Checking**"),
             update("thinking_end", contentIndex=0, content="**Checking**\nInspect the inputs."),
+            update("thinking_end", contentIndex=0, content=""),
             update("toolcall_end", toolCall={"id": "edit", "name": "edit_file", "arguments": {
                 "file_path": "src/chat.ts", "old_string": "old\n", "new_string": "new\nmore\n",
             }}),
@@ -260,6 +261,7 @@ class StreamLogTests(support.IsolatedBackendTest):
         self.assertEqual(final["text"], "Final answer.")
         self.assertTrue(final["done"])
         self.assertEqual(final["thinkingPhases"], ["**Checking**\nInspect the inputs.", "**Reviewing**\nLooks good."])
+        self.assertNotIn("thinking", final)
         self.assertEqual([entry["id"] for entry in final["tools"]], ["edit", "todos", "shell", "read"])
 
     async def test_abort_without_message_end_still_settles_tool_only_snapshot(self):
@@ -297,8 +299,32 @@ class StreamLogTests(support.IsolatedBackendTest):
 
         snapshot = run.stream_snapshot
         self.assertEqual(snapshot["thinkingPhases"], ["Missed first thought", "Second thought"])
-        self.assertEqual(snapshot["thinking"], "Second thought")
+        self.assertNotIn("thinking", snapshot)
         self.assertEqual((snapshot["stopReason"], snapshot["done"]), ("aborted", True))
+
+    async def test_narration_does_not_settle_tool_use_or_hide_completion(self):
+        run = runner.Run(SESSION_ID, "Test", None, -1, "")
+        state = runner._StreamState(run)
+        state.consume({"type": "message_end", "message": {
+            "role": "assistant", "responseId": "narration", "stopReason": "toolUse",
+            "content": [{"type": "text", "text": "I will open the file."}],
+        }})
+        state.consume({"type": "tool_execution_start", "toolCallId": "read", "toolName": "read_file"})
+        state.consume({"type": "tool_execution_end", "toolCallId": "read", "toolName": "read_file"})
+
+        snapshots = [run.stream_queue.get_nowait() for _ in range(3)]
+        self.assertTrue(all(not frame["done"] and frame["responseId"] == "narration" for frame in snapshots))
+        self.assertEqual([frame["tools"][0]["status"] for frame in snapshots[1:]], ["running", "done"])
+
+    async def test_thinking_at_the_preview_limit_stops_publishing_identical_frames(self):
+        run = runner.Run(SESSION_ID, "Test", None, -1, "")
+        state = runner._StreamState(run)
+        state.consume({"type": "message_start", "message": {"role": "assistant"}})
+        for value in ("x" * (runner._THINKING_LIMIT + 1), "extra", ""):
+            state.consume({"type": "message_update", "assistantMessageEvent": {"type": "thinking_delta", "delta": value}})
+
+        self.assertEqual(run.stream_snapshot["revision"], 2)
+        self.assertEqual(run.stream_snapshot["thinking"], "x" * runner._THINKING_LIMIT)
 
     async def _stop_tailer(self, task):
         if not task.done():

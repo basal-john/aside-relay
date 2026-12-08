@@ -94,7 +94,6 @@ type PendingRequest = {
 
 type ActiveLiveAssistant = LiveAssistant & {
   canonicalStartSeq: number
-  committed?: boolean
 }
 
 type QueueResponse = { items: QueuedMessage[]; isPaused: boolean }
@@ -151,7 +150,7 @@ const getAssistantText = (message: ChatMessage) => {
 
 const isCanonicalMatch = (active: ActiveLiveAssistant, message: ChatMessage) => {
   if (message.role !== "assistant") return false
-  if (active.responseId && message.responseId === active.responseId) return true
+  if (active.responseId && message.responseId) return message.responseId === active.responseId
   if (active.messageTs !== undefined && message.ts === active.messageTs) return true
   if (
     active.responseId ||
@@ -332,11 +331,10 @@ export const useChat = (): UseChat => {
       ) {
         return
       }
-      rememberRetiredStream(active.sessionId, active.streamId)
       liveAssistantRef.current = undefined
       setLiveAssistant(undefined)
     },
-    [rememberRetiredStream],
+    [],
   )
 
   /** Remembers completed runs so queued frames cannot revive them. */
@@ -355,17 +353,18 @@ export const useChat = (): UseChat => {
       const active = liveAssistantRef.current
       if (!active || active.sessionId !== sessionIdRef.current) return
       running = running && !closedRunIdsRef.current.has(getRunKey(active.sessionId, active.runId))
-      const committed = active.committed || canonicalMessages.some((message) => isCanonicalMatch(active, message))
-      if (!running && isStoppedReason(active.stopReason)) setStoppedSessionId(active.sessionId)
-      if ((!running && (committed || !active.text)) || (committed && !hasLiveActivity(active))) {
+      const committedSeq = active.committedSeq ?? canonicalMessages.find(message => isCanonicalMatch(active, message))?.seq
+      if (!running && (committedSeq !== undefined || !active.text)) {
+        if (isStoppedReason(active.stopReason)) setStoppedSessionId(active.sessionId)
+        closeRunStream(active.sessionId, active.runId)
         retireLiveAssistant(active.sessionId, active.streamId)
-      } else if (committed && !active.committed) {
-        const next = { ...active, committed: true, done: active.done || !!active.text }
+      } else if (committedSeq !== undefined && active.committedSeq === undefined) {
+        const next = { ...active, committedSeq }
         liveAssistantRef.current = next
-        setLiveAssistant({ ...next, text: "" })
+        setLiveAssistant(hasLiveActivity(next) ? { ...next, text: "" } : undefined)
       }
     },
-    [retireLiveAssistant],
+    [closeRunStream, retireLiveAssistant],
   )
 
   const pushToast = useCallback(
@@ -497,6 +496,9 @@ export const useChat = (): UseChat => {
       const nextMessages = newerMessages.length > 0
         ? [...result.messages, ...newerMessages].sort((left, right) => left.seq - right.seq)
         : result.messages
+      if (nextMessages.some(message => message.role === "user" && message.seq >= nextSeqRef.current)) {
+        setStoppedSessionId(current => current === selectedSessionId ? undefined : current)
+      }
       messagesRef.current = nextMessages
       setMessages(nextMessages)
       reconcileLiveAssistant(nextMessages, result.running)
@@ -602,6 +604,7 @@ export const useChat = (): UseChat => {
       const previousSessionId = sessionIdRef.current
       if (previousSessionId && previousSessionId !== selectedSessionId) {
         sendSocket({ op: "unsub", sessionId: previousSessionId })
+        setStoppedSessionId(undefined)
       }
       const generation = ++openGenerationRef.current
       retireLiveAssistant()
@@ -704,6 +707,7 @@ export const useChat = (): UseChat => {
     retireLiveAssistant()
     sessionIdRef.current = undefined
     setSessionId(undefined)
+    setStoppedSessionId(undefined)
     queueBaseRef.current = undefined
     setQueueState(undefined)
     messagesRef.current = []
@@ -914,7 +918,7 @@ export const useChat = (): UseChat => {
           todos: payload.todos,
           stopReason: payload.stopReason,
         }
-        const alreadyCanonical = (sameStream && current.committed) || messagesRef.current.some((message) => {
+        next.committedSeq = (sameStream ? current.committedSeq : undefined) ?? messagesRef.current.find((message) => {
           if (isCanonicalMatch(next, message)) return true
           return (
             !next.responseId &&
@@ -924,22 +928,14 @@ export const useChat = (): UseChat => {
             message.seq === nextSeqRef.current - 1 &&
             getAssistantText(message) === next.text
           )
-        })
-        if (alreadyCanonical && !hasLiveActivity(next)) {
-          if (sameStream) retireLiveAssistant(next.sessionId, next.streamId)
-          rememberRetiredStream(next.sessionId, next.streamId)
-          return
-        }
-        if (current && !sameStream) {
-          retireLiveAssistant(current.sessionId, current.streamId)
-        }
-        if (alreadyCanonical) {
-          next.committed = true
-          next.done ||= !!next.text
+        })?.seq
+        if (next.done && next.committedSeq !== undefined && !activeRunId && !sameStream) return
+        if (current && !sameStream && current.sessionId === next.sessionId) {
+          rememberRetiredStream(current.sessionId, current.streamId)
         }
         liveAssistantRef.current = next
         activeRunIdsRef.current.set(next.sessionId, next.runId)
-        setLiveAssistant(alreadyCanonical ? { ...next, text: "" } : next)
+        setLiveAssistant(next.committedSeq === undefined ? next : hasLiveActivity(next) ? { ...next, text: "" } : undefined)
         return
       }
       if (payload.op === "msg" && payload.sessionId && payload.message) {
@@ -957,6 +953,7 @@ export const useChat = (): UseChat => {
         }
         if (payload.sessionId !== sessionIdRef.current) return
         if (incomingMessage.role === "user") {
+          setStoppedSessionId(current => current === payload.sessionId ? undefined : current)
           setPendingPrompt(undefined)
           pendingPromptRef.current = undefined
           setPendingAttachments([])

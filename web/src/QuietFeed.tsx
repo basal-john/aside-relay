@@ -14,10 +14,10 @@ type FeedProps = {
 };
 
 const icons = { read: File, search: Search, shell: Terminal, fetch: Globe, edit: FilePenLine, agent: Workflow, tool: CodeXml };
-const blue = '#5e9cff';
-const amber = '#f1c17c';
-const red = '#ff9696';
-const green = '#2dba70';
+const blue = 'var(--quiet-blue)';
+const amber = 'var(--quiet-amber)';
+const red = 'var(--quiet-red)';
+const green = 'var(--quiet-green)';
 const pulse = stylex.keyframes({ '0%, 100%': { opacity: 0.6 }, '50%': { opacity: 1 } });
 
 /** Renders live activity and the compact additions to a committed Activity group. */
@@ -39,7 +39,7 @@ export function QuietFeed({ thinkingPhases = [], tools = [], progress, live, sho
         <span {...stylex.props(styles.mono, styles.thoughtLabel)}>{thoughtLabel} <span aria-hidden="true">▾</span></span>
       </summary>
       <div {...stylex.props(styles.drawer)}>{phases.map((phase, index) => <p key={index} {...stylex.props(styles.thought)}>{phase}</p>)}</div>
-    </details> : showHeadline && !!thinkingPhases.length && <span {...stylex.props(styles.thinking)}>Thinking…</span>}
+    </details> : showHeadline && !!thinkingPhases.length && <span role="status" {...stylex.props(styles.thinking)}>Thinking…</span>}
     {progress && <div {...stylex.props(styles.progress)}>
       <ListTodo size={14} aria-hidden="true" />
       {progress.current && <span {...stylex.props(styles.target)}>{progress.current}</span>}
@@ -48,9 +48,9 @@ export function QuietFeed({ thinkingPhases = [], tools = [], progress, live, sho
     </div>}
     {earlier.length > 0 && <details>
       <summary {...stylex.props(styles.disclosure, styles.pill)}><ChevronRight size={13} aria-hidden="true" />{summarizeEarlierSteps(earlier)}</summary>
-      <div {...stylex.props(styles.steps)} aria-label="Earlier steps">{earlier.map(step => <ToolStep key={step.id} step={step} />)}</div>
+      <div {...stylex.props(styles.steps)} role="group" aria-label="Earlier steps">{earlier.map(step => <ToolStep key={step.id} step={step} />)}</div>
     </details>}
-    {tail.length > 0 && <div {...stylex.props(styles.steps)} aria-label="Recent steps">{tail.map(step => <ToolStep key={step.id} step={step} />)}</div>}
+    {tail.length > 0 && <div {...stylex.props(styles.steps)} role="group" aria-label="Recent steps">{tail.map(step => <ToolStep key={step.id} step={step} />)}</div>}
     {stopped && <StoppedTurn />}
   </div>;
 }
@@ -81,7 +81,7 @@ function ToolStep({ step }: { step: LiveToolStep }) {
   const verb = step.title ?? classifyTool(step.name, undefined, step.status).verb;
   const diff = step.diff;
   const path = diff?.path.split('/').filter(Boolean) ?? [];
-  const file = path.at(-1);
+  const file = path.at(-1) ?? diff?.path;
   const directory = path.slice(0, -1).join('/');
   const chip = diff && <><FilePenLine size={13} aria-hidden="true" /><strong>{file}</strong>
     {directory && <span {...stylex.props(styles.target, styles.muted)}>{directory}</span>}
@@ -103,7 +103,7 @@ function ToolStep({ step }: { step: LiveToolStep }) {
 
 const styles = stylex.create({
   feed: { display: 'grid', gap: 5, minWidth: 0, marginBlock: 4, color: tokens.text, fontSize: '0.8125rem' },
-  disclosure: { display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer', listStyle: 'none', minHeight: 28, maxWidth: '100%', overflowWrap: 'anywhere' },
+  disclosure: { display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer', listStyle: 'none', minHeight: 28, maxWidth: '100%', overflowWrap: 'anywhere', '::-webkit-details-marker': { display: 'none' } },
   pill: { width: 'fit-content', boxSizing: 'border-box', padding: '3px 8px', borderWidth: 1, borderStyle: 'solid', borderColor: tokens.controlBorder, borderRadius: 8, color: tokens.muted, backgroundColor: tokens.surfaceElevated },
   reasoning: { justifyContent: 'space-between', gap: 8, color: tokens.text },
   reasoningText: { flex: 1, minWidth: 0, overflowWrap: 'anywhere' },

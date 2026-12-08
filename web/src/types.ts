@@ -81,6 +81,7 @@ export type LiveAssistant = {
   done: boolean
   messageTs?: number
   responseId?: string
+  committedSeq?: number
   thinking?: string
   thinkingPhases?: string[]
   tools?: LiveToolStep[]

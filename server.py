@@ -1143,13 +1143,14 @@ class Hub:
             log.exception("pump failed for %s", session_id)
 
     def _stream_is_committed(self, session_id: str, snapshot: dict) -> bool:
-        if not snapshot.get("done") or snapshot.get("stopReason") in ("aborted", "error"):
+        if not snapshot.get("done"):
             return False
         message_ts = snapshot.get("messageTs")
         response_id = snapshot.get("responseId")
         return any(
-            (message_ts is not None and message_ts == committed_ts)
-            or (response_id is not None and response_id == committed_response_id)
+            response_id == committed_response_id
+            if response_id is not None and committed_response_id is not None
+            else message_ts is not None and message_ts == committed_ts
             for committed_ts, committed_response_id in self._committed_assistants.get(session_id, ())
         )
 
@@ -1163,14 +1164,16 @@ class Hub:
 
     async def send_stream_snapshot(self, ws: WebSocket, session_id: str) -> None:
         run = runner.get_run(session_id)
+        if run is None or not run.running:
+            return
         stream = self._stream_tasks.get(session_id)
-        if run and (stream is None or stream[0] is not run or stream[1].done()):
+        if stream is None or stream[0] is not run or stream[1].done():
             while not run.stream_queue.empty():
                 try:
                     run.stream_queue.get_nowait()
                 except asyncio.QueueEmpty:
                     break
-        snapshot = run.stream_snapshot if run else None
+        snapshot = run.stream_snapshot
         if snapshot and not self._stream_is_committed(session_id, snapshot):
             await _send(ws, self._stream_payload(session_id, snapshot))
 
@@ -1640,7 +1643,7 @@ async def _handle_ws(ws: WebSocket, msg: dict) -> None:
         await _send(ws, {"op": "sub.ok", "sessionId": sid, "requestId": rid})
         await hub.send_stream_snapshot(ws, sid)
         run = runner.get_run(sid)
-        if run:
+        if run and run.running:
             hub.ensure_stream(run)
         return
 

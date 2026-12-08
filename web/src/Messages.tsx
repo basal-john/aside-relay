@@ -178,6 +178,8 @@ export function Messages({ chat, userPhoto, selectedModel, modelCatalog, listRef
   const results = new Map(messages.flatMap(message => message.role === 'toolResult' && message.toolCallId ? [[message.toolCallId, message] as const] : []));
   const callIds = new Set(messages.flatMap(message => message.blocks.flatMap(block => block.type === 'toolCall' && block.id ? [block.id] : [])));
   const groups: ({ kind: 'message'; message: ChatMessage } | { kind: 'activity'; messages: ChatMessage[] } | { kind: 'pending' | 'live' | 'working' | 'paused' | 'stopped' } | { kind: 'committed-stop'; seq: number } | { kind: 'queue'; index: number })[] = [];
+  const showLive = !!liveAssistant?.text || hasLiveActivity(liveAssistant);
+  let liveBeforeReply = false;
   let lastUserIndex = -1;
   messages.forEach(message => {
     if (message.role === 'user') {
@@ -192,18 +194,23 @@ export function Messages({ chat, userPhoto, selectedModel, modelCatalog, listRef
       const previous = groups.at(-1); const activity = { ...message, blocks: activities };
       if (previous?.kind === 'activity') previous.messages.push(activity); else groups.push({ kind: 'activity', messages: [activity] });
     }
-    if (textBlocks.length && message.role !== 'toolResult' && message.role !== 'system') groups.push({ kind: 'message', message: { ...message, blocks: textBlocks } });
+    if (textBlocks.length && message.role !== 'toolResult' && message.role !== 'system') {
+      if (showLive && liveAssistant?.done && liveAssistant.committedSeq === message.seq) {
+        groups.push({ kind: 'live' });
+        liveBeforeReply = true;
+      }
+      groups.push({ kind: 'message', message: { ...message, blocks: textBlocks } });
+    }
     if (message.role === 'assistant' && isStoppedReason(message.stopReason)) groups.push({ kind: 'committed-stop', seq: message.seq });
   });
   const currentTurn = groups.slice(lastUserIndex + 1);
   const canonicalStopped = currentTurn.some(group => group.kind === 'committed-stop');
-  const showLive = !!liveAssistant?.text || hasLiveActivity(liveAssistant);
   const desktopActivity = isRunning && !showLive && pendingPrompt === undefined
     ? currentTurn.reverse().find(group => group.kind === 'activity')
     : undefined;
   if (pendingPrompt !== undefined) groups.push({ kind: 'pending' });
-  if (showLive) groups.push({ kind: 'live' });
-  else if (isRunning && !desktopActivity) groups.push({ kind: 'working' });
+  if (showLive && !liveBeforeReply) groups.push({ kind: 'live' });
+  else if (!showLive && isRunning) groups.push({ kind: 'working' });
   if (chat.turnStopped && !isRunning && !canonicalStopped && !isStoppedReason(liveAssistant?.stopReason)) groups.push({ kind: 'stopped' });
   chat.queuedMessages.forEach((_, index) => groups.push({ kind: 'queue', index }));
   if (chat.isQueuePaused) groups.push({ kind: 'paused' });
