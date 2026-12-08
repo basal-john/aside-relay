@@ -85,10 +85,22 @@ test('tool targets shorten local paths and shell wrappers while keeping the raw 
   assert.equal(formatToolTarget('shell', command), 'draft-check.py --dm U04EXAMPLE --instruction qe-5043-opsteam-request.txt');
   assert.equal(formatToolTarget('shell', '/bin/bash -lc \'/usr/bin/python3 "/home/test/long folder/script.py" --file=~/.aside/u/2/sessions/fixture/inputs/notes.txt\''), '"script.py" --file=inputs/notes.txt');
   assert.equal(formatToolTarget('shell', '/bin/sh -c "printf ready"'), 'printf ready');
+  assert.equal(formatToolTarget('shell', "/usr/bin/python3 '/home/test/$&.py'"), "'$&.py'");
   assert.equal(formatToolTarget('shell', 'git diff -- web/src/QuietFeed.tsx'), 'git diff -- web/src/QuietFeed.tsx');
   assert.equal(formatToolTarget('read', sessionRoot + '/nested/inputs/notes.txt'), 'inputs/notes.txt');
   assert.equal(formatToolTarget('edit', '/home/test/readme.md'), '~/readme.md');
   assert.equal(formatToolTarget('fetch', 'https://example.test/a/b'), 'https://example.test/a/b');
+});
+
+test('quiet previews bound large commands while keeping normal targets intact', () => {
+  const command = 'python3 /home/test/scripts/check.py << EOF\n' + 'example data\n'.repeat(1_000) + 'EOF';
+  const first = { id: 'large', name: 'bash', status: 'done', args: { command } };
+  const second = { id: 'normal', name: 'bash', status: 'done', target: 'python3 /home/test/scripts/check.py' };
+  const [large, normal] = parseLiveTools([first, second]);
+  assert.equal(classifyTool('bash', first.args).target, command);
+  assert.ok(large.target.length <= 500 && large.target.endsWith('…'));
+  assert.ok(formatToolTarget('shell', large.target).startsWith('check.py << EOF'));
+  assert.equal(normal.target, second.target);
 });
 
 test('live and committed failures normalize spacing and clip before the next word', () => {

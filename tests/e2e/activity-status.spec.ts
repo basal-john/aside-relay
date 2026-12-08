@@ -225,6 +225,37 @@ test('settled thoughts come before activity and 100x provenance keeps the origin
   expect(await response.locator('details > div').textContent()).toBe(footer);
 });
 
+test('at 390px a long diff filename leaves room for large counts and changed lines keep their colors', async ({ page, mockAside }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const ts = Date.now();
+  const file = 'annotated-platform-rollout-checklist-and-approval-artifact-for-phone-review.md';
+  mockAside.messages.set(SESSION_A, [
+    { seq: 0, role: 'user', ts, blocks: [{ type: 'text', text: 'Update the checklist' }] },
+    { seq: 1, role: 'assistant', ts, blocks: [{ type: 'toolCall', name: 'edit_file', args: {
+      path: '/Users/test/.aside/u/0/sessions/fixture/rollout-plans/verified/' + file,
+      old_string: '-- removed line\n' + 'old\n'.repeat(499),
+      new_string: '++ added line\n' + 'new\n'.repeat(999),
+    } }] },
+    { seq: 2, role: 'assistant', ts, blocks: [{ type: 'text', text: 'Updated the checklist.' }] },
+  ]);
+  await page.goto('/c/' + SESSION_A);
+  const summary = page.getByLabel('Diff for ' + file + ', 1000 added, 500 removed', { exact: true });
+  await expect(summary).toBeVisible();
+  const fits = await summary.evaluate(element => {
+    const rightEdge = element.getBoundingClientRect().right - Number.parseFloat(getComputedStyle(element).paddingRight);
+    return element.lastElementChild!.getBoundingClientRect().right <= rightEdge + 1;
+  });
+  expect(fits).toBe(true);
+  await summary.click();
+  const preview = summary.locator('..').locator('pre');
+  const header = preview.getByText('--- /Users/test/.aside/u/0/sessions/fixture/rollout-plans/verified/' + file, { exact: true });
+  const colors = await Promise.all([header, preview.getByText('--- removed line', { exact: true }), preview.getByText('+++ added line', { exact: true })].map(
+    line => line.evaluate(element => getComputedStyle(element).backgroundColor),
+  ));
+  expect(colors[0]).toBe('rgba(0, 0, 0, 0)');
+  expect(new Set(colors).size).toBe(3);
+});
+
 test('streamed footers remain inline until the response is complete', async ({ page }) => {
   let stream: ((done: boolean) => void) | undefined;
   await page.routeWebSocket('**/ws', socket => {

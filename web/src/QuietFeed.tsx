@@ -114,8 +114,8 @@ function DiffCard({ diff }: { diff: NonNullable<LiveToolStep['diff']> }) {
       {chip}<ChevronRight size={12} {...stylex.props(styles.fixed)} aria-hidden="true" />
     </summary>
     <pre {...stylex.props(styles.preview)}>{diff.preview.split(/\r?\n/).map((line, index) => {
-      const header = /^(?:@@|---(?: |$)|\+\+\+(?: |$))/.test(line);
-      return <span key={index} {...stylex.props(styles.diffLine, header ? styles.muted : line.startsWith('+') ? styles.previewAdded : line.startsWith('-') && styles.previewRemoved)}>{line}{'\n'}</span>;
+      const muted = line.startsWith('@@') || (index < 2 && /^(?:---|\+\+\+)(?: |$)/.test(line)) || line === '…';
+      return <span key={index} {...stylex.props(styles.diffLine, muted ? styles.muted : line.startsWith('+') ? styles.previewAdded : line.startsWith('-') && styles.previewRemoved)}>{line}{'\n'}</span>;
     })}</pre>
   </details> : <div {...stylex.props(styles.diff, styles.diffHeader)}>{chip}</div>;
 }
@@ -151,7 +151,7 @@ const styles = stylex.create({
   muted: { color: tokens.muted },
   diff: { width: '100%', minWidth: 0, borderWidth: 1, borderStyle: 'solid', borderColor: tokens.controlBorder, borderRadius: 8, backgroundColor: tokens.surfaceElevated, overflow: 'hidden' },
   diffHeader: { width: '100%', display: 'flex', alignItems: 'center', gap: 7, padding: '6px 10px', minHeight: 30, minWidth: 0, color: tokens.muted },
-  diffFile: { whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', flexShrink: 0, maxWidth: '68%', color: tokens.text, fontWeight: 600 },
+  diffFile: { whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', flexShrink: 1, minWidth: 0, maxWidth: '68%', color: tokens.text, fontWeight: 600 },
   diffDir: { flex: 1, color: tokens.muted, fontSize: '0.72rem' },
   diffCounts: { display: 'inline-flex', gap: 6, marginLeft: 'auto', flexShrink: 0, whiteSpace: 'nowrap' },
   added: { color: green },

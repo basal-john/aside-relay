@@ -97,7 +97,7 @@ export function formatToolTarget(category: Category | undefined, target: string)
     .replace(/^(?:\/usr\/bin\/)?python3\s+/, '')
     .replace(/^(?:"(\/[^"]+)"|'(\/[^']+)'|(\/[^\s'";|&]+))/, (match, double, single, unquoted) => {
       const path = double ?? single ?? unquoted;
-      return path.includes('/', 1) ? match.replace(path, path.split('/').at(-1)!) : match;
+      return path.includes('/', 1) ? match.replace(path, () => path.split('/').at(-1)!) : match;
     })
     .replace(/(^|[\s'"=])(?:(?:\/Users|\/home)\/[^/\s'"]+|~)\/\.aside\/u\/\d+\/sessions\/[^/\s'"]+[/]/g, '$1');
 }
@@ -210,13 +210,14 @@ export function parseLiveTools(value: unknown): LiveToolStep[] | undefined {
     if (typeof id !== 'string' || !id || typeof name !== 'string' ||
       (status !== 'running' && status !== 'done' && status !== 'error')) continue;
     const classified = classifyTool(name, args, status);
+    const rawTarget = string(target) ?? classified.target;
     const file = record(diff);
     const validDiff = typeof file.path === 'string' && typeof file.added === 'number' && typeof file.removed === 'number' &&
       Number.isSafeInteger(file.added) && file.added >= 0 && Number.isSafeInteger(file.removed) && file.removed >= 0;
     tools.set(id, {
       id, name, status,
       title: string(title) ?? classified.verb,
-      target: string(target) ?? classified.target,
+      target: rawTarget === undefined ? undefined : clip(rawTarget, 500),
       mono: typeof mono === 'boolean' ? mono : classified.mono,
       category: typeof category === 'string' && Object.hasOwn(categories, category) ? category as Category : classified.category,
       errorText: typeof errorText === 'string' ? clip(errorText.replace(/\s+/g, ' ').trim(), 160) || undefined : undefined,
