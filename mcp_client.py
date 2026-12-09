@@ -32,6 +32,7 @@ class ReplError(RuntimeError):
 class MCPClient:
     def __init__(self) -> None:
         self._proc: asyncio.subprocess.Process | None = None
+        self._ready = False
         self._pending: dict[int, asyncio.Future] = {}
         self._next_id = 1
         self._call_lock = asyncio.Lock()   # REPL 스코프는 하나뿐 → 호출 직렬화
@@ -47,17 +48,21 @@ class MCPClient:
     def alive(self) -> bool:
         return self._proc is not None and self._proc.returncode is None
 
+    @property
+    def ready(self) -> bool:
+        return self.alive and self._ready
+
     async def ensure(self) -> None:
-        if self.alive:
+        if self.ready:
             return
         async with self._start_lock:
-            if self.alive:
+            if self.ready:
                 return
             await self._spawn()
 
     async def _spawn(self) -> None:
         await self._teardown()
-        log.info("spawning `aside mcp` ...")
+        log.debug("spawning `aside mcp` ...")
         self._proc = await asyncio.create_subprocess_exec(
             config.ASIDE_BIN, "mcp",
             *(["--account", config.ASIDE_ACCOUNT] if config.ASIDE_ACCOUNT else []),
@@ -66,22 +71,30 @@ class MCPClient:
             stderr=asyncio.subprocess.DEVNULL,
             limit=8 * 1024 * 1024,
         )
-        self._reader_task = asyncio.create_task(self._read_loop())
-        await self._request("initialize", {
-            "protocolVersion": "2024-11-05",
-            "capabilities": {},
-            "clientInfo": {"name": "aside-relay", "version": "1"},
-        }, timeout=30)
-        self._notify("notifications/initialized", {})
-        # 세션 pwd 확보 (스크린샷 저장 경로로 쓴다)
-        out = await self._raw_repl("console.log(pwd);", title="Bridge ready", timeout=30)
-        self.session_pwd = out.strip().splitlines()[-1].strip() if out.strip() else None
-        self.last_ok = time.time()
-        if self._keepalive_task is None or self._keepalive_task.done():
-            self._keepalive_task = asyncio.create_task(self._keepalive_loop())
-        log.info("aside mcp ready · pwd=%s", self.session_pwd)
+        try:
+            self._reader_task = asyncio.create_task(self._read_loop())
+            await self._request("initialize", {
+                "protocolVersion": "2024-11-05",
+                "capabilities": {},
+                "clientInfo": {"name": "aside-relay", "version": "1"},
+            }, timeout=30)
+            self._notify("notifications/initialized", {})
+            out = await self._raw_repl("console.log(pwd);", title="Bridge ready", timeout=30)
+            if self._proc.stdout.at_eof():
+                raise ConnectionError("aside mcp stdout closed")
+            self.session_pwd = out.strip().splitlines()[-1].strip() if out.strip() else None
+            self.last_ok = time.time()
+            self._ready = True
+            if self._keepalive_task is None or self._keepalive_task.done():
+                self._keepalive_task = asyncio.create_task(self._keepalive_loop())
+            log.info("aside mcp ready · pwd=%s", self.session_pwd)
+        except BaseException:
+            await self._teardown()
+            raise
 
     async def _teardown(self) -> None:
+        self._ready = False
+        self.session_pwd = None
         reader_task = self._reader_task
         proc = self._proc
         if proc and proc.returncode is None:
@@ -160,11 +173,14 @@ class MCPClient:
             log.exception("mcp read loop died")
         finally:
             if self._proc is proc:
+                if self._ready:
+                    log.warning("aside mcp stdout closed")
+                self._ready = False
+                self.session_pwd = None
                 for fut in self._pending.values():
                     if not fut.done():
                         fut.set_exception(ConnectionError("aside mcp stdout closed"))
             await proc.wait()
-            log.warning("aside mcp stdout closed")
 
     # ------------------------------------------------------------------ repl
     async def _raw_repl(self, code: str, title: str, timeout: float) -> str:
@@ -194,7 +210,8 @@ class MCPClient:
                 log.warning("repl call failed (%s) — respawning", exc)
                 self.restarts += 1
                 try:
-                    await self._spawn()
+                    async with self._start_lock:
+                        await self._spawn()
                 except Exception:
                     log.exception("failed to respawn aside mcp")
                 raise

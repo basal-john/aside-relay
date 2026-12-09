@@ -16,11 +16,14 @@ import asyncio
 import contextlib
 import json
 import logging
+import os
 import re
 import secrets
 import subprocess
+import sys
 import time
 import uuid
+from pathlib import Path
 from urllib.parse import urlsplit
 
 import httpx
@@ -79,6 +82,7 @@ STARTED_AT = time.time()
 _SUSPENSION_POLL_SEC = 2.0
 app = FastAPI(title=config.APP_NAME, docs_url=None, redoc_url=None)
 _http: httpx.AsyncClient | None = None
+_warm_task: asyncio.Task | None = None
 push_notifications = web_push.WebPushStore(config.WEB_PUSH_DIR)
 apns_sender = apns.create()
 
@@ -296,25 +300,42 @@ async def _repl_error_handler(_request: Request, exc: ReplError):
 # ------------------------------------------------------------------ 수명주기
 @app.on_event("startup")
 async def _startup() -> None:
-    global _http
+    global _http, _warm_task
     _http = httpx.AsyncClient()
     followup_queue.start()
     if config.TURN_ALERTS:
         turn_watcher.start()
-    asyncio.create_task(_warm_mcp())
+    _warm_task = asyncio.create_task(_warm_mcp())
     log.info("%s up on %s:%s (auth=%s)", config.APP_NAME,
              config.HOST, config.PORT, "on" if config.BEARER else "OFF")
 
 
 async def _warm_mcp() -> None:
-    try:
-        await mcp.ensure()
-    except Exception:
-        log.exception("mcp warmup failed (계속 진행 — 첫 요청 때 다시 시도)")
+    delay = 5
+    last_error = None
+    while not mcp.ready:
+        try:
+            await mcp.ensure()
+        except Exception as exc:
+            error = str(exc) or type(exc).__name__
+            if error != last_error:
+                log.warning("mcp warmup failed: %s", error)
+                last_error = error
+        if not mcp.ready:
+            await asyncio.sleep(delay)
+            delay = min(delay * 2, 30)
+    if last_error is not None:
+        log.info("mcp warmup recovered")
 
 
 @app.on_event("shutdown")
 async def _shutdown() -> None:
+    global _warm_task
+    if _warm_task is not None:
+        _warm_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await _warm_task
+        _warm_task = None
     await followup_queue.close()
     await turn_watcher.stop()
     await mcp.close()
@@ -607,6 +628,12 @@ def _aside_app_running() -> bool:
         return False
 
 
+def _runtime_ok() -> bool:
+    executable = getattr(sys, "base_executable", None) or getattr(sys, "_base_executable", None)
+    return (Path(sys.base_prefix).is_dir() and Path(os.__file__).is_file()
+            and (not executable or Path(executable).is_file()))
+
+
 @app.get("/api/health")
 async def health():
     daemon = None
@@ -617,11 +644,13 @@ async def health():
         daemon = {"error": str(exc)}
     return {
         "ok": True,
+        "runtimeOk": _runtime_ok(),
         "uptime": round(time.time() - STARTED_AT, 1),
         "daemon": daemon,
         "asideApp": _aside_app_running(),
         "mcp": {
             "alive": mcp.alive,
+            "ready": mcp.ready,
             "pwd": mcp.session_pwd,
             "restarts": mcp.restarts,
             "lastOk": mcp.last_ok,
