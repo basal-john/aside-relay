@@ -88,6 +88,15 @@ class TurnWatcherTests(support.IsolatedBackendTest):
         self.assertEqual(self.deliveries(), [("Done: Travel", "All clear", "Done")])
         self.assertEqual(self.apns.send.await_args.kwargs["session_id"], "S2")
 
+    async def test_provisional_turn_and_idle_without_finish_stay_quiet(self):
+        """A new chat's placeholder run (id 0) and an idle row without finishedAt are not answers."""
+        await self.see(item())
+        await self.see(item(), item("NEW", 0), item("S2", 5, finished=False, status="idle"))
+        self.assertEqual(self.deliveries(), [])
+        await self.see(item(), item("NEW", 12, text="Real answer"), item("S2", 5, text="Later"))
+        self.assertEqual(self.deliveries(), [("Done: Travel", "Real answer", "Done"),
+                                             ("Done: Travel", "Later", "Done")])
+
     async def test_old_chat_reentering_the_window_stays_quiet(self):
         await self.see(item())
         await self.see(item(), item("OLD", 3, started=NOW - 3600))

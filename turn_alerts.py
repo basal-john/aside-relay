@@ -139,9 +139,10 @@ class TurnWatcher:
             session_id = item["id"]
             run = item.get("latestRun") if isinstance(item.get("latestRun"), dict) else {}
             run_id = run.get("id")
-            if run_id is None:
-                continue
-            done = bool(run.get("finishedAt")) or item.get("status") in ("idle", "errored", "interrupted")
+            if not run_id:
+                continue        # No turn yet, or the daemon's provisional row (id 0) for a starting turn.
+            done = (bool(run.get("finishedAt")) or bool(run.get("abortReason"))
+                    or item.get("status") in ("errored", "interrupted"))
             waiting = run_alerts.waiting(item)
             current = Seen(run_id, done, waiting)
             previous = self.seen.get(session_id)
