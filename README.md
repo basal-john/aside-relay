@@ -1108,6 +1108,11 @@ replacement for this policy.
    notification. It should contain the completed answer preview. Tap it to open
    that conversation and verify that the chat loads inside the app.
 
+Web Push is off by default in this fork, because run alerts go to the native
+iPhone app (below) and a Home Screen subscription would double them. Set
+`ASIDE_RELAY_WEB_PUSH=1` in `~/.aside-relay/env` and restart the bridge to use
+the steps above; while it is off, `PUT /api/push/subscriptions` answers 410.
+
 The Mac sends encrypted Web Push through the browser's push service. It needs
 outbound HTTPS access to that service; the phone does not require an inbound
 connection from your Mac to receive the OS alert. Opening a private conversation
@@ -1144,8 +1149,15 @@ Keep the key and env file mode 0600. The app sends its device token to
 `~/.aside-relay/apns/tokens.json` (`ASIDE_RELAY_APNS_TOKENS_FILE`), one per paired
 phone, and are removed when the device is revoked or APNs reports
 `BadDeviceToken`, `Unregistered` or `DeviceTokenNotForTopic`. Run alerts (Done,
-Failed, Needs you) go to APNs first with an ES256 provider token over HTTP/2;
-when no device accepts the alert, the bb CLI path (`AR_BB_PUSH`) is used as before.
+Failed, Needs you) go only to APNs, with an ES256 provider token over HTTP/2.
+When no device accepts an alert, the bridge logs `APNs alert not delivered` with
+each device's status and reason; there is no other transport.
+Turns that the relay did not start (typed in desktop Aside, started by the
+`aside` CLI, or woken by an agent report) alert too: the bridge polls the daemon's
+chat list every 3 s (`ASIDE_RELAY_TURN_POLL_SEC`) for the chats the phone shows
+(no archived, ephemeral, routine or Aside Code sessions) and sends Done, Failed or
+Needs you once per turn. Turns inside a relay-started run are skipped there, so
+nothing alerts twice. `ASIDE_RELAY_TURN_ALERTS=0` turns this off.
 Ad hoc and App Store builds use `production`; Xcode debug builds use the sandbox.
 
 Check delivery with `.venv/bin/python apns.py --body "Hello"` (prints the APNs
@@ -1202,6 +1214,9 @@ service sets `HOME`, and absolute Aside/interpreter paths avoid PATH differences
 | `ASIDE_DAEMON_URL` | `http://127.0.0.1:21420` | Local Aside daemon |
 | `ASIDE_RELAY_FOLLOWUPS_FILE` | `~/.aside-relay/followups.json` | Persistent queue state |
 | `ASIDE_RELAY_WEB_PUSH_DIR` | `~/.aside-relay/web-push` | Push signing key and subscriptions |
+| `ASIDE_RELAY_WEB_PUSH` | `0` | `1` sends Home Screen Web Push and accepts subscriptions |
+| `ASIDE_RELAY_TURN_ALERTS` | `1` | APNs alerts for turns started outside the relay |
+| `ASIDE_RELAY_TURN_POLL_SEC` | `3` | How often the daemon chat list is checked for finished turns |
 | `ASIDE_RELAY_UPLOAD_MAX` | `25165824` | Maximum image file size, bytes: 24 MiB |
 | `ASIDE_RELAY_MCP_KEEPALIVE` | `1500` | MCP keepalive interval, seconds |
 | `ASIDE_RELAY_MCP_TIMEOUT` | `125` | Browser REPL call timeout, seconds |

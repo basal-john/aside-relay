@@ -28,7 +28,6 @@ from fastapi import Depends, FastAPI, HTTPException, Query, Request, WebSocket, 
 from fastapi.responses import FileResponse, JSONResponse, Response
 
 import apns
-import bb_push
 import browser
 import cfaccess
 import config
@@ -38,7 +37,9 @@ import fonts
 import followups
 import home_brief
 import uploads
+import run_alerts
 import runner
+import turn_alerts
 import sessions
 import usage_routes
 import web_push
@@ -298,6 +299,8 @@ async def _startup() -> None:
     global _http
     _http = httpx.AsyncClient()
     followup_queue.start()
+    if config.TURN_ALERTS:
+        turn_watcher.start()
     asyncio.create_task(_warm_mcp())
     log.info("%s up on %s:%s (auth=%s)", config.APP_NAME,
              config.HOST, config.PORT, "on" if config.BEARER else "OFF")
@@ -313,6 +316,7 @@ async def _warm_mcp() -> None:
 @app.on_event("shutdown")
 async def _shutdown() -> None:
     await followup_queue.close()
+    await turn_watcher.stop()
     await mcp.close()
     await apns_sender.close()
     if _http:
@@ -370,6 +374,8 @@ async def push_config():
 
 @app.put("/api/push/subscriptions", dependencies=[Auth])
 async def push_subscribe(payload: dict):
+    if not config.WEB_PUSH:
+        raise HTTPException(410, "Web Push is off. Alerts go to the native iPhone app.")
     try:
         subscription_id = push_notifications.subscribe(web_push.validate_subscription(payload))
     except ValueError as error:
@@ -1108,7 +1114,7 @@ class Hub:
     """세션별 tail 태스크를 소켓들이 공유한다."""
 
     def __init__(self) -> None:
-        self.bb_alerts = bb_push.RunAlerts(apns_sender)
+        self.run_alerts = run_alerts.RunAlerts(apns_sender)
         self.clients: set[WebSocket] = set()
         self.socket_digests: dict[WebSocket, str] = {}
         self._subs: dict[str, set[WebSocket]] = {}
@@ -1267,9 +1273,9 @@ class Hub:
         sid = run.session_id
         if not sid:
             return
-        tracker = bb_push.SuspensionTracker()
+        tracker = run_alerts.SuspensionTracker()
         monitor = (asyncio.create_task(self._watch_suspension(sid, run, tracker))
-                   if self.bb_alerts.enabled and run.running else None)
+                   if self.run_alerts.enabled and run.running else None)
         try:
             while run.running:
                 await asyncio.sleep(0.4)
@@ -1293,14 +1299,14 @@ class Hub:
         log.info("run.done broadcast session=%s", sid)
 
     async def _watch_suspension(self, session_id: str, run: "runner.Run",
-                                tracker: bb_push.SuspensionTracker) -> None:
+                                tracker: run_alerts.SuspensionTracker) -> None:
         """Observe native suspensions even when the phone is closed and the CLI is still alive."""
         while run.running and not run.is_aborted:
             try:
                 session = await daemon.call("sessions.get", {"accountId": ACCOUNT_ID, "sessionId": session_id})
                 event_id = tracker.observe(session)
                 if event_id and run.running and not run.is_aborted:
-                    self.bb_alerts.notify(session_id, run.stream_id, "Needs you",
+                    self.run_alerts.notify(session_id, run.stream_id, "Needs you",
                                           session.get("title") or "Conversation", "Your input is needed.",
                                           event_id=event_id)
             except Exception as exc:
@@ -1308,7 +1314,7 @@ class Hub:
             await asyncio.sleep(_SUSPENSION_POLL_SEC)
 
     async def _push_answer(self, session_id: str, run: "runner.Run",
-                           tracker: bb_push.SuspensionTracker) -> None:
+                           tracker: run_alerts.SuspensionTracker) -> None:
         try:
             deadline = time.monotonic() + 2
             while not run.stream_complete and time.monotonic() < deadline:
@@ -1330,34 +1336,35 @@ class Hub:
                     title = session.get("title") or title
                 except Exception:
                     log.warning("notification title unavailable session=%s", session_id, exc_info=True)
-                if self.bb_alerts.enabled and not run.is_aborted:
+                if self.run_alerts.enabled and not run.is_aborted:
                     try:
-                        self._notify_bb_completion(session_id, run, tracker, session, title, text)
+                        self._notify_run_completion(session_id, run, tracker, session, title, text)
                     except Exception:
-                        log.warning("Could not prepare bb completion alert.", exc_info=True)
-                await push_notifications.complete(session_id, run.stream_id, text=text,
-                                                  title=title,
-                                                  has_error=bool(run.error or run.exit_code))
+                        log.warning("Could not prepare run completion alert.", exc_info=True)
+                if config.WEB_PUSH:
+                    await push_notifications.complete(session_id, run.stream_id, text=text,
+                                                      title=title,
+                                                      has_error=bool(run.error or run.exit_code))
         except Exception:
             log.exception("Could not prepare response notification.")
 
-    def _notify_bb_completion(self, session_id: str, run: "runner.Run", tracker: bb_push.SuspensionTracker,
+    def _notify_run_completion(self, session_id: str, run: "runner.Run", tracker: run_alerts.SuspensionTracker,
                               session: dict, title: str, text: str) -> None:
         """Correlate the last daemon observation and completed answer with this run."""
         current = runner.get_run(session_id)
         event_id = tracker.observe(session) if current is None or current.stream_id == run.stream_id else None
         if event_id:
-            self.bb_alerts.notify(session_id, run.stream_id, "Needs you", title,
+            self.run_alerts.notify(session_id, run.stream_id, "Needs you", title,
                                   "Your input is needed.", event_id=event_id)
         if run.error or run.exit_code:
             if not event_id:
-                self.bb_alerts.notify(session_id, run.stream_id, "Failed", title,
+                self.run_alerts.notify(session_id, run.stream_id, "Failed", title,
                                       run.error or runner.safe_run_error(run.output))
-        elif bb_push.has_draft(text or run.output):
-            self.bb_alerts.notify(session_id, run.stream_id, "Needs you", title,
+        elif run_alerts.has_draft(text or run.output):
+            self.run_alerts.notify(session_id, run.stream_id, "Needs you", title,
                                   "A draft is ready for approval.", event_id="draft")
         elif not event_id:
-            self.bb_alerts.notify(session_id, run.stream_id, "Done", title, text or "Finished")
+            self.run_alerts.notify(session_id, run.stream_id, "Done", title, text or "Finished")
 
 
 async def push_ntfy(session_id: str, run: "runner.Run") -> None:
@@ -1397,6 +1404,28 @@ async def push_ntfy(session_id: str, run: "runner.Run") -> None:
 
 
 hub = Hub()
+
+
+def _relay_owns_turn(session_id: str, started_at: float | None) -> bool | None:
+    """True when a relay run (alerted by Hub.watch_run) covers this daemon turn; None while unknown."""
+    if any(run.running for run in runner._orphans):
+        return None
+    run = runner.get_run(session_id)
+    if run is None:
+        return False
+    end = run.finished_at if run.finished_at is not None else time.time()
+    if started_at is None:
+        return time.time() - end < 60
+    slack = turn_alerts.OWNERSHIP_SLACK_SEC
+    return run.started_at - slack <= started_at <= end + slack
+
+
+async def _list_turn_items(value: dict) -> list:
+    return await daemon.call("sessions.listPreviewItems", {"accountId": ACCOUNT_ID, **value})
+
+
+turn_watcher = turn_alerts.TurnWatcher(hub.run_alerts, _list_turn_items, _relay_owns_turn,
+                                       poll_sec=config.TURN_POLL_SEC)
 
 
 async def _queue_changed(session_id: str, state: dict) -> None:

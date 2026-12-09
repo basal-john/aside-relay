@@ -1,18 +1,18 @@
-"""Send lock-screen run alerts: native APNs first, then the local bb CLI as fallback."""
+"""Lock-screen run alerts (Done, Failed, Needs you) for the native iPhone app over APNs.
+
+APNs is the only transport. A failed or unaccepted alert is logged, never rerouted.
+"""
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import json
 import logging
-import os
 import re
 from collections import OrderedDict
 
 import config
 
-log = logging.getLogger("aside-relay.bb-push")
-_TIMEOUT = 10
+log = logging.getLogger("aside-relay.run-alerts")
 _DRAFT_LANGUAGES = {
     "calendar-draft", "calendar-event-draft", "gmail-draft", "imessage-draft",
     "linkedin-draft", "linkedin-message-draft", "linkedin-post-draft",
@@ -106,48 +106,10 @@ def _preview(value: str, limit: int, fallback: str) -> str:
     return " ".join(_TOKEN_WORD.sub("", line).split())[:limit] or fallback
 
 
-def _cli_env() -> dict[str, str]:
-    """Append Node search directories to the bb child's inherited PATH."""
-    env = os.environ.copy()
-    extra = env.get("AR_BB_PATH_EXTRA", "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin")
-    paths = env.get("PATH", "").split(os.pathsep) + extra.split(os.pathsep)
-    env["PATH"] = os.pathsep.join(dict.fromkeys(path for path in paths if path))
-    return env
-
-
 def render(title: str, body: str, *, prefix: str = "") -> tuple[str, str]:
     """Produce the lock-screen title and body shared by every alert transport."""
     return (prefix + _preview(title, 80 - len(prefix), "Conversation"),
             _preview(body, 180, "Open Aside Relay."))
-
-
-async def send(title: str, body: str, *, prefix: str = "") -> str | None:
-    """Return CLI JSON on success and isolate transport failures from the run."""
-    if not config.BB_PUSH:
-        return None
-    proc = None
-    try:
-        title, body = render(title, body, prefix=prefix)
-        async with asyncio.timeout(_TIMEOUT):
-            proc = await asyncio.create_subprocess_exec(
-                config.BB_BIN, "push-notifications", "send", f"--title={title}",
-                f"--body={body}", "--json", stdin=asyncio.subprocess.DEVNULL,
-                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL, env=_cli_env(),
-            )
-            output, _ = await proc.communicate()
-            if proc.returncode:
-                log.warning("bb push failed (exit %s)", proc.returncode)
-                return None
-            return output.decode().strip()
-    except Exception as exc:
-        log.warning("bb push unavailable (%s)", type(exc).__name__)
-        return None
-    finally:
-        if proc is not None and proc.returncode is None:
-            with contextlib.suppress(OSError):
-                proc.kill()
-            with contextlib.suppress(OSError):
-                await proc.wait()
 
 
 class RunAlerts:
@@ -162,26 +124,27 @@ class RunAlerts:
 
     @property
     def enabled(self) -> bool:
-        """Run alerts need at least one transport: native APNs or the bb CLI."""
-        return config.BB_PUSH or bool(self.apns is not None and self.apns.active)
+        """Alerts run only when APNs is configured and at least one iPhone has registered."""
+        return bool(self.apns is not None and self.apns.active)
 
     async def _deliver_apns(self, session_id: str, run_id: str, event: str, title: str,
                             body: str) -> str | None:
-        """Prefer the native app. Any accepted device counts as delivered."""
+        """Any accepted device counts as delivered. Failures are logged, with no other transport."""
         if self.apns is None or not self.apns.active:
+            log.warning("APNs alert not sent: no registered iPhone (event=%s session=%s).", event, session_id)
             return None
         try:
             title, body = render(title, body, prefix=event + ": ")
             results = await self.apns.send(title, body, session_id=session_id, run_id=run_id, event=event)
         except Exception as exc:
-            log.warning("APNs alert unavailable (%s)", type(exc).__name__)
+            log.warning("APNs alert not delivered: sender error %s (event=%s session=%s).",
+                        type(exc).__name__, event, session_id)
             return None
         accepted = [result.apns_id or "" for result in results if result.ok]
         if accepted:
             return json.dumps({"apns": accepted})
-        if results:
-            log.warning("APNs alert failed, falling back to bb (%s)",
-                        ", ".join(f"{result.status}:{result.reason}" for result in results))
+        log.warning("APNs alert not delivered (event=%s session=%s results=%s).", event, session_id,
+                    ", ".join(f"{result.status}:{result.reason}" for result in results) or "none")
         return None
 
     def notify(self, session_id: str, run_id: str, event: str, title: str, body: str,
@@ -198,8 +161,6 @@ class RunAlerts:
             result = None
             try:
                 result = await self._deliver_apns(session_id, run_id, event, title, body)
-                if result is None:
-                    result = await send(title, body, prefix=event + ": ")
             finally:
                 self._pending.discard(key)
                 self._can_retry[key] = first_attempt and result is None

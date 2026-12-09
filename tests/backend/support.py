@@ -21,6 +21,8 @@ os.environ.update({
     "ASIDE_DAEMON_URL": "http://127.0.0.1:1",
     "ASIDE_RELAY_FOLLOWUPS_FILE": str(TEST_ROOT / "followups.json"),
     "ASIDE_RELAY_WEB_PUSH_DIR": str(TEST_ROOT / "push"),
+    "ASIDE_RELAY_WEB_PUSH": "1",
+    "ASIDE_RELAY_TURN_ALERTS": "0",
     "ASIDE_RELAY_NTFY": "",
     "ASIDE_RELAY_ACCESS_TEAM": "",
     "ASIDE_RELAY_ACCESS_AUD": "",

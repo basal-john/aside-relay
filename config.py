@@ -106,9 +106,13 @@ RUN_SESSION_DETECT_SEC = 25.0
 JSONL_POLL_SEC = 0.35
 
 # --- notifications (optional) -----------------------------------------
-BB_BIN = os.path.abspath(os.path.expanduser(_env("AR_BB_BIN",
-    "/Applications/bb.app/Contents/Resources/app.asar.unpacked/node_modules/bb-app/host-daemon/dist/bb")))
-BB_PUSH = _env("AR_BB_PUSH", "1").strip().lower() not in ("0", "false", "off", "no", "")
+# APNs alerts for turns the relay did not start (desktop Aside, the aside CLI, agent reports),
+# found by polling the daemon's chat list. Relay-started runs keep their own alerts.
+TURN_ALERTS = _env("ASIDE_RELAY_TURN_ALERTS", "1").strip().lower() in ("1", "true", "on", "yes")
+TURN_POLL_SEC = max(1.0, float(_env("ASIDE_RELAY_TURN_POLL_SEC", "3")))
+# Home Screen Web Push. Off: run alerts go to the native iPhone app through APNs only,
+# so a leftover PWA subscription cannot double them. Set ASIDE_RELAY_WEB_PUSH=1 to restore.
+WEB_PUSH = _env("ASIDE_RELAY_WEB_PUSH", "0").strip().lower() in ("1", "true", "on", "yes")
 WEB_PUSH_DIR = Path(_env(
     "ASIDE_RELAY_WEB_PUSH_DIR", str(HOME / ".aside-relay/web-push")
 )).expanduser()

@@ -1,32 +1,40 @@
-"""Lock-screen notification delivery and sliding login regression tests."""
+"""Lock-screen run alerts over APNs only, Web Push switch, and sliding login regression tests."""
 import asyncio
-import os
 import time
 from http.cookies import SimpleCookie
+from pathlib import Path
 from unittest.mock import AsyncMock, Mock, patch
 
 from tests.backend import support
 
 from fastapi.testclient import TestClient
 
-import bb_push
+import apns
+import config
+import run_alerts
 import runner
 import server
+
+ROOT = Path(__file__).resolve().parents[2]
+DEVICE = "a1" * 32
+
+
+def accepted(*_args, **_kwargs):
+    return [apns.Result(DEVICE, 200, "APNS-ID")]
 
 
 class RunAlertTests(support.IsolatedBackendTest):
     def setUp(self):
-        """Isolate both notification transports while exercising the real run watcher."""
+        """Isolate APNs and Web Push while exercising the real run watcher."""
         super().setUp()
-        self.enterContext(patch.object(server.config, "BB_PUSH", True))
-        self.enterContext(patch.object(server.config, "BB_BIN", "/mock/bb"))
         self.enterContext(patch.object(server.config, "JSONL_POLL_SEC", 0))
         self.enterContext(patch.object(server, "_SUSPENSION_POLL_SEC", .001))
         self.web = self.enterContext(patch.object(server.push_notifications, "complete", new_callable=AsyncMock))
-        self.proc = Mock(returncode=0, communicate=AsyncMock(return_value=(b'{"sent":true}', b"")))
-        self.spawn = self.enterContext(patch("bb_push.asyncio.create_subprocess_exec",
-                                             new_callable=AsyncMock, return_value=self.proc))
+        self.apns = Mock(active=True, send=AsyncMock(side_effect=accepted))
+        self.spawn = self.enterContext(patch("asyncio.create_subprocess_exec", new_callable=AsyncMock,
+                                             side_effect=AssertionError("Run alerts must not spawn a process.")))
         self.hub = server.Hub()
+        self.hub.run_alerts.apns = self.apns
         self.native_call.side_effect = None
         self.native_call.return_value = {"title": "Travel", "status": "idle"}
 
@@ -36,9 +44,11 @@ class RunAlertTests(support.IsolatedBackendTest):
                           stream_snapshot={"done": True, "text": text}, finished_at=time.time(), **fields)
 
     def deliveries(self):
-        """Read only the CLI arguments that would appear on the device."""
-        return [(call.args[3].removeprefix("--title="), call.args[4].removeprefix("--body="))
-                for call in self.spawn.await_args_list]
+        """Read only the title and body that would appear on the iPhone."""
+        return [(call.args[0], call.args[1]) for call in self.apns.send.await_args_list]
+
+    async def settle(self):
+        await asyncio.gather(*self.hub.run_alerts._tasks)
 
     async def watch_states(self, run, live, terminal):
         """Drive a real watcher through successive daemon replies and process exit."""
@@ -55,6 +65,7 @@ class RunAlertTests(support.IsolatedBackendTest):
 
         self.native_call.side_effect = session
         await asyncio.wait_for(self.hub.watch_run(run), 2)
+        await self.settle()
 
     async def test_duplicate_terminal_events_send_once_per_session_run_and_event(self):
         """Duplicate watchers race on one outcome, and a later run can still notify."""
@@ -63,15 +74,19 @@ class RunAlertTests(support.IsolatedBackendTest):
         draft = self.run_record('Review:\n```slack-message-draft\n{"draft":"hello"}\n```')
         for run in (done, failed, draft):
             await asyncio.gather(self.hub.watch_run(run), self.hub.watch_run(run))
+        await self.settle()
         self.assertEqual(self.deliveries(), [
             ("Done: Travel", "All clear"), ("Failed: Travel", runner.BROWSER_DISCONNECTED_MESSAGE),
             ("Needs you: Travel", "A draft is ready for approval."),
         ])
+        self.assertEqual(self.apns.send.await_args_list[0].kwargs,
+                         {"session_id": support.SESSION_ID, "run_id": done.stream_id, "event": "Done"})
         self.assertEqual(self.web.await_count, 6)
         done.session_id = "another-session"
         await self.hub.watch_run(done)
+        await self.settle()
         self.assertEqual(len(self.deliveries()), 4)
-        self.assertEqual(self.spawn.await_args.args[:3], ("/mock/bb", "push-notifications", "send"))
+        self.spawn.assert_not_awaited()
 
     async def test_live_suspension_notifies_before_exit_then_completion_notifies(self):
         """The locked phone can act on a pending native question before the CLI exits."""
@@ -81,12 +96,12 @@ class RunAlertTests(support.IsolatedBackendTest):
         self.native_call.side_effect = [{"status": "running"},
                                         {"title": "Travel", "suspension": {"kind": "ask-user-question"}}]
 
-        async def sending(*_args, **_kwargs):
-            """Signal actual CLI invocation while the run is waiting for input."""
+        async def sending(*args, **kwargs):
+            """Signal the APNs send while the run is waiting for input."""
             started.set()
-            return self.proc
+            return accepted()
 
-        self.spawn.side_effect = sending
+        self.apns.send.side_effect = sending
         watcher = asyncio.create_task(self.hub.watch_run(run))
         try:
             await asyncio.wait_for(started.wait(), 1)
@@ -97,6 +112,7 @@ class RunAlertTests(support.IsolatedBackendTest):
             self.native_call.side_effect = None
             self.native_call.return_value = {"title": "Travel", "status": "idle"}
             await watcher
+        await self.settle()
         self.assertEqual(self.deliveries()[-1], ("Done: Travel", "Answer saved"))
         self.assertEqual(len(self.deliveries()), 2)
 
@@ -112,11 +128,11 @@ class RunAlertTests(support.IsolatedBackendTest):
         first = self.run_record("First answer")
         following = self.run_record("Next")
         self.native_call.return_value = {"title": "Travel", "status": "suspended"}
-        tracker = bb_push.SuspensionTracker()
+        tracker = run_alerts.SuspensionTracker()
         tracker.observe({"status": "running"})
         with patch.object(runner, "get_run", return_value=following):
             await self.hub._push_answer(first.session_id, first, tracker)
-            await asyncio.gather(*self.hub.bb_alerts._tasks)
+            await self.settle()
         self.assertEqual(self.deliveries(), [("Done: Travel", "First answer")])
 
     async def test_canonical_draft_fallback_with_unavailable_session_metadata(self):
@@ -129,59 +145,65 @@ class RunAlertTests(support.IsolatedBackendTest):
         with patch.object(server.sessions, "load_messages", new_callable=AsyncMock, return_value=(messages, 0)), \
                 self.assertLogs("aside-relay", "WARNING"):
             await self.hub.watch_run(run)
+        await self.settle()
         self.assertEqual(self.deliveries(), [("Needs you: New response", "A draft is ready for approval.")])
         self.web.assert_awaited_once_with(support.SESSION_ID, run.stream_id, text=draft,
                                           title="New response", has_error=False)
 
-    async def test_flag_and_owner_abort(self):
-        """Disabled bb delivery preserves Web Push, and manually stopped runs stay quiet."""
-        with patch.object(server.config, "BB_PUSH", False):
-            await self.hub.watch_run(self.run_record("Complete"))
-            await bb_push.send("direct", "disabled")
+    async def test_no_registered_iphone_and_owner_abort_stay_quiet(self):
+        """Without a registered iPhone nothing is sent, and manually stopped runs stay quiet."""
+        self.apns.active = False
+        self.assertFalse(self.hub.run_alerts.enabled)
+        self.assertFalse(run_alerts.RunAlerts().enabled)
+        await self.hub.watch_run(self.run_record("Complete"))
+        self.apns.active = True
         await self.hub.watch_run(self.run_record("Stopped", is_aborted=True))
-        self.spawn.assert_not_awaited()
+        await self.settle()
+        self.apns.send.assert_not_awaited()
         self.web.assert_awaited_once()
 
-    async def test_unavailable_cli_and_failed_exit_warn_once(self):
-        """Simultaneous duplicate observers share one attempt and one warning."""
-        for missing in (True, False):
-            with self.subTest(missing=missing):
-                self.spawn.side_effect = FileNotFoundError() if missing else None
-                self.proc.returncode = 1
+    async def test_apns_failure_is_logged_once_and_nothing_else_is_tried(self):
+        """Rejected or raising APNs sends are logged once per event, with no other transport."""
+        for failure in (RuntimeError("boom"), [apns.Result(DEVICE, 403, None, "InvalidProviderToken")], []):
+            with self.subTest(failure=failure):
+                self.apns.send.reset_mock()
+                self.apns.send.side_effect = failure if isinstance(failure, Exception) else None
+                self.apns.send.return_value = failure
                 run = self.run_record("Complete")
-                with self.assertLogs("aside-relay.bb-push", "WARNING") as logs:
+                with self.assertLogs("aside-relay.run-alerts", "WARNING") as logs:
                     await asyncio.gather(self.hub.watch_run(run), self.hub.watch_run(run))
+                    await self.settle()
                 self.assertEqual(len(logs.records), 1)
-        self.assertEqual(self.spawn.await_count, 2)
+                self.assertIn("APNs alert not delivered", logs.output[0])
+                self.apns.send.assert_awaited_once()
+        self.spawn.assert_not_awaited()
 
-    async def test_hung_cli_does_not_hold_completion_and_is_reaped(self):
-        """Bound child lifetime without delaying completion broadcasts or Web Push."""
-        self.proc.returncode = None
-        self.proc.wait = AsyncMock()
+    async def test_hung_apns_send_does_not_hold_completion(self):
+        """A slow APNs request neither delays the completion broadcast nor Web Push."""
+        release = asyncio.Event()
 
-        async def hang():
-            """Keep the CLI open until its deadline."""
-            await asyncio.Event().wait()
+        async def hang(*_args, **_kwargs):
+            await release.wait()
+            return accepted()
 
-        self.proc.communicate.side_effect = hang
-        with patch.object(bb_push, "_TIMEOUT", .05), self.assertLogs("aside-relay.bb-push", "WARNING"):
-            await self.hub.watch_run(self.run_record("Complete"))
-            self.web.assert_awaited_once()
-            self.proc.kill.assert_not_called()
-            await asyncio.wait_for(asyncio.gather(*self.hub.bb_alerts._tasks), 1)
-        self.proc.kill.assert_called_once()
-        self.proc.wait.assert_awaited_once()
+        self.apns.send.side_effect = hang
+        await asyncio.wait_for(self.hub.watch_run(self.run_record("Complete")), 1)
+        self.web.assert_awaited_once()
+        self.assertEqual(len(self.hub.run_alerts._tasks), 1)
+        release.set()
+        await asyncio.wait_for(self.settle(), 1)
+        self.assertEqual(self.deliveries(), [("Done: Travel", "Complete")])
 
-    async def test_sensitive_previews_and_limits_apply_before_spawn(self):
-        """Never pass raw credentials or secret links in either CLI argument."""
+    async def test_sensitive_previews_and_limits_apply_before_sending(self):
+        """Never put raw credentials or secret links on the lock screen."""
         for value in (support.TEST_TOKEN, "Cookie: other=private", "Set-Cookie: id=private",
                       "See https://example.test/private/path", "example.test?auth=private",
                       "x" * 200 + support.TEST_TOKEN):
-            await bb_push.send(value, value)
-            self.assertEqual(self.deliveries()[-1], ("Conversation", "Open Aside Relay."))
+            self.assertEqual(run_alerts.render(value, value), ("Conversation", "Open Aside Relay."))
         title, body = "Travel plans " * 10, "All clear " * 25
         self.native_call.return_value = {"title": title}
         await self.hub.watch_run(self.run_record(body))
+        await self.settle()
         self.assertEqual(self.deliveries()[-1], (("Done: " + title)[:80], body[:180]))
 
     async def test_stale_suspension_at_start_and_completion_is_ignored(self):
@@ -203,64 +225,73 @@ class RunAlertTests(support.IsolatedBackendTest):
             ("Needs you: Travel", "A draft is ready for approval."),
         ])
 
-    async def test_bb_exception_still_delivers_web_push(self):
-        """Exercise the existing Web Push path when bb preparation raises."""
+    async def test_alert_exception_still_delivers_web_push(self):
+        """The Web Push path survives a failure while preparing the APNs alert."""
         run = self.run_record("Finished writing")
-        with patch.object(self.hub.bb_alerts, "notify", side_effect=ValueError("test")), \
+        with patch.object(self.hub.run_alerts, "notify", side_effect=ValueError("test")), \
                 self.assertLogs("aside-relay", "WARNING"):
             await self.hub.watch_run(run)
         self.web.assert_awaited_once_with(support.SESSION_ID, run.stream_id, text="Finished writing",
                                           title="Travel", has_error=False)
+
+    async def test_web_push_switch_off_skips_completion_and_refuses_subscriptions(self):
+        """With Web Push off, APNs still alerts and a PWA cannot subscribe again."""
+        with patch.object(server.config, "WEB_PUSH", False):
+            await self.hub.watch_run(self.run_record("Complete"))
+            await self.settle()
+            async with support.api_client() as client:
+                response = await client.put("/api/push/subscriptions", json={"subscription": {}, "origin": "x"})
+        self.assertEqual(response.status_code, 410)
+        self.web.assert_not_awaited()
+        self.assertEqual(self.deliveries(), [("Done: Travel", "Complete")])
 
     async def test_missing_answer_and_token_like_preview_words(self):
         """Only answer text can supply a Done preview, and token words are removed before truncation."""
         run = self.run_record("", output="private CLI diagnostics")
         with patch.object(server.sessions, "load_messages", new_callable=AsyncMock, return_value=([], 0)):
             await self.hub.watch_run(run)
+        await self.settle()
         self.assertEqual(self.deliveries(), [("Done: Travel", "Finished")])
         for token in ("0123456789abcdef01234567", "ghp_abc", "sk-abc", "xoxb-abc"):
-            await bb_push.send(f"Travel {token} plans", f"All {token} clear")
-            self.assertEqual(self.deliveries()[-1], ("Travel plans", "All clear"))
+            self.assertEqual(run_alerts.render(f"Travel {token} plans", f"All {token} clear"),
+                             ("Travel plans", "All clear"))
 
     async def test_replayed_failure_retries_once(self):
         """Release failures for one retry, then suppress replays after either retry outcome."""
-        for retry_code in (0, 1):
+        rejected = [apns.Result(DEVICE, 500, None, "InternalServerError")]
+        for retry in (accepted(), rejected):
             run = self.run_record("Answer")
-            self.spawn.reset_mock()
-            self.proc.returncode = 1
-            with self.assertLogs("aside-relay.bb-push", "WARNING"):
+            self.apns.send.reset_mock()
+            self.apns.send.side_effect = None
+            self.apns.send.return_value = rejected
+            with self.assertLogs("aside-relay.run-alerts", "WARNING"):
                 await self.hub.watch_run(run)
-            self.proc.returncode = retry_code
-            await self.hub.watch_run(run)
-            await self.hub.watch_run(run)
-            self.assertEqual(self.spawn.await_count, 2)
-
-    async def test_sender_extends_only_the_child_path(self):
-        """Find Node under launchd and preserve path precedence with custom directories."""
-        defaults = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
-        for parent, expected in (
-            ({}, defaults),
-            ({"PATH": ""}, defaults),
-            ({"PATH": "/bin:/opt/homebrew/bin:/bin"}, "/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin"),
-            ({"PATH": "/first:/bin", "AR_BB_PATH_EXTRA": "/custom:/bin:/custom"}, "/first:/bin:/custom"),
-        ):
-            with self.subTest(parent=parent), patch.dict(os.environ, {"HOME": "/example", **parent}, clear=True):
-                await bb_push.send("Title", "Body")
-                self.assertEqual(self.spawn.await_args.kwargs["env"], {**os.environ, "PATH": expected})
-                self.assertEqual(os.environ.get("PATH"), parent.get("PATH"))
-
-    async def test_option_like_title_and_body_are_single_cli_arguments(self):
-        """Text beginning with a dash stays attached to its named CLI option."""
-        await bb_push.send("--help", "- list item test")
-        self.assertEqual(self.spawn.await_args.args, (
-            "/mock/bb", "push-notifications", "send", "--title=--help", "--body=- list item test", "--json",
-        ))
+                await self.settle()
+            self.apns.send.return_value = retry
+            for _ in range(2):
+                await self.hub.watch_run(run)
+                await self.settle()
+            self.assertEqual(self.apns.send.await_count, 2)
 
     def test_examples_and_read_only_cards_do_not_request_approval(self):
         """Only completed, actionable draft cards represent an approval."""
         for text in ('```gmail-draft\n{}\n', '````md\n```gmail-draft\n{}\n```\n````',
                      '```gmail-draft\nbad json\n```', '```x-post\n{}\n```'):
-            self.assertFalse(bb_push.has_draft(text))
+            self.assertFalse(run_alerts.has_draft(text))
+
+
+class NoBbPushTests(support.IsolatedBackendTest):
+    def test_no_code_path_can_send_a_bb_push(self):
+        """bb is gone as a notification channel: no module, setting, or CLI call remains."""
+        self.assertFalse((ROOT / "bb_push.py").exists())
+        for name in ("BB_PUSH", "BB_BIN"):
+            self.assertFalse(hasattr(config, name), name)
+        for path in [*ROOT.glob("*.py"), *ROOT.glob("scripts/**/*.py"), *ROOT.glob("deploy/**/*"),
+                     ROOT / "README.md"]:
+            if path.is_file():
+                text = path.read_text(errors="ignore")
+                for marker in ("bb_push", "push-notifications", "AR_BB_"):
+                    self.assertNotIn(marker, text, f"{path.relative_to(ROOT)} mentions {marker}")
 
 
 class SlidingCookieTests(support.IsolatedBackendTest):

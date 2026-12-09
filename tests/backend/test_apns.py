@@ -1,4 +1,4 @@
-"""Native APNs alerts: provider token signing, payload limits, token registry and fallback."""
+"""Native APNs alerts: provider token signing, payload limits, token registry and run alerts."""
 import asyncio
 import base64
 import json
@@ -13,7 +13,7 @@ from cryptography.hazmat.primitives.asymmetric.utils import encode_dss_signature
 from tests.backend import support
 
 import apns
-import bb_push
+import run_alerts
 import runner
 import server
 
@@ -208,45 +208,41 @@ class SenderTests(support.IsolatedBackendTest):
         self.assertEqual(self.store.records, {})
 
 
-class RunAlertFallbackTests(support.IsolatedBackendTest):
+class RunAlertTransportTests(support.IsolatedBackendTest):
     def setUp(self):
         super().setUp()
-        self.enterContext(patch.object(server.config, "BB_PUSH", True))
-        self.enterContext(patch.object(server.config, "BB_BIN", "/mock/bb"))
-        self.proc = Mock(returncode=0, communicate=AsyncMock(return_value=(b'{"sent":true}', b"")))
-        self.spawn = self.enterContext(patch("bb_push.asyncio.create_subprocess_exec",
-                                             new_callable=AsyncMock, return_value=self.proc))
+        self.spawn = self.enterContext(patch("asyncio.create_subprocess_exec", new_callable=AsyncMock))
         self.apns = Mock(active=True, send=AsyncMock())
 
     async def notify(self, alerts):
         alerts.notify("S1", "run-1", "Done", "Travel", "All clear")
         await asyncio.gather(*alerts._tasks)
 
-    async def test_accepted_apns_alert_skips_bb(self):
+    async def test_accepted_apns_alert(self):
         self.apns.send.return_value = [apns.Result(TOKEN, 200, "ID-9")]
-        await self.notify(bb_push.RunAlerts(self.apns))
+        await self.notify(run_alerts.RunAlerts(self.apns))
         self.apns.send.assert_awaited_once_with("Done: Travel", "All clear", session_id="S1", run_id="run-1",
                                                 event="Done")
         self.spawn.assert_not_awaited()
 
-    async def test_failed_apns_alert_falls_back_to_bb(self):
+    async def test_failed_apns_alert_is_logged_without_another_transport(self):
         self.apns.send.return_value = [apns.Result(TOKEN, 403, None, "InvalidProviderToken")]
-        await self.notify(bb_push.RunAlerts(self.apns))
-        self.assertEqual(self.spawn.await_args.args[:3], ("/mock/bb", "push-notifications", "send"))
+        with self.assertLogs("aside-relay.run-alerts", "WARNING") as logs:
+            await self.notify(run_alerts.RunAlerts(self.apns))
+        self.assertIn("403:InvalidProviderToken", logs.output[0])
+        self.spawn.assert_not_awaited()
 
-    async def test_apns_exception_falls_back_to_bb(self):
+    async def test_apns_exception_is_logged_without_another_transport(self):
         self.apns.send.side_effect = RuntimeError("boom")
-        await self.notify(bb_push.RunAlerts(self.apns))
-        self.spawn.assert_awaited_once()
+        with self.assertLogs("aside-relay.run-alerts", "WARNING") as logs:
+            await self.notify(run_alerts.RunAlerts(self.apns))
+        self.assertIn("RuntimeError", logs.output[0])
+        self.spawn.assert_not_awaited()
 
-    async def test_apns_alone_enables_alerts_without_bb(self):
-        with patch.object(server.config, "BB_PUSH", False):
-            self.apns.send.return_value = [apns.Result(TOKEN, 200, "ID-1")]
-            alerts = bb_push.RunAlerts(self.apns)
-            self.assertTrue(alerts.enabled)
-            await self.notify(alerts)
-            self.apns.send.assert_awaited_once()
-            self.assertFalse(bb_push.RunAlerts(Mock(active=False)).enabled)
+    async def test_alerts_need_a_registered_device(self):
+        self.assertTrue(run_alerts.RunAlerts(self.apns).enabled)
+        self.assertFalse(run_alerts.RunAlerts(Mock(active=False)).enabled)
+        self.assertFalse(run_alerts.RunAlerts(None).enabled)
 
 
 class ApiTests(support.IsolatedBackendTest):

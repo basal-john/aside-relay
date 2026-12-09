@@ -391,13 +391,14 @@ def create() -> ApnsSender:
     return ApnsSender(ApnsConfig.load(), TokenStore(config.APNS_TOKENS_FILE))
 
 
-async def _cli(title: str, body: str, session_id: str) -> int:
+async def _cli(title: str, body: str, session_id: str, event: str = "Test", run_id: str = "cli-test") -> int:
+    """Send without the bridge process, so the watchdog can alert while the bridge is down."""
     sender = create()
     if not sender.configured:
         print(f"APNs not configured ({sender.error or 'missing settings'}).")
         return 2
     try:
-        results = await sender.send(title, body, session_id=session_id, run_id="cli-test", event="Test")
+        results = await sender.send(title, body, session_id=session_id, run_id=run_id, event=event)
     finally:
         await sender.close()
     if not results:
@@ -416,5 +417,7 @@ if __name__ == "__main__":
     parser.add_argument("--title", default="Aside Relay")
     parser.add_argument("--body", default="Test notification from your Mac.")
     parser.add_argument("--session", default="")
+    parser.add_argument("--event", default="Test")
+    parser.add_argument("--run-id", default="cli-test", help="Alerts with the same run id and event replace each other.")
     arguments = parser.parse_args()
-    sys.exit(asyncio.run(_cli(arguments.title, arguments.body, arguments.session)))
+    sys.exit(asyncio.run(_cli(arguments.title, arguments.body, arguments.session, arguments.event, arguments.run_id)))
