@@ -106,6 +106,15 @@ class ApiTests(support.IsolatedBackendTest):
                     self.assertEqual(response.status_code, 409)
         start.assert_not_awaited()
 
+    async def test_abort_rejects_invalid_id_before_pausing_or_stopping(self):
+        pause = self.enterContext(patch.object(server.followup_queue, "pause", new_callable=AsyncMock))
+        abort = self.enterContext(patch("server.runner.abort", new=AsyncMock(return_value=True)))
+        async with support.api_client() as client:
+            response = await client.post("/api/sessions/--help/abort")
+        self.assertEqual(response.status_code, 404)
+        pause.assert_not_awaited()
+        abort.assert_not_awaited()
+
     async def test_abort_pauses_queue_before_stopping_run(self):
         operations = []
         async def pause(session_id): operations.append(('pause', session_id))

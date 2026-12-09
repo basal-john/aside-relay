@@ -63,7 +63,7 @@ export const panelsByPath: Record<string, Panel | undefined> = {
   '/settings': 'settings', '/tabs': 'browser', '/workspace': 'workspace', '/files': 'files',
 }
 
-function validSessionId(id: unknown): id is string {
+export function validSessionId(id: unknown): id is string {
   return typeof id === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(id)
 }
 

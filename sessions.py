@@ -16,6 +16,7 @@ import math
 import os
 import re
 import time
+from datetime import datetime
 from pathlib import Path
 from typing import AsyncIterator
 from urllib.parse import urlparse
@@ -424,23 +425,58 @@ async def live_sessions() -> list[dict]:
     if proc.returncode != 0:
         log.warning("aside session list failed rc=%s err=%s", proc.returncode, err.decode("utf-8", "replace").strip()[:300])
         raise RuntimeError("Aside session list failed")
-    text = out.decode("utf-8", "replace").strip()
-    if text == "No sessions.":
+    return _parse_session_list(out.decode("utf-8", "replace"))
+
+
+SESSION_ID_RE = re.compile(r"[A-Za-z0-9_-]{12,64}")
+_SESSION_COLUMNS = ("ID", "STATUS", "TITLE", "UPDATED")
+_TYPED_SESSION_COLUMNS = ("ID", "STATUS", "TYPE", "TITLE", "UPDATED")
+
+
+def _parse_session_list(text: str) -> list[dict]:
+    """Read headered TSV by column name, or the older fixed-column CLI formats."""
+    lines = [line.removesuffix("\r") for line in text.split("\n") if line.strip()]
+    if len(lines) == 1 and lines[0].strip() == "No sessions.":
         return []
+    error = "Unrecognized Aside session list output"
+    if not lines:
+        raise RuntimeError(error)
+    first = lines[0].split("\t")
+    header = None
+    if first[0] == "ID" or {"STATUS", "UPDATED"}.issubset(first):
+        if not set(_SESSION_COLUMNS).issubset(first) or len(set(first)) != len(first):
+            raise RuntimeError(error)
+        header = tuple(first)
+        lines = lines[1:]
+
     items = []
-    for line in text.splitlines():
-        if not line.strip() or line.split("\t", 1)[0] == "ID":
-            continue
-        parts = line.split("\t")
-        if len(parts) >= 5 and re.fullmatch(r"(?:[a-z]+-)?[A-Za-z0-9]{12,32}", parts[0]) \
-                and parts[2] in ("ephemeral", "persistent"):
-            sid, status, kind, updated = parts[0], parts[1], parts[2], parts[-1]
-            title = "\t".join(parts[3:-1])
+    for line in lines:
+        if header or "\t" in line:
+            fields = line.split("\t")
+            columns = header
+            if columns is None:
+                typed = len(fields) >= 5 and fields[2] in ("persistent", "ephemeral")
+                columns = _TYPED_SESSION_COLUMNS if typed else _SESSION_COLUMNS
+            if len(fields) < len(columns):
+                raise RuntimeError(error)
+            if len(fields) > len(columns):
+                title_index = columns.index("TITLE")
+                title_end = title_index + 1 + len(fields) - len(columns)
+                fields[title_index:title_end] = ["\t".join(fields[title_index:title_end])]
+            row = dict(zip(columns, fields))
+            sid, status, title, updated = (row[key] for key in _SESSION_COLUMNS)
+            kind = row.get("TYPE")
         else:
-            match = re.fullmatch(r"([A-Za-z0-9]{12,32})  (\S+)  (ephemeral|persistent)  (.*?)  (\S+)", line)
+            match = re.fullmatch(r"(\S+)  (\S+)  (ephemeral|persistent)  (.*?)  (\S+)", line)
             if not match:
-                raise RuntimeError("Unrecognized Aside session list output")
+                raise RuntimeError(error)
             sid, status, kind, title, updated = match.groups()
+        if not SESSION_ID_RE.fullmatch(sid) or not re.fullmatch(r"\S+", status):
+            raise RuntimeError(error)
+        try:
+            datetime.fromisoformat(updated)
+        except ValueError:
+            raise RuntimeError(error) from None
         items.append({"id": sid, "status": status, "ephemeral": kind == "ephemeral",
                       "title": title, "updatedAt": updated})
     return items

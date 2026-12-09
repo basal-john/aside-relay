@@ -842,7 +842,7 @@ async def _resume_run(session_id: str, prompt: str | None) -> Run:
             raise FileExistsError(RUN_ALREADY_RUNNING_MESSAGE)
         stream_log_path = _stream_log()
         args = ["--log-dump", stream_log_path,
-                "session", "resume", *_account_args(), session_id]
+                "session", "resume", *_account_args(), "--", session_id]
         if prompt is not None:
             args.append(prompt)
         try:
@@ -900,7 +900,7 @@ async def stop_session(session_id: str) -> bool:
     """`aside session stop` 로 데몬 쪽 에이전트를 멈춘다."""
     try:
         proc = await asyncio.create_subprocess_exec(
-            config.ASIDE_BIN, "session", "stop", *_account_args(), session_id,
+            config.ASIDE_BIN, "session", "stop", *_account_args(), "--", session_id,
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
         )
         out, _ = await _communicate(proc, timeout=15)
@@ -917,7 +917,7 @@ async def delete_session(session_id: str) -> bool:
     if directory is None or directory.resolve().parent != config.SESSIONS_DIR.resolve():
         return False
     proc = await asyncio.create_subprocess_exec(
-        config.ASIDE_BIN, "session", "delete", "--yes", *_account_args(), session_id,
+        config.ASIDE_BIN, "session", "delete", "--yes", *_account_args(), "--", session_id,
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
     )
     out, _ = await _communicate(proc, timeout=30)
@@ -954,7 +954,7 @@ async def steer(session_id: str, prompt: str) -> bool:
     """진행 중인 스텝을 끊고 새 지시를 넣는다 (`aside session steer`)."""
     try:
         proc = await asyncio.create_subprocess_exec(
-            config.ASIDE_BIN, "session", "steer", *_account_args(), session_id, prompt,
+            config.ASIDE_BIN, "session", "steer", *_account_args(), "--", session_id, prompt,
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
         )
         out, _ = await _communicate(proc, timeout=15)
@@ -970,7 +970,7 @@ async def queue(session_id: str, prompt: str) -> bool:
     """Add a prompt to Aside's native queuedMessages list."""
     try:
         proc = await asyncio.create_subprocess_exec(
-            config.ASIDE_BIN, "session", "queue", *_account_args(), session_id, prompt,
+            config.ASIDE_BIN, "session", "queue", *_account_args(), "--", session_id, prompt,
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
         )
         out, _ = await _communicate(proc, timeout=15)
