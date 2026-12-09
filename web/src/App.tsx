@@ -4,7 +4,7 @@ import type { VirtuosoHandle } from 'react-virtuoso';
 import * as stylex from '@stylexjs/stylex';
 import { ArrowDown, Check, ChevronDown, CircleAlert, EyeOff, PanelLeft, SquarePen, WifiOff, X } from 'lucide-react';
 import { AnimatePresence, MotionConfig, motion, usePresence, useReducedMotion } from 'motion/react';
-import { getRouteSessionId, panelsByPath, useChat, type Panel } from './chat';
+import { getRouteSessionId, panelsByPath, useChat, validSessionId, type Panel } from './chat';
 import { readComposerDraft, saveComposerDraft } from './composerDraft';
 import { isRecord } from './responses';
 import { usePushNotifications } from './notifications';
@@ -384,10 +384,11 @@ export function App() {
       if (typeof url !== 'string') return;
       let target: URL;
       try { target = new URL(url, location.origin); } catch { return; }
-      if (target.origin !== location.origin || !/^\/c\/[A-Za-z0-9]{12,32}$/.test(target.pathname)) return;
+      const sessionId = target.pathname.slice(3);
+      if (target.origin !== location.origin || !target.pathname.startsWith('/c/') || !validSessionId(sessionId)) return;
       if (location.pathname !== target.pathname) history.pushState({}, '', target.pathname);
       setPanel(undefined); setBrowserTarget(undefined); setDrawer(false); setMenuSession(undefined); setRenameTarget(undefined); setDeleteTarget(undefined); setZoom(undefined);
-      openSession(target.pathname.slice(3));
+      openSession(sessionId);
       event.ports[0]?.postMessage(target.pathname);
     }
     navigator.serviceWorker.addEventListener('message', openNotification);

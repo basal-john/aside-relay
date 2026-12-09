@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import re
 import time
 import uuid
 
@@ -18,7 +17,6 @@ log = logging.getLogger("aside-relay.native-sessions")
 router = APIRouter(prefix="/api/native/sessions")
 projects_router = APIRouter(prefix="/api/native/projects")
 
-_SESSION_ID_RE = re.compile(r"[A-Za-z0-9]{12,32}")
 _SESSION_FIELDS = (
     "id", "title", "status", "createdAt", "updatedAt", "readAt", "model",
     "projectId", "parentId", "trigger", "incognito", "ephemeral", "permissionMode",
@@ -28,7 +26,7 @@ _SESSION_FIELDS = (
 
 
 def _require_session_id(session_id: str) -> None:
-    if not _SESSION_ID_RE.fullmatch(session_id):
+    if not sessions.SESSION_ID_RE.fullmatch(session_id):
         raise HTTPException(404, "Unknown conversation.")
 
 

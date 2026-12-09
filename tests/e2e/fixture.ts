@@ -1,7 +1,7 @@
 import { test as base, expect, type Page, type Route, type WebSocketRoute } from '@playwright/test';
 
 export const SESSION_A = 'sessionalpha01';
-export const SESSION_B = 'sessionbravo02';
+export const SESSION_B = 'session_bravo-0000002';
 export const SIDECHAT = 'sessionside03';
 export const NEW_SESSION = 'sessionnewchat06';
 

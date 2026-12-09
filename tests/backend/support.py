@@ -10,7 +10,7 @@ _storage = tempfile.TemporaryDirectory(prefix="aside-relay-backend-tests-")
 logging.getLogger("httpx").setLevel(logging.WARNING)
 TEST_ROOT = Path(_storage.name)
 TEST_TOKEN = "isolated-backend-test-token"
-SESSION_ID = "TESTSESSION000001"
+SESSION_ID = "TEST_SESSION-00000001"
 
 os.environ.update({
     "ASIDE_RELAY_TOKEN": TEST_TOKEN,

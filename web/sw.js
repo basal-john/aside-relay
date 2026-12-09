@@ -115,7 +115,7 @@ self.addEventListener('notificationclick', event => {
 function conversationUrl(value) {
   try {
     const url = new URL(value, self.location.origin);
-    if (url.origin === self.location.origin && /^\/c\/[A-Za-z0-9]{12,32}$/.test(url.pathname)) return url;
+    if (url.origin === self.location.origin && /^\/c\/[A-Za-z0-9_-]{1,64}$/.test(url.pathname)) return url;
   } catch { }
   return new URL('/', self.location.origin);
 }

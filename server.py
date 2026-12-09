@@ -644,8 +644,7 @@ async def api_home_brief_dismiss(request: Request):
 @app.delete("/api/sessions/{session_id}", dependencies=[Auth])
 async def api_delete_session(session_id: str):
     async with runner.session_lock:
-        if not re.fullmatch(r"[A-Za-z0-9]{12,32}", session_id) or sessions.session_dir(session_id) is None:
-            raise HTTPException(404, runner.SESSION_NOT_FOUND_MESSAGE)
+        _require_session(session_id)
         run = runner.get_run(session_id)
         if run and run.running:
             raise HTTPException(409, SESSION_RUNNING_MESSAGE)
@@ -868,7 +867,7 @@ async def api_followup_steer(session_id: str, item_id: str):
 
 
 def _require_session(session_id: str) -> None:
-    if (not isinstance(session_id, str) or not re.fullmatch(r"[A-Za-z0-9]{12,32}", session_id)
+    if (not isinstance(session_id, str) or not sessions.SESSION_ID_RE.fullmatch(session_id)
             or sessions.session_dir(session_id) is None):
         raise HTTPException(404, runner.SESSION_NOT_FOUND_MESSAGE)
 

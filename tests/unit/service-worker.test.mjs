@@ -164,7 +164,7 @@ test('notification clicks reuse an existing same-origin app after its navigation
     url: 'https://aside.test/c/oldsession001',
     postMessage(message, [replyPort]) {
       posted = message
-      replyPort.postMessage('/c/abcdefghijkl')
+      replyPort.postMessage('/c/AKu00BJIX-9_ftzNgnmKf')
     },
     async navigate() { navigated = true },
     async focus() { focused = true },
@@ -174,14 +174,14 @@ test('notification clicks reuse an existing same-origin app after its navigation
 
   await dispatchWaitable(worker.handlers.get('notificationclick'), {
     notification: {
-      data: { url: 'https://aside.test/c/abcdefghijkl' },
+      data: { url: 'https://aside.test/c/AKu00BJIX-9_ftzNgnmKf' },
       close() { closed = true },
     },
   })
 
   assert.equal(closed, true)
   assert.equal(posted.type, 'open-conversation')
-  assert.equal(posted.url, 'https://aside.test/c/abcdefghijkl')
+  assert.equal(posted.url, 'https://aside.test/c/AKu00BJIX-9_ftzNgnmKf')
   assert.equal(navigated, false)
   assert.equal(focused, true)
   assert.deepEqual(worker.opened, [])
