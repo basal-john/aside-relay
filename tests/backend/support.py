@@ -27,7 +27,11 @@ os.environ.update({
     "ASIDE_RELAY_ACCESS_EMAILS": "",
     "ASIDE_RELAY_CF_SERVICE_TOKEN_FILE": str(TEST_ROOT / "missing-service-token"),
     "ASIDE_RELAY_ACCESS_CNS": "",
+    "ASIDE_RELAY_APNS_ENV": str(TEST_ROOT / "missing-apns.env"),
+    "ASIDE_RELAY_APNS_TOKENS_FILE": str(TEST_ROOT / "apns-tokens.json"),
 })
+for _key in ("APNS_KEY_ID", "APNS_TEAM_ID", "APNS_KEY_PATH", "APNS_TOPIC", "APNS_ENV"):
+    os.environ.pop(_key, None)
 
 
 class IsolatedBackendTest(IsolatedAsyncioTestCase):

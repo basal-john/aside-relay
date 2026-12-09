@@ -112,6 +112,12 @@ BB_PUSH = _env("AR_BB_PUSH", "1").strip().lower() not in ("0", "false", "off", "
 WEB_PUSH_DIR = Path(_env(
     "ASIDE_RELAY_WEB_PUSH_DIR", str(HOME / ".aside-relay/web-push")
 )).expanduser()
+# Native iPhone alerts through APNs. The env file holds APNS_KEY_ID, APNS_TEAM_ID,
+# APNS_KEY_PATH, APNS_TOPIC and APNS_ENV; missing or invalid settings turn APNs off.
+APNS_ENV_FILE = Path(_env("ASIDE_RELAY_APNS_ENV", str(HOME / ".aside-relay/apns/apns.env"))).expanduser()
+APNS_TOKENS_FILE = Path(_env(
+    "ASIDE_RELAY_APNS_TOKENS_FILE", str(HOME / ".aside-relay/apns/tokens.json")
+)).expanduser()
 # Push a note (ntfy.sh protocol) when a run finishes. Off unless configured.
 NTFY_URL = _env("ASIDE_RELAY_NTFY", "")
 NTFY_TOPIC = _env("ASIDE_RELAY_NTFY_TOPIC", "aside-relay-runs")

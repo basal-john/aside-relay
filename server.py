@@ -27,6 +27,7 @@ import httpx
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse, Response
 
+import apns
 import bb_push
 import browser
 import cfaccess
@@ -78,6 +79,7 @@ _SUSPENSION_POLL_SEC = 2.0
 app = FastAPI(title=config.APP_NAME, docs_url=None, redoc_url=None)
 _http: httpx.AsyncClient | None = None
 push_notifications = web_push.WebPushStore(config.WEB_PUSH_DIR)
+apns_sender = apns.create()
 
 
 # ------------------------------------------------------------------ 인증
@@ -312,6 +314,7 @@ async def _warm_mcp() -> None:
 async def _shutdown() -> None:
     await followup_queue.close()
     await mcp.close()
+    await apns_sender.close()
     if _http:
         await _http.aclose()
 
@@ -395,6 +398,60 @@ async def push_presence(payload: dict):
     return {"ok": True}
 
 
+def _credential_device(token: str) -> str | None:
+    """Return the paired device behind a credential, or None for the owner's master token."""
+    return None if _master_token_matches(token) else device_store.device_id(devices.token_digest(token))
+
+
+@app.put("/api/push/apns")
+async def apns_register(payload: dict, token: str = Auth):
+    """Store this iPhone's APNs device token, replacing the phone's previous one."""
+    try:
+        record = apns.normalize_registration(payload)
+    except ValueError as error:
+        raise HTTPException(400, str(error))
+    device_id = _credential_device(token)
+    await asyncio.to_thread(apns_sender.store.register, record["token"], environment=record["environment"],
+                            device_id=device_id, bundle_id=record["bundleId"])
+    if record["bundleId"] and apns_sender.settings and record["bundleId"] != apns_sender.settings.topic:
+        log.warning("APNs registration bundle %s differs from topic %s.", record["bundleId"],
+                    apns_sender.settings.topic)
+    log.info("APNs token registered (device=%s token=%s env=%s).", device_id or "owner",
+             apns.mask(record["token"]), record["environment"])
+    return {"ok": True, "enabled": apns_sender.configured}
+
+
+@app.delete("/api/push/apns/{device_token}", dependencies=[Auth])
+async def apns_unregister(device_token: str):
+    await asyncio.to_thread(apns_sender.store.remove, device_token.lower())
+    return Response(status_code=204)
+
+
+@app.post("/api/push/apns/receipt", dependencies=[Auth])
+async def apns_receipt(payload: dict):
+    """The app reports alerts it presented or opened, which proves end-to-end delivery."""
+    try:
+        apns_sender.receipt(payload)
+    except ValueError as error:
+        raise HTTPException(400, str(error))
+    return {"ok": True}
+
+
+@app.get("/api/push/apns", dependencies=[Auth])
+async def apns_status():
+    return JSONResponse(apns_sender.status(), headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/push/apns/test")
+async def apns_test(request: Request):
+    """Owner-only test alert to every registered iPhone."""
+    if not _master_token_matches(_header_token(request) or ""):
+        raise HTTPException(401, "unauthorized")
+    results = await apns_sender.send("Aside Relay", "Test notification from your Mac.",
+                                     run_id=f"test-{uuid.uuid4().hex[:8]}", event="Test")
+    return {"configured": apns_sender.configured, "results": [result.public() for result in results]}
+
+
 @app.post("/api/pair/start")
 async def start_pairing(request: Request):
     """Allow only an explicitly presented master bearer to issue a code."""
@@ -440,6 +497,7 @@ async def revoke_device(device_id: str, token: str = Auth):
     digest = await asyncio.to_thread(device_store.revoke, device_id)
     if digest is None:
         raise HTTPException(404, "Unknown device.")
+    await asyncio.to_thread(apns_sender.store.remove_device, device_id)
     await asyncio.gather(*(hub.close_revoked(ws) for ws, key in list(hub.socket_digests.items()) if key == digest))
     return Response(status_code=204)
 
@@ -1049,7 +1107,7 @@ class Hub:
     """세션별 tail 태스크를 소켓들이 공유한다."""
 
     def __init__(self) -> None:
-        self.bb_alerts = bb_push.RunAlerts()
+        self.bb_alerts = bb_push.RunAlerts(apns_sender)
         self.clients: set[WebSocket] = set()
         self.socket_digests: dict[WebSocket, str] = {}
         self._subs: dict[str, set[WebSocket]] = {}
@@ -1210,7 +1268,7 @@ class Hub:
             return
         tracker = bb_push.SuspensionTracker()
         monitor = (asyncio.create_task(self._watch_suspension(sid, run, tracker))
-                   if config.BB_PUSH and run.running else None)
+                   if self.bb_alerts.enabled and run.running else None)
         try:
             while run.running:
                 await asyncio.sleep(0.4)
@@ -1271,7 +1329,7 @@ class Hub:
                     title = session.get("title") or title
                 except Exception:
                     log.warning("notification title unavailable session=%s", session_id, exc_info=True)
-                if config.BB_PUSH and not run.is_aborted:
+                if self.bb_alerts.enabled and not run.is_aborted:
                     try:
                         self._notify_bb_completion(session_id, run, tracker, session, title, text)
                     except Exception:

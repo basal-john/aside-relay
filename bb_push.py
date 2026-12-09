@@ -1,4 +1,4 @@
-"""Send lock-screen alerts through the local bb CLI."""
+"""Send lock-screen run alerts: native APNs first, then the local bb CLI as fallback."""
 from __future__ import annotations
 
 import asyncio
@@ -115,14 +115,19 @@ def _cli_env() -> dict[str, str]:
     return env
 
 
+def render(title: str, body: str, *, prefix: str = "") -> tuple[str, str]:
+    """Produce the lock-screen title and body shared by every alert transport."""
+    return (prefix + _preview(title, 80 - len(prefix), "Conversation"),
+            _preview(body, 180, "Open Aside Relay."))
+
+
 async def send(title: str, body: str, *, prefix: str = "") -> str | None:
     """Return CLI JSON on success and isolate transport failures from the run."""
     if not config.BB_PUSH:
         return None
     proc = None
     try:
-        title = prefix + _preview(title, 80 - len(prefix), "Conversation")
-        body = _preview(body, 180, "Open Aside Relay.")
+        title, body = render(title, body, prefix=prefix)
         async with asyncio.timeout(_TIMEOUT):
             proc = await asyncio.create_subprocess_exec(
                 config.BB_BIN, "push-notifications", "send", f"--title={title}",
@@ -148,17 +153,42 @@ async def send(title: str, body: str, *, prefix: str = "") -> str | None:
 class RunAlerts:
     """Schedule each event once, including concurrent observations of the same run."""
 
-    def __init__(self) -> None:
+    def __init__(self, apns_sender=None) -> None:
         """Keep recent event receipts and strong references to in-flight sends."""
+        self.apns = apns_sender
         self._can_retry: OrderedDict[tuple[str, str, str, str], bool] = OrderedDict()
         self._pending: set[tuple[str, str, str, str]] = set()
         self._tasks: set[asyncio.Task] = set()
+
+    @property
+    def enabled(self) -> bool:
+        """Run alerts need at least one transport: native APNs or the bb CLI."""
+        return config.BB_PUSH or bool(self.apns is not None and self.apns.active)
+
+    async def _deliver_apns(self, session_id: str, run_id: str, event: str, title: str,
+                            body: str) -> str | None:
+        """Prefer the native app. Any accepted device counts as delivered."""
+        if self.apns is None or not self.apns.active:
+            return None
+        try:
+            title, body = render(title, body, prefix=event + ": ")
+            results = await self.apns.send(title, body, session_id=session_id, run_id=run_id, event=event)
+        except Exception as exc:
+            log.warning("APNs alert unavailable (%s)", type(exc).__name__)
+            return None
+        accepted = [result.apns_id or "" for result in results if result.ok]
+        if accepted:
+            return json.dumps({"apns": accepted})
+        if results:
+            log.warning("APNs alert failed, falling back to bb (%s)",
+                        ", ".join(f"{result.status}:{result.reason}" for result in results))
+        return None
 
     def notify(self, session_id: str, run_id: str, event: str, title: str, body: str,
                *, event_id: str = "") -> None:
         """Reserve the event before yielding and deliver outside the run watcher."""
         key = (session_id, run_id, event, event_id)
-        if not config.BB_PUSH or key in self._pending or not self._can_retry.get(key, True):
+        if not self.enabled or key in self._pending or not self._can_retry.get(key, True):
             return
         self._pending.add(key)
         first_attempt = key not in self._can_retry
@@ -167,7 +197,9 @@ class RunAlerts:
             """Release the first failed attempt for one later observation to retry."""
             result = None
             try:
-                result = await send(title, body, prefix=event + ": ")
+                result = await self._deliver_apns(session_id, run_id, event, title, body)
+                if result is None:
+                    result = await send(title, body, prefix=event + ": ")
             finally:
                 self._pending.discard(key)
                 self._can_retry[key] = first_attempt and result is None

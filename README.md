@@ -1124,6 +1124,37 @@ again for that origin. The service worker handles push; it does not turn the app
 into an offline conversation client.
 [WebKit's Home Screen Web Push requirements](https://webkit.org/blog/13878/web-push-for-web-apps-on-ios-and-ipados/).
 
+### Native iPhone app alerts (APNs)
+
+Web Push does not reach a WKWebView shell, so a native iPhone app can register
+for Apple Push Notification service instead. With an APNs auth key (`.p8`) from
+the Apple developer team that signs the app, write `~/.aside-relay/apns/apns.env`
+(override the path with `ASIDE_RELAY_APNS_ENV`):
+
+```dotenv
+APNS_KEY_ID=ABCDE12345
+APNS_TEAM_ID=TEAM123456
+APNS_KEY_PATH=/Users/you/.aside-relay/apns/AuthKey_ABCDE12345.p8
+APNS_TOPIC=your.app.bundle.id
+APNS_ENV=production
+```
+
+Keep the key and env file mode 0600. The app sends its device token to
+`PUT /api/push/apns` with its paired device credential; tokens live in
+`~/.aside-relay/apns/tokens.json` (`ASIDE_RELAY_APNS_TOKENS_FILE`), one per paired
+phone, and are removed when the device is revoked or APNs reports
+`BadDeviceToken`, `Unregistered` or `DeviceTokenNotForTopic`. Run alerts (Done,
+Failed, Needs you) go to APNs first with an ES256 provider token over HTTP/2;
+when no device accepts the alert, the bb CLI path (`AR_BB_PUSH`) is used as before.
+Ad hoc and App Store builds use `production`; Xcode debug builds use the sandbox.
+
+Check delivery with `.venv/bin/python apns.py --body "Hello"` (prints the APNs
+status, `apns-id` and failure reason per device) or the owner-only
+`POST /api/push/apns/test`. `GET /api/push/apns` lists masked tokens, recent
+APNs results and receipts that the app reports when it presents or opens an alert.
+`InvalidProviderToken` means the key ID or team ID is wrong; `BadDeviceToken`
+usually means a sandbox token was sent to production or the reverse.
+
 ### Optional ntfy
 
 ntfy is independent of Home Screen Web Push. Set a server URL and a unique topic:
