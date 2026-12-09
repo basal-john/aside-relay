@@ -412,12 +412,13 @@ async def apns_register(payload: dict, token: str = Auth):
         raise HTTPException(400, str(error))
     device_id = _credential_device(token)
     await asyncio.to_thread(apns_sender.store.register, record["token"], environment=record["environment"],
-                            device_id=device_id, bundle_id=record["bundleId"])
+                            device_id=device_id, bundle_id=record["bundleId"],
+                            authorization=record["authorization"])
     if record["bundleId"] and apns_sender.settings and record["bundleId"] != apns_sender.settings.topic:
         log.warning("APNs registration bundle %s differs from topic %s.", record["bundleId"],
                     apns_sender.settings.topic)
-    log.info("APNs token registered (device=%s token=%s env=%s).", device_id or "owner",
-             apns.mask(record["token"]), record["environment"])
+    log.info("APNs token registered (device=%s token=%s env=%s alerts=%s).", device_id or "owner",
+             apns.mask(record["token"]), record["environment"], record["authorization"])
     return {"ok": True, "enabled": apns_sender.configured}
 
 

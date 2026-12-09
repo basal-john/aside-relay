@@ -104,9 +104,9 @@ class PayloadTests(support.IsolatedBackendTest):
 
     def test_registration_validation(self):
         self.assertEqual(apns.normalize_registration({"token": TOKEN.upper(), "environment": "sandbox"}),
-                         {"token": TOKEN, "environment": "development", "bundleId": None})
+                         {"token": TOKEN, "environment": "development", "bundleId": None, "authorization": None})
         for bad in ({"token": "xyz"}, {"token": TOKEN[:-1]}, {"token": TOKEN, "environment": "beta"},
-                    {"token": TOKEN, "bundleId": "bad id"}):
+                    {"token": TOKEN, "bundleId": "bad id"}, {"token": TOKEN, "authorization": "maybe"}):
             with self.assertRaises(ValueError):
                 apns.normalize_registration(bad)
 
@@ -144,6 +144,17 @@ class SenderTests(support.IsolatedBackendTest):
         self.assertEqual(request.headers["apns-collapse-id"], "run-1:Done")
         self.assertTrue(request.headers["authorization"].startswith("bearer ey"))
         self.assertEqual(json.loads(request.content)["path"], "/c/s1")
+
+    async def test_httpx_request_log_hides_device_token(self):
+        self.store.register(TOKEN, environment="production", device_id="a", bundle_id=None)
+        with self.assertLogs("httpx", level="INFO") as captured:
+            import logging
+            logging.getLogger("httpx").setLevel(logging.INFO)
+            await self.sender.send("t", "b")
+        logging.getLogger("httpx").setLevel(logging.WARNING)
+        text = "\n".join(captured.output)
+        self.assertNotIn(TOKEN, text)
+        self.assertIn("/3/device/…" + TOKEN[-8:], text)
 
     async def test_sandbox_tokens_use_sandbox_host(self):
         self.store.register(TOKEN, environment="development", device_id=None, bundle_id=None)
@@ -252,7 +263,8 @@ class ApiTests(support.IsolatedBackendTest):
             bad = await client.put("/api/push/apns", json={"token": "nope"}, headers=phone)
             self.assertEqual(bad.status_code, 400)
             ok = await client.put("/api/push/apns", json={"token": TOKEN, "environment": "production",
-                                                           "bundleId": "com.mnmhome.app"}, headers=phone)
+                                                           "bundleId": "com.mnmhome.app",
+                                                           "authorization": "provisional"}, headers=phone)
             self.assertEqual(ok.status_code, 200)
             self.assertEqual(self.store.records[TOKEN]["deviceId"], claim["deviceId"])
             receipt = await client.post("/api/push/apns/receipt", json={"event": "presented", "pushId": "p"},
@@ -260,6 +272,7 @@ class ApiTests(support.IsolatedBackendTest):
             self.assertEqual(receipt.status_code, 200)
             status = (await client.get("/api/push/apns", headers=phone)).json()
             self.assertEqual(status["tokens"][0]["token"], "…" + TOKEN[-8:])
+            self.assertEqual(status["tokens"][0]["authorization"], "provisional")
             self.assertNotIn(TOKEN, json.dumps(status))
             test = await client.post("/api/push/apns/test", headers=phone)
             self.assertEqual(test.status_code, 401)

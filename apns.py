@@ -38,7 +38,23 @@ _DEVICE_TOKEN = re.compile(r"[0-9a-f]{64,200}")
 _TOPIC = re.compile(r"[A-Za-z0-9.-]{1,155}")
 _SESSION = re.compile(r"[A-Za-z0-9_-]{1,64}")
 # Reasons that prove the stored token can never succeed for this app and environment.
+_AUTHORIZATION = {"authorized", "provisional", "ephemeral", "denied", "notDetermined"}
 _DEAD_TOKEN = {"BadDeviceToken", "Unregistered", "DeviceTokenNotForTopic"}
+
+
+class _RedactDeviceTokens(logging.Filter):
+    """httpx logs every request URL, which for APNs contains the full device token."""
+
+    _PATH = re.compile(r"(/3/device/)[0-9a-f]+?([0-9a-f]{8})\b")
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if isinstance(record.args, tuple):
+            record.args = tuple(self._PATH.sub(r"\1…\2", str(arg)) if "/3/device/" in str(arg) else arg
+                                for arg in record.args)
+        return True
+
+
+logging.getLogger("httpx").addFilter(_RedactDeviceTokens())
 
 
 def _b64url(data: bytes) -> str:
@@ -152,13 +168,17 @@ def normalize_registration(payload: dict) -> dict:
     token = payload.get("token")
     environment = ENVIRONMENTS.get(str(payload.get("environment") or "production").lower())
     bundle = payload.get("bundleId")
+    authorization = payload.get("authorization")
     if not isinstance(token, str) or not _DEVICE_TOKEN.fullmatch(token.lower()) or len(token) % 2:
         raise ValueError("Invalid APNs device token.")
     if environment is None:
         raise ValueError("Invalid APNs environment.")
     if bundle is not None and (not isinstance(bundle, str) or not _TOPIC.fullmatch(bundle)):
         raise ValueError("Invalid bundle identifier.")
-    return {"token": token.lower(), "environment": environment, "bundleId": bundle}
+    if authorization is not None and authorization not in _AUTHORIZATION:
+        raise ValueError("Invalid notification authorization.")
+    return {"token": token.lower(), "environment": environment, "bundleId": bundle,
+            "authorization": authorization}
 
 
 class TokenStore:
@@ -189,7 +209,8 @@ class TokenStore:
         finally:
             Path(tmp).unlink(missing_ok=True)
 
-    def register(self, token: str, *, environment: str, device_id: str | None, bundle_id: str | None) -> None:
+    def register(self, token: str, *, environment: str, device_id: str | None, bundle_id: str | None,
+                 authorization: str | None = None) -> None:
         with self._lock:
             now = int(time.time() * 1000)
             records = dict(self.records)
@@ -202,7 +223,7 @@ class TokenStore:
                 oldest = min(records, key=lambda key: records[key].get("updatedAt", 0))
                 del records[oldest]
             records[token] = {"environment": environment, "deviceId": device_id, "bundleId": bundle_id,
-                              "createdAt": previous.get("createdAt", now), "updatedAt": now}
+                              "authorization": authorization, "createdAt": previous.get("createdAt", now), "updatedAt": now}
             self.records = records
             self._save()
 
@@ -230,6 +251,7 @@ class Result:
     status: int | None
     apns_id: str | None = None
     reason: str | None = None
+    push_id: str | None = None
 
     @property
     def ok(self) -> bool:
@@ -237,7 +259,7 @@ class Result:
 
     def public(self) -> dict:
         return {"token": mask(self.token), "status": self.status, "apnsId": self.apns_id, "reason": self.reason,
-                "at": int(time.time() * 1000)}
+                "pushId": self.push_id, "at": int(time.time() * 1000)}
 
 
 class ApnsSender:
@@ -289,11 +311,12 @@ class ApnsSender:
         push_id = str(uuid.uuid4())
         payload = build_payload(title, body, session_id=session_id, run_id=run_id, event=event, push_id=push_id)
         collapse = f"{run_id}:{event}".encode()[:64].decode(errors="ignore") if run_id else None
-        results = await asyncio.gather(*(self._send_one(token, dict(row), payload, collapse)
+        results = await asyncio.gather(*(self._send_one(token, dict(row), payload, collapse, push_id)
                                          for token, row in list(self.store.records.items())))
         return list(results)
 
-    async def _send_one(self, token: str, row: dict, payload: bytes, collapse: str | None) -> Result:
+    async def _send_one(self, token: str, row: dict, payload: bytes, collapse: str | None,
+                        push_id: str | None = None) -> Result:
         assert self.settings is not None and self._signer is not None
         host = HOSTS.get(row.get("environment"), HOSTS[self.settings.environment])
         topic = self.settings.topic
@@ -323,6 +346,7 @@ class ApnsSender:
                     self._signer.invalidate()
                     continue
                 break
+        result.push_id = push_id
         if result.ok:
             log.info("APNs accepted alert (status=200 apns-id=%s token=%s).", result.apns_id, mask(token))
         else:
@@ -355,7 +379,8 @@ class ApnsSender:
             "topic": settings.topic if settings else None,
             "environment": settings.environment if settings else None,
             "tokens": [{"token": mask(token), "environment": row.get("environment"),
-                        "deviceId": row.get("deviceId"), "updatedAt": row.get("updatedAt")}
+                        "deviceId": row.get("deviceId"), "authorization": row.get("authorization"),
+                        "updatedAt": row.get("updatedAt")}
                        for token, row in self.store.records.items()],
             "results": list(self.results),
             "receipts": list(self.receipts),
