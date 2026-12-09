@@ -12,7 +12,7 @@ const WEB_PAGE_TITLE = 'Browser Reference';
 const WEB_PAGE_URL = 'https://example.com/browser';
 
 async function conversations(page: Page) {
-  const open = page.getByRole('button', { name: /^(Open conversations|Chats \d+)$/ });
+  const open = page.getByRole('button', { name: 'Open conversations' });
   if (await open.isVisible()) await open.click();
   return page.getByRole('complementary', { name: 'Conversations' });
 }

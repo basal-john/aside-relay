@@ -117,7 +117,7 @@
   button, input, textarea, select { font-size: inherit; }
   button { cursor: pointer; }
   button:disabled { cursor: default; opacity: .4; }
-  button, input, textarea { -webkit-appearance: none; }
+  button, input:not([switch]), textarea { -webkit-appearance: none; }
   button { touch-action: manipulation; }
   #composer:focus-within { --composer-tools-display: flex; }
   @media (pointer: coarse) {

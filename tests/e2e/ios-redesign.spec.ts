@@ -23,7 +23,7 @@ async function expectBlankChat(page: Page) {
 }
 
 async function openChats(page: Page) {
-  await page.getByRole('button', { name: /^(Open conversations|Chats \d+)$/ }).click();
+  await page.getByRole('button', { name: 'Open conversations' }).click();
   await expect(page.getByRole('heading', { name: 'Chats', level: 1 })).toBeVisible();
 }
 

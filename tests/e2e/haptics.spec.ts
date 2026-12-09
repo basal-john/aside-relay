@@ -15,7 +15,7 @@ test.describe('haptics', () => {
   test('a tap lands on the overlay, toggles the switch and still opens the control', async ({ page }, testInfo) => {
     test.skip(!isPhone(testInfo.project.name), 'phone only');
     await page.goto('/');
-    const conversations = page.getByRole('button', { name: /^Chats \d+$/ });
+    const conversations = page.getByRole('button', { name: 'Open conversations' });
     const overlay = conversations.locator(`:scope > label[data-haptic-trigger][for="aside-relay-haptics-switch"]`);
     await expect(overlay).toHaveCount(1);
     const box = (await conversations.boundingBox())!;
@@ -55,10 +55,20 @@ test.describe('haptics', () => {
 
   test('turning haptics off removes every overlay', async ({ page }, testInfo) => {
     test.skip(!isPhone(testInfo.project.name), 'phone only');
-    await page.addInitScript(() => localStorage.setItem('aside-relay.haptics', 'off'));
     await page.goto('/');
-    await expect(page.getByRole('button', { name: /^Chats \d+$/ })).toBeVisible();
-    await page.waitForTimeout(300);
+    const open = page.getByRole('button', { name: 'Open conversations' });
+    await expect(open.locator('[data-haptic-trigger]')).toHaveCount(1);
+    await open.tap();
+    await page.getByRole('dialog', { name: 'Conversation menu' }).getByRole('button', { name: 'Settings' }).tap();
+    const feedback = page.getByLabel('Haptic feedback');
+    await expect(feedback).toBeChecked();
+    await feedback.tap();
+    await expect(feedback).not.toBeChecked();
+    await expect(page.locator('[data-haptic-trigger]')).toHaveCount(0);
+    await expect(page.locator(SWITCH)).toHaveCount(0);
+    await page.reload();
+    await expect(feedback).toBeVisible();
+    await expect(feedback).not.toBeChecked();
     await expect(page.locator('[data-haptic-trigger]')).toHaveCount(0);
     await expect(page.locator(SWITCH)).toHaveCount(0);
   });
@@ -66,13 +76,15 @@ test.describe('haptics', () => {
   test('tapping the right side of a closed swipe row opens the chat instead of hidden swipe actions', async ({ page, mockAside }, testInfo) => {
     test.skip(!isPhone(testInfo.project.name), 'phone only');
     await page.goto('/');
-    await page.getByRole('button', { name: /^Chats \d+$/ }).tap();
-    await expect(page.getByRole('heading', { name: 'Chats', level: 1 })).toBeVisible();
+    await page.getByRole('button', { name: 'Open conversations' }).tap();
+    const drawer = page.getByRole('dialog', { name: 'Conversation menu' });
+    await expect(drawer.getByRole('heading', { name: 'Chats', level: 1 })).toBeVisible();
     mockAside.messages.set('sessioncharlie03', [{ seq: 0, role: 'user', ts: Date.now(), blocks: [{ type: 'text', text: 'Open Charlie' }] }]);
-    const row = page.locator('[data-swipe-row]').filter({ hasText: 'Charlie conversation' });
+    const row = drawer.locator('[data-swipe-row]').filter({ hasText: 'Charlie conversation' });
     await expect(row).toBeVisible();
     const openButton = row.locator('button[data-session-id]');
     await expect(openButton.locator(':scope > label[data-haptic-trigger]')).toHaveCount(1);
+    await row.scrollIntoViewIfNeeded();
     const box = (await row.boundingBox())!;
     for (const fraction of [0.5, 0.7, 0.85, 0.95]) {
       const hit = await page.evaluate(({ x, y }) => {
@@ -84,7 +96,7 @@ test.describe('haptics', () => {
           ariaLabel: button?.getAttribute('aria-label') ?? '',
         };
       }, { x: box.x + box.width * fraction, y: box.y + box.height / 2 });
-      expect(hit.sessionId, `fraction ${fraction} hit ${JSON.stringify(hit)}`).toBeTruthy();
+      expect(hit.sessionId, `fraction ${fraction} hit ${JSON.stringify(hit)}`).toBe('sessioncharlie03');
     }
     await page.touchscreen.tap(box.x + box.width * 0.7, box.y + box.height / 2);
     await expect(page).toHaveURL(/\/c\/sessioncharlie03$/);
