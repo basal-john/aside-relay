@@ -69,6 +69,11 @@ class SessionListTests(support.IsolatedBackendTest):
             with self.subTest(header=header):
                 self.assertEqual((await self._parse(header + row))[0]["title"], "One\tTwo")
 
+    async def test_headerless_four_column_title_can_contain_tabs(self):
+        items = await self._parse("AKu00BJIX_9_ftzNgnmKf\tidle\tPart one\tPart two\t2026-12-08")
+        self.assertEqual(items[0]["title"], "Part one\tPart two")
+        self.assertFalse(items[0]["ephemeral"])
+
     async def test_recognized_empty_results(self):
         for output in ("No sessions.\n", "ID\tSTATUS\tTITLE\tUPDATED\n"):
             with self.subTest(output=output):
@@ -79,6 +84,8 @@ class SessionListTests(support.IsolatedBackendTest):
         for output in (
             "", "ID\tSTATUS\tTITLE", header.replace("TITLE", "STATUS\tTITLE"),
             "PROJECT_COLUMN\tSTATUS\tTITLE\tUPDATED",
+            "CONVERSATION\tSTATE\tTITLE\tMODIFIED",
+            "CONVERSATION_ID\tSTATE\tTITLE\tMODIFIED",
             header + "AKu00BJIX_9_ftzNgnmKf\tidle\tmissing updated",
             header + "AKu00BJIX/9_ftzNgnmKf\tidle\tBad ID\t2026-12-08",
             header + "AKu00BJIX_9_ftzNgnmKf\t\tMissing status\t2026-12-08",

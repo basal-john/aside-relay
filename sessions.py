@@ -16,6 +16,7 @@ import math
 import os
 import re
 import time
+from datetime import datetime
 from pathlib import Path
 from typing import AsyncIterator
 from urllib.parse import urlparse
@@ -452,7 +453,10 @@ def _parse_session_list(text: str) -> list[dict]:
     for line in lines:
         if header or "\t" in line:
             fields = line.split("\t")
-            columns = header or (_SESSION_COLUMNS if len(fields) == 4 else _TYPED_SESSION_COLUMNS)
+            columns = header
+            if columns is None:
+                typed = len(fields) >= 5 and fields[2] in ("persistent", "ephemeral")
+                columns = _TYPED_SESSION_COLUMNS if typed else _SESSION_COLUMNS
             if len(fields) < len(columns):
                 raise RuntimeError(error)
             if len(fields) > len(columns):
@@ -462,15 +466,17 @@ def _parse_session_list(text: str) -> list[dict]:
             row = dict(zip(columns, fields))
             sid, status, title, updated = (row[key] for key in _SESSION_COLUMNS)
             kind = row.get("TYPE")
-            if header is None and kind not in (None, "persistent", "ephemeral"):
-                raise RuntimeError(error)
         else:
             match = re.fullmatch(r"(\S+)  (\S+)  (ephemeral|persistent)  (.*?)  (\S+)", line)
             if not match:
                 raise RuntimeError(error)
             sid, status, kind, title, updated = match.groups()
-        if not SESSION_ID_RE.fullmatch(sid) or not re.fullmatch(r"\S+", status) or not updated.strip():
+        if not SESSION_ID_RE.fullmatch(sid) or not re.fullmatch(r"\S+", status):
             raise RuntimeError(error)
+        try:
+            datetime.fromisoformat(updated)
+        except ValueError:
+            raise RuntimeError(error) from None
         items.append({"id": sid, "status": status, "ephemeral": kind == "ephemeral",
                       "title": title, "updatedAt": updated})
     return items

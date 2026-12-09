@@ -777,6 +777,8 @@ async def api_continue(session_id: str, payload: dict):
 
 @app.post("/api/sessions/{session_id}/abort", dependencies=[Auth])
 async def api_abort(session_id: str):
+    if not sessions.SESSION_ID_RE.fullmatch(session_id):
+        raise HTTPException(404, runner.SESSION_NOT_FOUND_MESSAGE)
     await followup_queue.pause(session_id)
     return {"aborted": await runner.abort(session_id)}
 

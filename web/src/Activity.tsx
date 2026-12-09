@@ -1,3 +1,4 @@
+import { sessionFileUrl } from './sessionFileUrl';
 import { parseUrl } from './browser';
 import * as stylex from '@stylexjs/stylex';
 import { ChevronDown, ChevronRight, CodeXml, ExternalLink, File, FilePenLine, Globe, History, ListTodo, NotebookPen, Search, Terminal } from 'lucide-react';
@@ -61,8 +62,7 @@ function Action({ call, result, onZoom, isExpanded, onExpandedChange, onOpenSess
   const isSubagent = toolKind(name) === 'agent';
   const title = typeof args?.title === 'string' && args.title.trim() ? args.title : isSubagent && typeof args?.description === 'string' ? args.description : TOOL_TITLES[name] ?? (name.replace(/[_-]/g, ' ') || 'Activity');
   const filePath = typeof args?.path === 'string' ? args.path : typeof args?.file_path === 'string' ? args.file_path : undefined;
-  const fileMatch = filePath?.match(/^\/Users\/[^/]+\/\.aside\/u\/\d+\/sessions\/[^/]+_([^/]+)\/(.+)$/);
-  const fileUrl = fileMatch ? `/api/sessions/${encodeURIComponent(fileMatch[1])}/file/${fileMatch[2].split('/').map(encodeURIComponent).join('/')}` : undefined;
+  const fileUrl = sessionFileUrl(filePath);
   const rawOutput = result?.blocks.flatMap(block => block.type === 'text' ? [block.text] : []).join('\n').trim() ?? '';
   const output = normalizeToolOutput(rawOutput);
   const model = isSubagent ? rawOutput.match(/^model:\s*(.+)$/m)?.[1] : undefined;

@@ -91,15 +91,42 @@ class RunnerTests(support.IsolatedBackendTest):
         self.assertEqual(self.native_call.await_args_list[-1].args[0], "sessions.delete")
         self.assertEqual(self.native_call.await_args_list[-1].args[1]["sessionId"], SESSION_ID)
 
+    async def test_resume_treats_leading_dash_id_and_prompt_as_operands(self):
+        sid = "-TEST_SESSION000001"
+        spawn = AsyncMock(return_value=(object(), -1))
+        self.enterContext(patch("daemondb.has_row", return_value=True))
+        self.enterContext(patch("runner.repair_browser_binding", new_callable=AsyncMock))
+        self.enterContext(patch("runner.sessions.load_messages", new=AsyncMock(return_value=([], 0))))
+        self.enterContext(patch("runner._spawn", new=spawn))
+        self.enterContext(patch("runner._drain", new_callable=AsyncMock))
+        self.enterContext(patch("runner._tail_stream_log", new_callable=AsyncMock))
+        self.enterContext(patch.dict(runner._runs))
+        run = await runner.continue_run(sid, "Continue")
+        self.addCleanup(runner._remove_stream_log, run.stream_log_path)
+        self.assertEqual(spawn.await_args.args[0][-3:], ["--", sid, "Continue"])
+
+    async def test_stop_steer_and_queue_preserve_leading_dash_session_ids(self):
+        sid = "-TEST_SESSION000001"
+        proc = AsyncMock(returncode=0)
+        proc.communicate.return_value = (b"", None)
+        spawn = self.enterContext(patch("runner.asyncio.create_subprocess_exec", return_value=proc))
+        for operation, prompt in ((runner.stop_session, ()), (runner.steer, ("Steer",)), (runner.queue, ("Queue",))):
+            with self.subTest(operation=operation.__name__):
+                self.assertTrue(await operation(sid, *prompt))
+                argv = spawn.await_args.args
+                self.assertEqual(argv[argv.index(sid) - 1:], ("--", sid, *prompt))
+
     async def test_delete_confirms_without_a_terminal(self):
-        directory = runner.config.SESSIONS_DIR / f"2026-12-05_{SESSION_ID}"
+        sid = "-TEST_SESSION000001"
+        directory = runner.config.SESSIONS_DIR / f"2026-12-05_{sid}"
         directory.mkdir(parents=True)
         proc = AsyncMock(returncode=0)
         spawn = AsyncMock(return_value=proc)
         with patch("runner.sessions.session_dir", return_value=directory), \
                 patch("runner.asyncio.create_subprocess_exec", new=spawn), \
                 patch("runner._communicate", new=AsyncMock(return_value=(b"Deleted", b""))):
-            self.assertTrue(await runner.delete_session(SESSION_ID))
+            self.assertTrue(await runner.delete_session(sid))
+        self.assertEqual(spawn.await_args.args[-2:], ("--", sid))
         self.assertIn("--yes", spawn.await_args.args)
         self.assertFalse(directory.exists())
 
