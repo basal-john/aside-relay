@@ -125,6 +125,9 @@ class ApiError extends Error {
   }
 }
 
+const authenticateToken = (token: string, signal?: AbortSignal) =>
+  fetch("/api/auth", { method: "POST", headers: { Authorization: `Bearer ${token}` }, signal })
+
 const getErrorMessage = (error: unknown) => {
   return formatRequestError({ message: error instanceof Error ? error.message : undefined })
 }
@@ -396,6 +399,21 @@ export const useChat = (): UseChat => {
     [],
   )
 
+  /** Clear both render state and the values used by asynchronous delivery. */
+  const clearPendingPrompt = useCallback(() => {
+    setPendingPrompt(undefined)
+    pendingPromptRef.current = undefined
+    setPendingAttachments([])
+    pendingAttachmentsRef.current = []
+  }, [])
+
+  const restorePendingDraft = useCallback((message: string) => {
+    setRecoveredDraft(pendingPromptRef.current)
+    setRecoveredAttachments(pendingAttachmentsRef.current)
+    clearPendingPrompt()
+    pushToast(message)
+  }, [clearPendingPrompt, pushToast])
+
   const request = useCallback(async (path: string, init?: RequestInit) => {
     const headers = new Headers(init?.headers)
     if (tokenRef.current) headers.set("Authorization", `Bearer ${tokenRef.current}`)
@@ -449,8 +467,7 @@ export const useChat = (): UseChat => {
     const generation = openGenerationRef.current
     const revision = ++queueRevisionRef.current
     try {
-      const response = await request(`/api/sessions/${encodeURIComponent(selectedSessionId)}/followups`, { cache: "no-store", signal })
-      const result = parseQueueResponse(await response.json())
+      const result = await api(`/api/sessions/${encodeURIComponent(selectedSessionId)}/followups`, parseQueueResponse, { cache: "no-store", signal })
       if (!signal?.aborted && !isUnmountedRef.current && generation === openGenerationRef.current &&
           selectedSessionId === sessionIdRef.current && revision === queueRevisionRef.current && !queueMutationRef.current) {
         queueBaseRef.current = { ...result, sessionId: selectedSessionId }
@@ -459,7 +476,7 @@ export const useChat = (): UseChat => {
     } catch {
       // Keep the last queue until the next refresh or connection recovery.
     }
-  }, [publishQueue, request])
+  }, [api, publishQueue])
 
   const sendSocket = useCallback((payload: object) => {
     const socket = socketRef.current
@@ -510,10 +527,7 @@ export const useChat = (): UseChat => {
           (message) => message.role === "user" && message.seq >= pendingStartSeqRef.current,
         )
       ) {
-        setPendingPrompt(undefined)
-        pendingPromptRef.current = undefined
-        setPendingAttachments([])
-        pendingAttachmentsRef.current = []
+        clearPendingPrompt()
       }
       setRunningSessionIds((current) => {
         const withoutSelected = current.filter((id) => id !== selectedSessionId)
@@ -522,8 +536,14 @@ export const useChat = (): UseChat => {
       subscribe(selectedSessionId)
       return nextMessages.length > 0 || result.running
     },
-    [api, reconcileLiveAssistant, subscribe],
+    [api, clearPendingPrompt, reconcileLiveAssistant, subscribe],
   )
+
+  const refreshOrSubscribe = useCallback((id: string, generation: number) => {
+    void fetchMessages(id, generation).catch(() => {
+      if (generation === openGenerationRef.current && id === sessionIdRef.current) subscribe(id)
+    })
+  }, [fetchMessages, subscribe])
 
   const loadSessionPage = useCallback(
     async (mode: "reset" | "refresh" | "more", signal?: AbortSignal) => {
@@ -612,10 +632,7 @@ export const useChat = (): UseChat => {
       setSessionId(selectedSessionId)
       messagesRef.current = []
       setMessages([])
-      setPendingPrompt(undefined)
-      pendingPromptRef.current = undefined
-      setPendingAttachments([])
-      pendingAttachmentsRef.current = []
+      clearPendingPrompt()
       setIsOpening(true)
       nextSeqRef.current = 0
       offsetRef.current = 0
@@ -650,7 +667,7 @@ export const useChat = (): UseChat => {
         }
       }
     },
-    [cancelPendingRequests, fetchMessages, pushToast, releaseQueueEdit, retireLiveAssistant, sendSocket],
+    [cancelPendingRequests, clearPendingPrompt, fetchMessages, pushToast, releaseQueueEdit, retireLiveAssistant, sendSocket],
   )
 
   const refreshMessages = useCallback(async () => {
@@ -712,16 +729,13 @@ export const useChat = (): UseChat => {
     setQueueState(undefined)
     messagesRef.current = []
     setMessages([])
-    setPendingPrompt(undefined)
-    pendingPromptRef.current = undefined
-    setPendingAttachments([])
-    pendingAttachmentsRef.current = []
+    clearPendingPrompt()
     setIsOpening(false)
     nextSeqRef.current = 0
     offsetRef.current = 0
     storeSessionSelection()
     if (location.pathname !== "/") history.pushState({}, "", "/")
-  }, [cancelPendingRequests, releaseQueueEdit, retireLiveAssistant, sendSocket])
+  }, [cancelPendingRequests, clearPendingPrompt, releaseQueueEdit, retireLiveAssistant, sendSocket])
 
   const settlePendingRequest = useCallback(
     (requestId: string, accepted: boolean, error?: string) => {
@@ -732,15 +746,12 @@ export const useChat = (): UseChat => {
       pending.resolve(accepted)
       setIsSending(pendingRequestsRef.current.size > 0)
       if (!accepted) {
-        setPendingPrompt(undefined)
-        pendingPromptRef.current = undefined
-        setPendingAttachments([])
-        pendingAttachmentsRef.current = []
+        clearPendingPrompt()
         pushToast(error ? formatRequestError({ message: error }) : "The message couldn't be sent.")
       }
       return pending
     },
-    [pushToast],
+    [clearPendingPrompt, pushToast],
   )
 
   const acceptRun = useCallback(
@@ -770,18 +781,11 @@ export const useChat = (): UseChat => {
         nextSeqRef.current = 0
         offsetRef.current = 0
         history.pushState({}, "", `/c/${encodeURIComponent(acceptedSessionId)}`)
-        void fetchMessages(acceptedSessionId, generation).catch(() => {
-          if (
-            generation === openGenerationRef.current &&
-            sessionIdRef.current === acceptedSessionId
-          ) {
-            subscribe(acceptedSessionId)
-          }
-        })
+        refreshOrSubscribe(acceptedSessionId, generation)
       }
       void refreshSessions()
     },
-    [bindStartingQueue, fetchMessages, refreshSessions, retireLiveAssistant, settlePendingRequest, subscribe],
+    [bindStartingQueue, refreshOrSubscribe, refreshSessions, retireLiveAssistant, settlePendingRequest],
   )
 
   const recoverPendingRequest = useCallback(
@@ -954,10 +958,7 @@ export const useChat = (): UseChat => {
         if (payload.sessionId !== sessionIdRef.current) return
         if (incomingMessage.role === "user") {
           setStoppedSessionId(current => current === payload.sessionId ? undefined : current)
-          setPendingPrompt(undefined)
-          pendingPromptRef.current = undefined
-          setPendingAttachments([])
-          pendingAttachmentsRef.current = []
+          clearPendingPrompt()
         }
         const currentMessages = messagesRef.current
         const index = currentMessages.findIndex((message) => message.seq === incomingMessage.seq)
@@ -996,13 +997,7 @@ export const useChat = (): UseChat => {
                 return
               }
               if (pendingPromptRef.current !== undefined) {
-                setRecoveredDraft(pendingPromptRef.current)
-                setRecoveredAttachments(pendingAttachmentsRef.current)
-                setPendingPrompt(undefined)
-                pendingPromptRef.current = undefined
-                setPendingAttachments([])
-                pendingAttachmentsRef.current = []
-                pushToast(`${payload.error ?? "The response couldn't start."} Your message was restored.`)
+                restorePendingDraft(`${payload.error ?? "The response couldn't start."} Your message was restored.`)
               } else if (payload.error && !stopped) {
                 pushToast(payload.error)
               }
@@ -1015,13 +1010,7 @@ export const useChat = (): UseChat => {
               ) {
                 return
               }
-              setRecoveredDraft(pendingPromptRef.current)
-              setRecoveredAttachments(pendingAttachmentsRef.current)
-              setPendingPrompt(undefined)
-              pendingPromptRef.current = undefined
-              setPendingAttachments([])
-              pendingAttachmentsRef.current = []
-              pushToast("The response ended, but its messages couldn't be loaded. Your message was restored.")
+              restorePendingDraft("The response ended, but its messages couldn't be loaded. Your message was restored.")
             })
         }
         void refreshSessions()
@@ -1036,6 +1025,7 @@ export const useChat = (): UseChat => {
     },
     [
       acceptRun,
+      clearPendingPrompt,
       closeRunStream,
       fetchMessages,
       newChat,
@@ -1044,6 +1034,7 @@ export const useChat = (): UseChat => {
       rememberRetiredStream,
       refreshSessions,
       refreshQueue,
+      restorePendingDraft,
       retireLiveAssistant,
       sendSocket,
       settlePendingRequest,
@@ -1070,14 +1061,7 @@ export const useChat = (): UseChat => {
       const selectedSessionId = sessionIdRef.current
       if (selectedSessionId) {
         const generation = openGenerationRef.current
-        void fetchMessages(selectedSessionId, generation).catch(() => {
-          if (
-            generation === openGenerationRef.current &&
-            sessionIdRef.current === selectedSessionId
-          ) {
-            subscribe(selectedSessionId)
-          }
-        })
+        refreshOrSubscribe(selectedSessionId, generation)
       }
     }
     socket.onmessage = (event: MessageEvent<string>) => {
@@ -1105,11 +1089,7 @@ export const useChat = (): UseChat => {
         closedWithToken &&
         !hasRefreshedSocketAuthRef.current
       ) {
-        void fetch("/api/auth", {
-          method: "POST",
-          headers: { Authorization: `Bearer ${closedWithToken}` },
-          signal: AbortSignal.timeout(FOLLOWUP_REQUEST_TIMEOUT_MS),
-        }).then(async (response) => {
+        void authenticateToken(closedWithToken, AbortSignal.timeout(FOLLOWUP_REQUEST_TIMEOUT_MS)).then(async (response) => {
           if (
             isUnmountedRef.current ||
             closedWithToken !== tokenRef.current ||
@@ -1144,7 +1124,7 @@ export const useChat = (): UseChat => {
         }, delay)
       }
     }
-  }, [fetchMessages, handleSocketMessage, recoverPendingRequest, subscribe])
+  }, [handleSocketMessage, recoverPendingRequest, refreshOrSubscribe])
 
   /** Replaces a socket that stopped delivering messages, through the normal close and reconnect path. */
   const dropSilentSocket = useCallback((socket: WebSocket) => {
@@ -1289,10 +1269,7 @@ export const useChat = (): UseChat => {
             generation === openGenerationRef.current &&
             sessionIdRef.current === selectedSessionId
           ) {
-            setPendingPrompt(undefined)
-            pendingPromptRef.current = undefined
-            setPendingAttachments([])
-            pendingAttachmentsRef.current = []
+            clearPendingPrompt()
             pushToast(`Couldn't send the message. ${getErrorMessage(error)}`)
           }
           return false
@@ -1304,7 +1281,7 @@ export const useChat = (): UseChat => {
         }
       }
     },
-    [api, bindStartingQueue, pushToast, refreshSessions, subscribe],
+    [api, bindStartingQueue, clearPendingPrompt, pushToast, refreshSessions, subscribe],
   )
 
   const mutateQueue = useCallback(({ suffix, method, body, update }: {
@@ -1331,10 +1308,9 @@ export const useChat = (): UseChat => {
         if (!selectedSessionId || isUnmountedRef.current || generation !== openGenerationRef.current || selectedSessionId !== sessionIdRef.current) return false
         const controller = new AbortController()
         queueRequestRef.current = controller
-        const response = await request(`/api/sessions/${encodeURIComponent(selectedSessionId)}/${suffix}`, {
+        const result = await api(`/api/sessions/${encodeURIComponent(selectedSessionId)}/${suffix}`, parseQueueResponse, {
           method, body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.any([controller.signal, AbortSignal.timeout(FOLLOWUP_REQUEST_TIMEOUT_MS)]),
         })
-        const result = parseQueueResponse(await response.json())
         if (!isUnmountedRef.current && generation === openGenerationRef.current && selectedSessionId === sessionIdRef.current) {
           queueBaseRef.current = { ...result, sessionId: selectedSessionId }
           const steeredItemId = suffix.match(/^followups\/([^/]+)\/steer$/)?.[1]
@@ -1367,7 +1343,7 @@ export const useChat = (): UseChat => {
     })
     queueDeliveryRef.current = delivery
     return delivery
-  }, [fetchMessages, publishQueue, pushToast, refreshQueue, request])
+  }, [api, fetchMessages, publishQueue, pushToast, refreshQueue])
 
   const queue = useCallback(async (prompt: string, attachments: UploadAttachment[] = [], shouldSteer = false) => {
     if (!prompt.trim() && attachments.length === 0) return false
@@ -1454,10 +1430,7 @@ export const useChat = (): UseChat => {
       }
       const revision = ++tokenSaveRevisionRef.current
       try {
-        const response = await fetch("/api/auth", {
-          method: "POST",
-          headers: { Authorization: `Bearer ${normalized}` },
-        })
+        const response = await authenticateToken(normalized)
         if (isUnmountedRef.current || revision !== tokenSaveRevisionRef.current) return false
         if (!response.ok) throw new ApiError(response.status, await parseApiError(response))
         tokenRef.current = normalized
@@ -1568,10 +1541,7 @@ export const useChat = (): UseChat => {
         setStoppedSessionId(selectedSessionId)
         activeRunIdsRef.current.delete(selectedSessionId)
         retireLiveAssistant(selectedSessionId)
-        setPendingPrompt(undefined)
-        pendingPromptRef.current = undefined
-        setPendingAttachments([])
-        pendingAttachmentsRef.current = []
+        clearPendingPrompt()
       }
       void refreshQueue()
       return result.aborted
@@ -1580,7 +1550,7 @@ export const useChat = (): UseChat => {
       return false
     }
     finally { setStoppingSessionId(current => current === selectedSessionId ? undefined : current) }
-  }, [api, closeRunStream, pushToast, refreshQueue, retireLiveAssistant, stoppingSessionId])
+  }, [api, clearPendingPrompt, closeRunStream, pushToast, refreshQueue, retireLiveAssistant, stoppingSessionId])
 
   const setSearchQuery = useCallback(
     (query: string) => {
@@ -1640,10 +1610,7 @@ export const useChat = (): UseChat => {
       }
       if (!accessToken && savedToken) {
         try {
-          const savedResponse = await fetch("/api/auth", {
-            method: "POST",
-            headers: { Authorization: `Bearer ${savedToken}` },
-          })
+          const savedResponse = await authenticateToken(savedToken)
           if (!savedResponse.ok) {
             throw new ApiError(savedResponse.status, await parseApiError(savedResponse))
           }
@@ -1710,10 +1677,7 @@ export const useChat = (): UseChat => {
       setSessionId(undefined)
       messagesRef.current = []
       setMessages([])
-      setPendingPrompt(undefined)
-      pendingPromptRef.current = undefined
-      setPendingAttachments([])
-      pendingAttachmentsRef.current = []
+      clearPendingPrompt()
       setIsOpening(false)
       nextSeqRef.current = 0
       offsetRef.current = 0
@@ -1721,7 +1685,7 @@ export const useChat = (): UseChat => {
     }
     window.addEventListener("popstate", handlePopState)
     return () => window.removeEventListener("popstate", handlePopState)
-  }, [cancelPendingRequests, openSession, releaseQueueEdit, retireLiveAssistant, sendSocket])
+  }, [cancelPendingRequests, clearPendingPrompt, openSession, releaseQueueEdit, retireLiveAssistant, sendSocket])
 
   useEffect(() => {
     const poll = window.setInterval(() => {
@@ -1750,13 +1714,7 @@ export const useChat = (): UseChat => {
                 return
               }
               if (pendingPromptRef.current === undefined) return
-              setRecoveredDraft(pendingPromptRef.current)
-              setRecoveredAttachments(pendingAttachmentsRef.current)
-              setPendingPrompt(undefined)
-              pendingPromptRef.current = undefined
-              setPendingAttachments([])
-              pendingAttachmentsRef.current = []
-              pushToast("The response couldn't start. Your message was restored.")
+              restorePendingDraft("The response couldn't start. Your message was restored.")
             })
             .catch(() => {
               if (
@@ -1766,19 +1724,13 @@ export const useChat = (): UseChat => {
               ) {
                 return
               }
-              setRecoveredDraft(pendingPromptRef.current)
-              setRecoveredAttachments(pendingAttachmentsRef.current)
-              setPendingPrompt(undefined)
-              pendingPromptRef.current = undefined
-              setPendingAttachments([])
-              pendingAttachmentsRef.current = []
-              pushToast("The response ended, but its messages couldn't be loaded. Your message was restored.")
+              restorePendingDraft("The response ended, but its messages couldn't be loaded. Your message was restored.")
             })
         })
         .catch(() => undefined)
     }, RUN_POLL_INTERVAL_MS)
     return () => window.clearInterval(poll)
-  }, [api, fetchMessages, pushToast, runningSessionIds])
+  }, [api, fetchMessages, restorePendingDraft, runningSessionIds])
 
   useAutoRefresh(refreshSessions, SESSION_REFRESH_INTERVAL_MS, isReady)
   useAutoRefresh(refreshQueue, QUEUE_REFRESH_INTERVAL_MS, isReady && !!sessionId && !authError && !isOpening)

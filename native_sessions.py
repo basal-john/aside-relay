@@ -46,12 +46,13 @@ async def _call(procedure: str, value: dict, *, mutation: bool = False):
         raise HTTPException(502, "Aside could not complete the request.") from error
 
 
+async def _call_for_session(procedure: str, session_id: str, *, mutation: bool = False):
+    return await _call(procedure, {"accountId": ACCOUNT_ID, "sessionId": session_id}, mutation=mutation)
+
+
 async def _get_session(session_id: str) -> dict:
     _require_session_id(session_id)
-    value = await _call("sessions.get", {
-        "accountId": ACCOUNT_ID,
-        "sessionId": session_id,
-    })
+    value = await _call_for_session("sessions.get", session_id)
     if not isinstance(value, dict):
         raise HTTPException(502, "Aside returned an invalid conversation.")
     return value
@@ -95,7 +96,7 @@ async def get_native_session(session_id: str, brief: bool = Query(False)):
     session = await _get_session(session_id)
     tasks = [
         sessions.native_child_sessions(session_id),
-        _call("sessions.files.list", {"accountId": ACCOUNT_ID, "sessionId": session_id}),
+        _call_for_session("sessions.files.list", session_id),
         _call("sessions.listPreviewItems", {
             "accountId": ACCOUNT_ID,
             "sessionIds": [session_id],
@@ -105,8 +106,8 @@ async def get_native_session(session_id: str, brief: bool = Query(False)):
     ]
     if not brief:
         tasks.extend((
-            _call("sessions.listRuns", {"accountId": ACCOUNT_ID, "sessionId": session_id}),
-            _call("sessions.messageRows", {"accountId": ACCOUNT_ID, "sessionId": session_id}),
+            _call_for_session("sessions.listRuns", session_id),
+            _call_for_session("sessions.messageRows", session_id),
         ))
     pending = [asyncio.create_task(task) for task in tasks]
     try:
@@ -124,70 +125,43 @@ async def get_native_session(session_id: str, brief: bool = Query(False)):
             for key in ("unread", "waiting", "pinned", "projectId", "status", "updatedAt", "archivedAt")
             if key in preview_items[0]
         }}
-    tool_state = session.get("toolState") if isinstance(session.get("toolState"), dict) else {}
-    todo_state = tool_state.get("todo") if isinstance(tool_state.get("todo"), dict) else {}
-    subagent_state = tool_state.get("subagent") if isinstance(tool_state.get("subagent"), dict) else {}
+    tool_state = _object(session.get("toolState"))
     return {
         "session": {key: session[key] for key in _SESSION_FIELDS if key in session},
         "suspension": session.get("suspension"),
         "children": children,
-        "todos": todo_state.get("todos") if isinstance(todo_state.get("todos"), list) else [],
-        "subagents": subagent_state.get("subagents")
-        if isinstance(subagent_state.get("subagents"), list) else [],
-        "outputs": outputs if isinstance(outputs, list) else [],
-        "runs": runs if isinstance(runs, list) else [],
-        "messageRows": message_rows if isinstance(message_rows, list) else [],
+        "todos": _list(_object(tool_state.get("todo")).get("todos")),
+        "subagents": _list(_object(tool_state.get("subagent")).get("subagents")),
+        "outputs": _list(outputs),
+        "runs": _list(runs),
+        "messageRows": _list(message_rows),
     }
 
 
-@router.post("/{session_id}/read")
-async def mark_native_session_read(session_id: str):
-    await _get_session(session_id)
-    result = await _call("sessions.markRead", {
-        "accountId": ACCOUNT_ID,
-        "sessionId": session_id,
-    }, mutation=True)
-    return {"result": result}
+def _object(value: object) -> dict:
+    return value if isinstance(value, dict) else {}
 
 
-@router.post("/{session_id}/unread")
-async def mark_native_session_unread(session_id: str):
-    await _get_session(session_id)
-    result = await _call("sessions.markUnread", {
-        "accountId": ACCOUNT_ID,
-        "sessionId": session_id,
-    }, mutation=True)
-    return {"result": result}
+def _list(value: object) -> list:
+    return value if isinstance(value, list) else []
 
 
-@router.post("/{session_id}/archive")
-async def archive_native_session(session_id: str):
-    await _get_session(session_id)
-    result = await _call("sessions.archive", {
-        "accountId": ACCOUNT_ID,
-        "sessionId": session_id,
-    }, mutation=True)
-    return {"result": result}
+def _session_action(procedure: str):
+    async def action(session_id: str):
+        await _get_session(session_id)
+        return {"result": await _call_for_session(procedure, session_id, mutation=True)}
+
+    return action
 
 
-@router.post("/{session_id}/unarchive")
-async def unarchive_native_session(session_id: str):
-    await _get_session(session_id)
-    result = await _call("sessions.unarchive", {
-        "accountId": ACCOUNT_ID,
-        "sessionId": session_id,
-    }, mutation=True)
-    return {"result": result}
-
-
-@router.post("/{session_id}/share")
-async def share_native_session(session_id: str):
-    await _get_session(session_id)
-    result = await _call("sessions.share", {
-        "accountId": ACCOUNT_ID,
-        "sessionId": session_id,
-    }, mutation=True)
-    return {"result": result}
+for path, name, procedure in (
+    ("read", "mark_native_session_read", "sessions.markRead"),
+    ("unread", "mark_native_session_unread", "sessions.markUnread"),
+    ("archive", "archive_native_session", "sessions.archive"),
+    ("unarchive", "unarchive_native_session", "sessions.unarchive"),
+    ("share", "share_native_session", "sessions.share"),
+):
+    router.add_api_route(f"/{{session_id}}/{path}", _session_action(procedure), methods=["POST"], name=name)
 
 
 @router.patch("/{session_id}")
@@ -311,20 +285,14 @@ async def _cancel_question(session: dict, payload: dict):
     suspension = session.get("suspension")
     if not isinstance(suspension, dict) or suspension.get("kind") != "ask-user-question":
         raise HTTPException(409, "This conversation is not waiting for an answer.")
-    return await _call("sessions.interrupt", {
-        "accountId": ACCOUNT_ID,
-        "sessionId": session["id"],
-    }, mutation=True)
+    return await _call_for_session("sessions.interrupt", session["id"], mutation=True)
 
 
 async def _message_command(session_id: str, command: str, payload: dict):
     allowed = {"command", "messageId", "seq", "content"}
     if not set(payload).issubset(allowed):
         raise HTTPException(400, "Invalid message command.")
-    rows = await _call("sessions.messageRows", {
-        "accountId": ACCOUNT_ID,
-        "sessionId": session_id,
-    })
+    rows = await _call_for_session("sessions.messageRows", session_id)
     message_id = payload.get("messageId")
     row = next((item for item in rows if item.get("id") == message_id), None) if isinstance(message_id, str) else None
     if row is None and isinstance(payload.get("seq"), int):
@@ -419,10 +387,7 @@ async def _create_sidechat(session: dict, payload: dict):
 async def _clear_messages(session_id: str, payload: dict):
     if set(payload) != {"command"}:
         raise HTTPException(400, "Invalid clear command.")
-    return await _call("sessions.clearMessages", {
-        "accountId": ACCOUNT_ID,
-        "sessionId": session_id,
-    }, mutation=True)
+    return await _call_for_session("sessions.clearMessages", session_id, mutation=True)
 
 
 async def _compact_session(session_id: str, payload: dict):

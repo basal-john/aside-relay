@@ -250,6 +250,12 @@ export function BrowserPanel({ request, notify, onStart, onClose, sessionId, ini
     }
   }, [listMode, query, request, sessionId])
 
+  /** Open a tab within the currently selected chat scope. */
+  const requestTab = (url: string) => request(`/api/tabs?${sessionQuery.slice(1)}`, {
+    method: "POST",
+    body: JSON.stringify({ url }),
+  })
+
   const runTabAction = async (action: "focus" | "open" | "close", tabToClose?: BrowserTab) => {
     const target = tabToClose ?? selectedTab
     if (!target || busyAction || closingTabsRef.current.has(target.targetId)) return
@@ -266,7 +272,7 @@ export function BrowserPanel({ request, notify, onStart, onClose, sessionId, ini
         await request(`/api/tabs/${encodeURIComponent(target.targetId)}/focus?${sessionQuery.slice(1)}`, { method: "POST" })
         notify("Focus request sent.", "success")
       } else if (action === "open") {
-        await request(`/api/tabs?${sessionQuery.slice(1)}`, { method: "POST", body: JSON.stringify({ url: target.url }) })
+        await requestTab(target.url)
         notify("Opened a new copy of the tab.", "success")
         await loadTabs()
       } else {
@@ -340,19 +346,24 @@ export function BrowserPanel({ request, notify, onStart, onClose, sessionId, ini
     onControl: previewSource && canControl && !isPreviewExpanded ? sendControl : undefined,
   })
 
-  const openLibraryItem = async (item: BrowserLibraryItem) => {
+  /** Show an opening row until the tab request and refresh finish. */
+  const openPendingTab = async (url: string, callbacks: { onOpening?: () => void; onOpen: () => void; onError?: () => void }) => {
     const id = crypto.randomUUID()
-    setOpeningTabs(current => [...current, { id, url: item.url }])
+    setOpeningTabs(current => [...current, { id, url }])
+    callbacks.onOpening?.()
     try {
-      await request(`/api/tabs?${sessionQuery.slice(1)}`, { method: "POST", body: JSON.stringify({ url: item.url }) })
-      setListMode("tabs")
+      await requestTab(url)
+      callbacks.onOpen()
       await loadTabs()
     } catch (error) {
+      callbacks.onError?.()
       notify(getErrorMessage(error), "error")
     } finally {
       setOpeningTabs(current => current.filter(tab => tab.id !== id))
     }
   }
+
+  const openLibraryItem = (item: BrowserLibraryItem) => openPendingTab(item.url, { onOpen: () => setListMode("tabs") })
 
   const openNewTab = async () => {
     const enteredUrl = newTabUrl
@@ -361,30 +372,24 @@ export function BrowserPanel({ request, notify, onStart, onClose, sessionId, ini
       notify("Enter a full http:// or https:// URL.", "error")
       return
     }
-    const id = crypto.randomUUID()
-    setOpeningTabs(current => [...current, { id, url }])
-    setNewTabUrl("")
-    setIsOpenFormVisible(false)
-    try {
-      await request(`/api/tabs?${sessionQuery.slice(1)}`, { method: "POST", body: JSON.stringify({ url }) })
-      notify("Tab opened.", "success")
-      await loadTabs()
-    } catch (error) {
-      setNewTabUrl(current => current || enteredUrl)
-      setIsOpenFormVisible(true)
-      notify(getErrorMessage(error), "error")
-    } finally {
-      setOpeningTabs(current => current.filter(tab => tab.id !== id))
-    }
+    await openPendingTab(url, {
+      onOpening: () => {
+        setNewTabUrl("")
+        setIsOpenFormVisible(false)
+      },
+      onOpen: () => notify("Tab opened.", "success"),
+      onError: () => {
+        setNewTabUrl(current => current || enteredUrl)
+        setIsOpenFormVisible(true)
+      },
+    })
   }
 
   const availableTabs = tabs
-  const filteredTabs = availableTabs.filter((tab) => {
-    const needle = query.trim().toLocaleLowerCase()
-    return (
-      (!needle || tab.title.toLocaleLowerCase().includes(needle) || tab.url.toLocaleLowerCase().includes(needle))
-    )
-  })
+  const needle = query.trim().toLocaleLowerCase()
+  const filteredTabs = needle
+    ? availableTabs.filter(tab => tab.title.toLocaleLowerCase().includes(needle) || tab.url.toLocaleLowerCase().includes(needle))
+    : availableTabs
 
   const browserTypeForm = <form {...stylex.props(styles.typeBar)} onSubmit={event => {
     event.preventDefault()

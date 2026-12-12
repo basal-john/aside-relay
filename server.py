@@ -29,6 +29,9 @@ from urllib.parse import urlsplit
 import httpx
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, JSONResponse, Response
+from starlette.datastructures import Headers
+from starlette.middleware.gzip import GZipMiddleware
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 import apns
 import browser
@@ -38,7 +41,6 @@ import daemondb
 import devices
 import fonts
 import followups
-import home_brief
 import uploads
 import run_alerts
 import runner
@@ -80,9 +82,53 @@ for logger_name in ("uvicorn.access", "uvicorn.error"):
     logging.getLogger(logger_name).addFilter(_StripQuery())
 log = logging.getLogger(config.APP_NAME)
 
+
+def _gzip_encoding(headers: Headers) -> bytes:
+    """Translate the negotiated coding for Starlette's substring check."""
+    weights = {}
+    for field in headers.getlist("accept-encoding"):
+        for item in field.split(","):
+            coding, _, parameter = item.lower().partition(";")
+            weight = 1.0
+            if parameter:
+                key, _, value = parameter.strip().partition("=")
+                try:
+                    weight = float(value) if key == "q" else 0.0
+                except ValueError:
+                    weight = 0.0
+            weights[coding.strip()] = weight
+    return b"gzip" if 0 < weights.get("gzip", weights.get("*", 0)) <= 1 else b"identity"
+
+
+class ReadResponseGZip:
+    """Compress selected finite JSON reads before cookie middleware wraps their bodies."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+        self.gzip = GZipMiddleware(app, minimum_size=1024)
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "http" and scope["method"] == "GET":
+            path = scope["path"]
+            if path in {"/api/native/sessions", "/api/native/workspace"} or re.fullmatch(
+                r"/api/sessions/[^/]+/messages", path
+            ):
+                headers = Headers(scope=scope)
+                encoding = _gzip_encoding(headers)
+                scope.setdefault("state", {})
+                gzip_scope = {**scope, "headers": [
+                    *((name, value) for name, value in headers.raw if name != b"accept-encoding"),
+                    (b"accept-encoding", encoding),
+                ]}
+                await self.gzip(gzip_scope, receive, send)
+                return
+        await self.app(scope, receive, send)
+
+
 STARTED_AT = time.time()
 _SUSPENSION_POLL_SEC = 2.0
 app = FastAPI(title=config.APP_NAME, docs_url=None, redoc_url=None)
+app.add_middleware(ReadResponseGZip)
 _http: httpx.AsyncClient | None = None
 _warm_task: asyncio.Task | None = None
 push_notifications = web_push.WebPushStore(config.WEB_PUSH_DIR)
@@ -687,56 +733,6 @@ async def api_sessions(
     return await sessions.list_sessions(_http, limit=limit, cursor=cursor, q=q)
 
 
-async def _home_brief_payload() -> dict:
-    from datetime import datetime, timezone
-    page = await sessions.list_sessions(_http, limit=100, cursor=None, q=None)
-    session_items = page.get("items") if isinstance(page, dict) else []
-    try:
-        routines = await native_workspace.list_routines()
-    except Exception:
-        log.exception("home brief: routines unavailable")
-        routines = []
-    if isinstance(routines, dict):
-        routines = routines.get("routines") or routines.get("items") or []
-    today = datetime.now(timezone.utc).astimezone().date()
-    entries = home_brief.load_entries(config.BASAL_BRIEF_FILE, day=today)
-    seen = home_brief.load_seen(config.BRIEF_SEEN_FILE)
-    return home_brief.build_brief(
-        entries=entries,
-        sessions=session_items if isinstance(session_items, list) else [],
-        routines=routines if isinstance(routines, list) else [],
-        seen=seen,
-        day=today,
-    )
-
-
-@app.get("/api/home/brief", dependencies=[Auth])
-async def api_home_brief():
-    return await _home_brief_payload()
-
-
-@app.post("/api/home/brief/dismiss", dependencies=[Auth])
-async def api_home_brief_dismiss(request: Request):
-    try:
-        body = await request.json()
-    except Exception:
-        body = {}
-    if not isinstance(body, dict):
-        raise HTTPException(400, "expected a JSON object")
-    raw_ids = body.get("ids")
-    if raw_ids is None and body.get("id"):
-        raw_ids = [body.get("id")]
-    if not isinstance(raw_ids, list) or not raw_ids:
-        raise HTTPException(400, "ids required")
-    ids = [str(item).strip() for item in raw_ids if str(item).strip()]
-    if not ids:
-        raise HTTPException(400, "ids required")
-    seen = home_brief.load_seen(config.BRIEF_SEEN_FILE)
-    seen.update(ids)
-    home_brief.save_seen(config.BRIEF_SEEN_FILE, seen)
-    return await _home_brief_payload()
-
-
 @app.delete("/api/sessions/{session_id}", dependencies=[Auth])
 async def api_delete_session(session_id: str):
     async with runner.session_lock:
@@ -819,26 +815,29 @@ async def api_run(payload: dict):
     if not prompt:
         raise HTTPException(400, "prompt required")
     try:
-        run = await runner.start_run(
-            prompt,
-            model=payload.get("model"),
-            effort=payload.get("effort"),
-            speed=payload.get("speed"),
-            provider=payload.get("provider"),
-            permission=payload.get("permission"),
-            host=payload.get("host"),
-            incognito=payload.get("mode") == "incognito",
-            project_id=payload.get("projectId"),
-        )
+        run = await _start_run(prompt, payload)
     except Exception as exc:
         log.exception("conversation start failed")
         raise HTTPException(502, runner.safe_run_error(exc))
     if not run.session_id:
         raise HTTPException(502, runner.safe_run_error(run.error))
-    hub.ensure_stream(run)
-    asyncio.create_task(hub.watch_run(run))
+    hub.monitor_run(run)
     return JSONResponse({"sessionId": run.session_id, "runId": run.stream_id,
                          "running": run.running}, status_code=202)
+
+
+async def _start_run(prompt: str, payload: dict) -> runner.Run:
+    return await runner.start_run(
+        prompt,
+        model=payload.get("model"),
+        effort=payload.get("effort"),
+        speed=payload.get("speed"),
+        provider=payload.get("provider"),
+        permission=payload.get("permission"),
+        host=payload.get("host"),
+        incognito=payload.get("mode") == "incognito",
+        project_id=payload.get("projectId"),
+    )
 
 
 @app.post("/api/sessions/{session_id}/messages", dependencies=[Auth])
@@ -865,8 +864,7 @@ async def api_continue(session_id: str, payload: dict):
     except Exception as exc:
         log.exception("conversation continue failed session=%s", session_id)
         raise HTTPException(502, runner.safe_run_error(exc))
-    hub.ensure_stream(run)
-    asyncio.create_task(hub.watch_run(run))
+    hub.monitor_run(run)
     return JSONResponse({"sessionId": session_id, "runId": run.stream_id,
                          "running": run.running}, status_code=202)
 
@@ -905,8 +903,7 @@ async def api_followup_resume(session_id: str):
     _require_session(session_id)
     if await sessions.session_status(_http, session_id) == "interrupted" and await native_followups.list(session_id):
         run = await runner.resume_queue(session_id)
-        hub.ensure_stream(run)
-        asyncio.create_task(hub.watch_run(run))
+        hub.monitor_run(run)
         await hub.broadcast(session_id, {"op": "run.started", "sessionId": session_id, "runId": run.stream_id})
     return await followup_queue.resume(session_id)
 
@@ -930,34 +927,33 @@ async def api_followup_edit(session_id: str, item_id: str, payload: dict):
             update["prompt"] = payload["prompt"].strip()
         if "attachments" in payload:
             update["attachments"] = _validated_attachments(payload)
-    try:
-        return await followup_queue.edit(session_id, item_id, update, is_editing)
-    except followups.ItemNotFound:
-        raise HTTPException(404, "Queued message not found")
-    except followups.ItemSending:
-        raise HTTPException(409, "This queued message is already being sent")
-    except followups.EmptyItem:
-        raise HTTPException(400, "prompt required")
+    with _translate_queue_errors():
+        try:
+            return await followup_queue.edit(session_id, item_id, update, is_editing)
+        except followups.EmptyItem:
+            raise HTTPException(400, "prompt required")
 
 
 @app.delete("/api/sessions/{session_id}/followups/{item_id}", dependencies=[Auth])
 async def api_followup_delete(session_id: str, item_id: str):
     _require_session(session_id)
     item_id = _followup_id(item_id)
-    try:
+    with _translate_queue_errors():
         return await followup_queue.delete(session_id, item_id)
-    except followups.ItemNotFound:
-        raise HTTPException(404, "Queued message not found")
-    except followups.ItemSending:
-        raise HTTPException(409, "This queued message is already being sent")
 
 
 @app.post("/api/sessions/{session_id}/followups/{item_id}/steer", dependencies=[Auth])
 async def api_followup_steer(session_id: str, item_id: str):
     _require_session(session_id)
     item_id = _followup_id(item_id)
-    try:
+    with _translate_queue_errors():
         return await followup_queue.steer(session_id, item_id, _deliver_steer)
+
+
+@contextlib.contextmanager
+def _translate_queue_errors():
+    try:
+        yield
     except followups.ItemNotFound:
         raise HTTPException(404, "Queued message not found")
     except followups.ItemSending:
@@ -1299,6 +1295,10 @@ class Hub:
         except Exception:
             log.exception("stream pump failed for %s", sid)
 
+    def monitor_run(self, run: runner.Run) -> None:
+        self.ensure_stream(run)
+        asyncio.create_task(self.watch_run(run))
+
     async def watch_run(self, run: "runner.Run") -> None:
         """프로세스 종료를 기다렸다가 run.done 을 쏜다. jsonl 마지막 줄이 도착할 시간을 준다."""
         sid = run.session_id
@@ -1488,8 +1488,7 @@ async def _start_followup(session_id: str, item: dict, *, allow_paused: bool = F
             if str(exc) == runner.RUN_ALREADY_RUNNING_MESSAGE:
                 raise followups.RetryLater
             raise
-        hub.ensure_stream(run)
-        asyncio.create_task(hub.watch_run(run))
+        hub.monitor_run(run)
         await hub.broadcast(session_id, {
             "op": "run.started", "sessionId": session_id, "runId": run.stream_id,
         })
@@ -1786,13 +1785,7 @@ async def _handle_ws(ws: WebSocket, msg: dict) -> None:
             await _send(ws, {"op": "error", "requestId": rid, "message": message})
             return
         try:
-            run = await runner.start_run(prompt, model=msg.get("model"),
-                                         effort=msg.get("effort"), speed=msg.get("speed"),
-                                         provider=msg.get("provider"),
-                                         permission=msg.get("permission"),
-                                         host=msg.get("host"),
-                                         incognito=msg.get("mode") == "incognito",
-                                         project_id=msg.get("projectId"))
+            run = await _start_run(prompt, msg)
         except Exception as exc:
             log.exception("websocket conversation start failed")
             message = runner.safe_run_error(exc)
@@ -1813,8 +1806,7 @@ async def _handle_ws(ws: WebSocket, msg: dict) -> None:
         await hub.subscribe(ws, run.session_id, 0, 0)
         await _send(ws, {"op": "run.started", "requestId": rid,
                          "sessionId": run.session_id, "runId": run.stream_id})
-        hub.ensure_stream(run)
-        asyncio.create_task(hub.watch_run(run))
+        hub.monitor_run(run)
         return
 
     if op == "continue":
@@ -1856,8 +1848,7 @@ async def _handle_ws(ws: WebSocket, msg: dict) -> None:
                                 run_id=run.stream_id)
         await _send(ws, {"op": "run.started", "requestId": rid,
                          "sessionId": sid, "runId": run.stream_id})
-        hub.ensure_stream(run)
-        asyncio.create_task(hub.watch_run(run))
+        hub.monitor_run(run)
         return
 
     if op == "abort":
