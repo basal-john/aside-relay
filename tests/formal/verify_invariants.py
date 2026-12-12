@@ -56,13 +56,16 @@ def lockout(root):
         store._failures = deque(failures)
         store._locked_until = deadline
         with patch.object(devices, "monotonic", lambda: now):
-            expected = (
-                "PairingLimit"
-                if now < deadline or sum(t > now - 600 for t in failures) >= 4
-                else "InvalidCode"
-            )
-            actual = claim_result(store, "")
-            yield "fail", (now, tuple(store._failures), store._locked_until, actual == expected)
+            pending = tuple(t for t in failures if t > now - 600) + (now,)
+            if now < deadline:
+                expected = ("PairingLimit", failures, deadline)
+            elif len(pending) == 5:
+                expected = ("PairingLimit", (), now + 600)
+            else:
+                expected = ("InvalidCode", pending, deadline)
+            result = claim_result(store, "")
+            post = tuple(store._failures), store._locked_until
+            yield "fail", (now, *post, (result, *post) == expected)
             store._failures = deque(failures)
             store._locked_until = deadline
             store.start()
@@ -105,8 +108,11 @@ def revocation(root):
 
 def codes(root, case):
     count, age = case
-    store = devices.DeviceStore(root / "codes")
-    with patch.object(devices, "monotonic", return_value=0) as clock:
+    with (
+        tempfile.TemporaryDirectory(dir=root) as tmp,
+        patch.object(devices, "monotonic", return_value=0) as clock,
+    ):
+        store = devices.DeviceStore(Path(tmp) / "codes")
         issued = []
         for _ in range(count):
             try:
@@ -535,15 +541,42 @@ async def sync_order(root, case):
                 await asyncio.sleep(0)
                 release.set()
                 await asyncio.wait_for(asyncio.gather(sync, mutation), 1)
+        elif order == "after-capture":
+            from contextlib import asynccontextmanager
+
+            captured, resume = asyncio.Event(), asyncio.Event()
+            native_lock = queue._native_lock
+
+            @asynccontextmanager
+            async def scheduled_lock(sid):
+                async with native_lock(sid):
+                    yield
+                if asyncio.current_task() is sync:
+                    captured.set()
+                    await resume.wait()
+
+            with patch.object(queue, "_native_lock", scheduled_lock):
+                sync = asyncio.create_task(queue._sync_native(SID))
+                try:
+                    await asyncio.wait_for(captured.wait(), 1)
+                    await asyncio.wait_for(change(), 1)
+                finally:
+                    resume.set()
+                    await asyncio.wait_for(sync, 1)
         elif order == "before":
             await change()
             await queue._sync_native(SID)
         else:
             await queue._sync_native(SID)
             await change()
-        return [i["prompt"] for i in queue._public(SID)["items"]] == (
-            ["after"] if operation == "edit" else []
-        )
+        items = queue._state(SID)["items"]
+        if operation == "consume":
+            return not items
+        return len(items) == 1 and (
+            items[0]["prompt"],
+            items[0]["nativePrompt"],
+            items[0]["native"]["message"]["content"],
+        ) == ("after", "after", [{"type": "text", "text": "after"}])
 
 
 async def subscriber(root, case):
@@ -796,7 +829,9 @@ def verify():
         (tree / "up").symlink_to(root)
         (tree / "dir").mkdir()
         (tree / "dir" / "up").symlink_to(root)
-        parts = ("", ".", "..", "a", ".hidden", "up", "dir")
+        (root / "a").write_text("outside")
+        (tree / "linked-file").symlink_to(root / "a")
+        parts = ("", ".", "..", "a", ".hidden", "up", "dir", "linked-file")
         paths = sorted(
             {
                 prefix + "/".join(seq)
@@ -844,7 +879,7 @@ def verify():
             async_domain("10b", ("first", "second"), lambda c: queue_lease_scope(root, c)),
             async_domain(
                 "11",
-                product(("edit", "consume"), ("before", "during", "after")),
+                product(("edit", "consume"), ("before", "during", "after-capture", "after")),
                 lambda c: sync_order(root, c),
             ),
             bounded_schedules(

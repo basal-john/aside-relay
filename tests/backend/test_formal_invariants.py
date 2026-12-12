@@ -61,6 +61,28 @@ class FormalInvariants(unittest.TestCase):
         self.assertEqual(seed["verdict"], "COUNTEREXAMPLE")
         self.assertEqual(seed["trace"], [{"state": "start"}, {"action": "shortcut", "state": "bad"}])
 
+    def test_production_oracles_detect_seeded_observation_errors(self):
+        import asyncio
+        import tempfile
+        from contextlib import nullcontext
+        from unittest.mock import patch
+        from tests.formal import verify_invariants as suite
+
+        with tempfile.TemporaryDirectory(dir=suite.support.TEST_ROOT) as tmp:
+            root = Path(tmp).resolve()
+            with patch.object(suite.devices.DeviceStore, "claim", side_effect=suite.devices.InvalidCode):
+                self.assertEqual(suite.lockout(root)["verdict"], "COUNTEREXAMPLE")
+            with patch.object(suite.followups.FollowupQueue, "_native_mutation", return_value=nullcontext()):
+                for operation in ("edit", "consume"):
+                    self.assertFalse(asyncio.run(suite.sync_order(root, (operation, "after-capture"))))
+            tree = root / "files"
+            tree.mkdir()
+            outside = root / "regular"
+            outside.write_text("fixture")
+            self.assertTrue(suite.contained(tree, "regular"))
+            with patch.object(suite.uploads, "path_of", return_value=outside):
+                self.assertFalse(suite.contained(tree, "regular"))
+
     def test_cutoff_cannot_prove_and_multiple_starts_have_depth_zero(self):
         actions = lambda s: [("increment", min(3, s + 1))]
         result = check_state_machine("cut", [0], actions, lambda _: True, max_states=2)
