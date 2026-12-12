@@ -14,6 +14,7 @@ import sqlite3
 import subprocess
 import tempfile
 import zipfile
+from itertools import count
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
@@ -447,8 +448,10 @@ class PropertyRegressionTests(support.IsolatedBackendTest):
 
     async def test_transcript_disk_and_daemon_agree_on_tails_and_sequences(self):
         transcript = self.root / "messages.jsonl"
+        case_ids = count()
 
         async def property_under_test(words, tail, start):
+            sid = f"{support.SESSION_ID}-{next(case_ids)}"
             entries = []
             for word in words:
                 entries.extend([{"role": "user", "content": [{"type": "text", "text": word}]},
@@ -461,10 +464,10 @@ class PropertyRegressionTests(support.IsolatedBackendTest):
             self.native_call.side_effect = None
             self.native_call.return_value = entries
             with patch.object(sessions, "session_dir", return_value=self.root):
-                messages, offset = await sessions.load_messages(support.SESSION_ID, tail=tail)
+                messages, offset = await sessions.load_messages(sid, tail=tail)
                 self.assertEqual((pairs(messages), offset), (expected[-tail:], 0))
                 from_start = [(seq, word) for seq, word in expected if seq >= start]
-                stream = sessions.tail_messages(support.SESSION_ID, start_seq=start)
+                stream = sessions.tail_messages(sid, start_seq=start)
                 try:
                     self.assertEqual(pairs([await anext(stream) for _ in from_start]), from_start)
                 finally:
@@ -472,13 +475,13 @@ class PropertyRegressionTests(support.IsolatedBackendTest):
                 encoded = b"".join(json.dumps(entry).encode() + b"\n" for entry in entries)
                 transcript.write_bytes(encoded + b'{"role":"assistant"')
                 try:
-                    messages, offset = await sessions.load_messages(support.SESSION_ID, tail=tail)
+                    messages, offset = await sessions.load_messages(sid, tail=tail)
                     self.assertEqual(pairs(messages), expected[-tail:])
                     self.assertGreater(offset, 0)
                     self.assertLess(offset, len(encoded))
                     with transcript.open("ab") as stream:
                         stream.write(b'\n' + json.dumps(entries[0]).encode() + b'\n')
-                    catchup = sessions.tail_messages(support.SESSION_ID, start_offset=offset,
+                    catchup = sessions.tail_messages(sid, start_offset=offset,
                                                      start_seq=expected[-1][0] + 1)
                     try:
                         self.assertEqual(pairs([await anext(catchup)]), [(len(entries), words[0])])
