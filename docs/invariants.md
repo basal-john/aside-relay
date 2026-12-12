@@ -1,0 +1,49 @@
+# Aside Relay invariant catalog
+
+Audited base `334c2d66a4fbf4f25aa8f8c3f1d3ef1fd9dd306c`. Run `tests/formal/verify_invariants.py` with the backend interpreter for structured JSON. The checker itself uses only the Python standard library. The suite uses the installed application dependencies, isolated backend fixtures, and Node with native TypeScript stripping.
+
+PROVED means exhaustive within the stated finite model. Counts denote unique reachable states for BFS and enumerated inputs for products. Fixture schedules are regression evidence only for those exact scenarios. No row establishes correctness for unrestricted concurrency, filesystem mutation, every possible clock value, or a service outside this checkout. Complete domain runs count every failing input and retain the first in the declared input order. BFS uses multi-source predecessor reconstruction and reports incomplete on a state cap.
+
+| ID | Name | Base code location | Method | States/inputs | Verdict | Domain and assumptions |
+|---|---|---|---|---:|---|---|
+| 01 | Revoked credential stays rejected | devices.py:147, server.py:125 | BFS | 2 | PROVED | One identity, validate, revalidate, reload, revoke. Start paired. |
+| 01b | HTTP, WS handshake and heartbeat reject revocation | server.py:1659, server.py:1723 | Fixture schedules | 2 | PROVED | Both existing end-to-end revocation schedules. |
+| 02 | Role separation | server.py:485, server.py:523 | Finite product | 12 | PROVED | Primary/paired × header/cookie × issue/revoke self/revoke other. |
+| 03 | Global claim lockout | devices.py:97, devices.py:115 | BFS | 204 | PROVED | All fail, advance, primary-start transitions at clocks 0, 599, 600, 1199, 1200. Codes discarded between steps. |
+| 04 | Single-use codes and cap | devices.py:97, devices.py:115 | Finite product | 20 | PROVED | 0–4 starts × ages 0, 599, 600, 601 seconds. Two claims per issued code. |
+| 05 | Cookie precedence and immutable caching | server.py:104, server.py:138 | Finite product | 12 | PROVED | Both file routes × three bearer cases × two cookie cases. |
+| 06 | Cross-watcher terminal exclusion | server.py:1302, server.py:1440, turn_alerts.py:159 | Finite product | 12 | COUNTEREXAMPLE | Every ordering of hub completion, replacement run, poll × success/failure. |
+| 07 | Provisional, idle and aborted turns stay quiet | turn_alerts.py:134 | Finite product | 8 | PROVED | Run ID 0/1 × finishedAt absent/present × user abort absent/present. |
+| 07b | Poll filter and terminal-event integration | turn_alerts.py:124, server.py:1326 | Fixture schedules | 4 | PROVED | Four isolated watcher scenarios, including the actual outgoing list filter. Daemon-side implementation lies outside this repo. |
+| 08 | Suspension belongs to its turn | turn_alerts.py:158 | Finite product | 4 | COUNTEREXAMPLE | Two observations, same approval identity, each turn ID in {1,2}. |
+| 09 | Retry while receipt remains resident | run_alerts.py:150 | Finite product | 8 | PROVED | First and retry outcomes accepted/failed × single/concurrent observations, four rounds. |
+| 10 | Edit lease prevents delivery until release | followups.py:615 | Finite product | 27 | PROVED | All three-operation words over hold, release, drain. Starts with one queued item. |
+| 11 | Stale native snapshots preserve changes | followups.py:533 | Finite product | 6 | PROVED | Edit/consume × mutation before/during/after snapshot. Inspect local state before another sync. |
+| 12 | Single delivery and error retention | followups.py:313, followups.py:615, native_queue.py:96 | Fixture schedules | 4 | PROVED | Four production schedules covering concurrent local drains, native steer rejection and restoration errors. |
+| 13 | Pause before abort | server.py:875, server.py:1864 | Finite product | 4 | PROVED | Both transport handlers × both stop results. Observe order at dependency boundaries. |
+| 14 | Resolved paths stay in root | native_files.py:248, sessions.py:153, uploads.py:171 | Finite product | 742 | PROVED | All distinct paths of 0–3 segments from empty, dot, dot-dot, a, .hidden, up, dir, with optional slash prefix. Both up and dir/up link to fixture parent. |
+| 15 | BMFF and RIFF types disjoint | uploads.py:55 | Finite product | 2700 | PROVED | Two container tags × 15 major × 15 compatible brands × six declared sizes. One compatible-brand slot. |
+| 15b | Active markup downloads | server.py:1067 | Finite product | 2 | PROVED | HTML and SVG through save, sniff, metadata and real route disposition. |
+| 16 | Atomic frame visibility and length | browser.py:219, server.py:1095 | Finite product | 8 | PROVED | Four reader boundaries × replace success/failure. Reader checks real response bytes and content-length. |
+| 17 | OTA rotation preserves response identity | ota.py:139, ota.py:163 | Finite product | 8 | PROVED | Rotate after headers or after each of three chunks, with/without Range. Base serves the whole stream for either request. |
+| 18 | Client speed survives daemon round-trip | daemon.py:125, daemon.py:132 | Finite product | 15 | COUNTEREXAMPLE | Five speeds × three fastMode values. Compare canonical client objects. |
+| 19 | Session ID list/deep-link agreement and CLI argument preservation | sessions.py:431, apns.py:140, runner.py:899 | Finite product | 13 | COUNTEREXAMPLE | 13 representative ID strings, including boundaries. Runner is a CLI builder and forwards the argument after --. |
+| 20 | Delivered numeric sequences contiguous from zero | sessions.py:288, sessions.py:395 | Finite product | 49 | COUNTEREXAMPLE | All filtered/visible streams up to length three × every snapshot cut. |
+| 20b | Every visible entry delivered at original index | sessions.py:269, sessions.py:360 | Finite product | 49 | PROVED | Same stream/cut domain as 20. Compares REST plus tail with original visible indexes. |
+| 20c | Catch-up and live broadcast deliver once | server.py:1168, server.py:1220 | Finite product | 6 | COUNTEREXAMPLE | Second subscribe before append, after broadcast, or between pump and broadcast × visible/filtered row. Final visible fence drains the pump. |
+| 21 | Watchdog silence decision | web/src/socketWatchdog.ts:15 | Finite product | 50 | PROVED | Visibility × five tick ages × five message ages. Executes the shipped TypeScript function in Node. |
+| 21b | Visible regular tick disconnects at two missed heartbeats | web/src/socketWatchdog.ts:23 | Finite product | 12 | COUNTEREXAMPLE | Visible ticks at or after 40s silence, with tick delay at most 20s. |
+| 22 | APNs 4096-byte ceiling | apns.py:136 | Finite product | 120 | PROVED | Six Unicode/escape families × five body lengths × four title lengths, with maximum metadata lengths. |
+| 23 | Playbook follows local working hours | web/src/homeState.ts:27 | Finite product | 168 | PROVED | All seven weekdays × 24 hours. |
+| 24 | Quiet-chat tail partitions steps by priority | web/src/quietChat.ts:118 | Finite product | 32 | PROVED | All eight running masks for three steps × four tail sizes. |
+| 25 | Haptic preference defaults on | web/src/haptics.ts:44 | Finite product | 4 | PROVED | Absent, on, off, unrecognized storage values. |
+
+## Minimal witnesses in the audited domains
+
+- **06, duplicate terminal notification.** Start with a finished relay-owned turn and an initialized external watcher. Run `hub → next → poll` with a successful outcome. The hub delivers Done under the stream ID. Installing the next session run replaces the only ownership interval consulted at `server.py:1445`. Polling the still-current daemon list row delivers Done under the earlier turn ID. Suggested fix: retain completed ownership intervals or deduplicate both producers on the same daemon turn identity.
+- **08, stale approval.** Observe turn 1 with approval ID `same` as the baseline. Observe turn 2 with the same pending approval. The phone gets Needs you because `turn_alerts.py:158` treats the changed run ID as a new wait. Associate the pending event with a turn or track its stable identity across that transition.
+- **18, unknown speed.** Input `{"speed":"unknown","fastMode":null}` becomes client speed `unknown`, then daemon speed `standard`. At `daemon.py:135` the writer normalizes unsupported values while the reader preserves them. Define whether unknown speeds should survive and make both directions use that policy.
+- **19, identifier mismatch.** ID `a` appears in the APNs deep link at `apns.py:140` but fails the list parser's minimum length at `sessions.py:474`. The stop command forwards it as one positional argument. This establishes disagreement between local contracts. The daemon's acceptance of short IDs is unknown. Use a shared grammar after establishing its actual ID contract.
+- **20, numeric gap.** With an empty REST snapshot, append a filtered metadata row then a visible assistant row. The first delivered sequence is 1. Both readers count the filtered entry at `sessions.py:302` and `sessions.py:399`. Every visible message still arrives in this example. Document these as source positions or introduce a separate dense delivery counter.
+- **20c, duplicate on reconnect.** An existing pump reads a visible row and pauses before broadcast. A second socket subscribes from 0. Catch-up emits row 0 at `server.py:1174`, then the pump broadcasts row 0 again to the newly registered socket. The final fence row is instrumentation. Track a per-socket delivery watermark under the subscription lock and skip already delivered sequences.
+- **21b, two missed heartbeats.** A visible, on-time tick (`now=60000, lastTickAt=60000, lastMessageAt=20000`) returns false after 40000 ms of silence. The base deliberately requires more than 50000 ms at `web/src/socketWatchdog.ts:23`. Document the grace period or revise the threshold if exactly two 20s heartbeats is the intended contract. The watchdog decision does not itself execute a reconnect.
