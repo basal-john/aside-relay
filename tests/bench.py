@@ -72,7 +72,6 @@ def loopback(root: Path):
     paths = {
         "/trpc/sessions.messages": messages,
         "/trpc/settings.getAll": encode({"mcp": {}, "permission": {}, "memory": {}}),
-        "/trpc/projects.listSkillsForSettings": encode([]),
         "/trpc/models.listSettingsInventory": encode({}),
         "/trpc/accounts.get": encode({"name": "Fixture"}),
         "/trpc/contextAwareness.historyStatus": encode(None),
@@ -84,13 +83,17 @@ def loopback(root: Path):
 
         def do_GET(self):
             route = urlsplit(self.path)
+            status = 200
             if route.path == "/trpc/sessions.listPreviewItems":
                 query = json.loads(parse_qs(route.query)["input"][0])
                 start = query["cursor"]
                 body = encode(previews[start:start + query["limit"]])
+            elif route.path == "/trpc/projects.listSkillsForSettings":
+                status = 404
+                body = b'{"error":{"message":"No procedure found on path projects.listSkillsForSettings"}}'
             else:
                 body = paths.get(route.path, b'{"result":{"data":[]}}')
-            self.send_response(200)
+            self.send_response(status)
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
@@ -172,15 +175,18 @@ async def compare(args, pooled, legacy, fixture_url):
     if not args.live and (len(old_skills) != SKILL_COUNT or old_skills != new_skills
                           or len(entries) != ENTRY_COUNT or before_page["total"] != SESSION_COUNT):
         raise RuntimeError("Fixture counts or skill results differ from the benchmark inputs.")
+    if not args.live and (await old_sessions.load_messages(sid) != await sessions.load_messages(sid)
+                          or await old_workspace.workspace() != await native_workspace.workspace()):
+        raise RuntimeError("The transcript or workspace differs from the baseline on the fixed fixture.")
     print(f"{'Live daemon' if args.live else 'Loopback fixture'} | base={args.base} | samples={n}")
     print(f"Sessions={before_page['total']} transcript entries={len(entries)} disk skills={len(old_skills)}")
     print(f"{'Operation':<34} {'Base p50':>10} {'Base p95':>10} "
           f"{'New p50':>10} {'New p95':>10} {'p50 ratio':>10} {'p95 ratio':>10}")
     print("All latency columns are ms. Cold clears read caches and retains open connections/OS caches.")
 
-    async def compare_read(name, before, after, *, burst=False):
+    async def compare_read(name, before, after, *, burst=False, clear=reset):
         baseline = await measure(before, n)
-        cold = await measure(after, n, reset)
+        cold = await measure(after, n, clear)
         warm = await measure(after, n)
         row(f"{name} cold", baseline, cold)
         row(f"{name} warm", baseline, warm)
@@ -191,7 +197,7 @@ async def compare(args, pooled, legacy, fixture_url):
             before_calls.clear()
             old = await measure(lambda: fan_out(before), n)
             after_calls.clear()
-            new = await measure(lambda: fan_out(after), n, reset)
+            new = await measure(lambda: fan_out(after), n, clear)
             row(f"{name} burst x10 cold", old, new)
             print(f"  Daemon calls per burst: {sum(before_calls.values()) / n:g} -> "
                   f"{sum(after_calls.values()) / n:g}")
@@ -212,15 +218,16 @@ async def compare(args, pooled, legacy, fixture_url):
     async def parse_skills():
         return native_workspace._list_skills_from_disk()
 
-    def clear_disk_skills():
-        native_workspace._disk_skills.clear()
-        native_workspace._skill_inventory.clear()
-
     baseline = await measure(lambda: sync(old_workspace._list_skills_from_disk), n)
-    cold = await measure(parse_skills, n, clear_disk_skills)
+    cold = await measure(parse_skills, n, native_workspace._clear_disk_skills)
     row("Disk skills cold", baseline, cold)
     row("Disk skills warm", baseline, await measure(parse_skills, n))
-    await compare_read("Workspace", old_workspace.workspace, native_workspace.workspace, burst=True)
+    def clear_workspace():
+        reset()
+        native_workspace._clear_disk_skills()
+
+    await compare_read("Workspace", old_workspace.workspace, native_workspace.workspace,
+                       burst=True, clear=clear_workspace)
 
     import config
     from unittest.mock import patch

@@ -39,13 +39,16 @@ class DaemonClient:
         self._pools = {}
 
     async def _open_pool(self, loop):
-        async with httpx.AsyncClient(
+        client = httpx.AsyncClient(
             timeout=45, limits=httpx.Limits(max_connections=32, max_keepalive_connections=16),
-        ) as client:
-            try:
-                yield client, asyncio.Lock()
-            finally:
+        )
+        try:
+            yield client, asyncio.Lock()
+        finally:
+            pool = self._pools.get(loop)
+            if pool is not None and pool[1] is client:
                 del self._pools[loop]
+            await client.aclose()
 
     async def _pool(self):
         """Return the pool owned by this loop, closed by its async generator shutdown."""
@@ -59,7 +62,7 @@ class DaemonClient:
 
     async def aclose(self) -> None:
         """Close the current loop's pool explicitly."""
-        pool = self._pools.get(asyncio.get_running_loop())
+        pool = self._pools.pop(asyncio.get_running_loop(), None)
         if pool is not None:
             await pool[0].aclose()
 

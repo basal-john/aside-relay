@@ -4,8 +4,11 @@ from __future__ import annotations
 import asyncio
 import os
 import re
+import select
 import uuid
+from contextlib import ExitStack
 from pathlib import Path
+from threading import Lock
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import httpx
@@ -59,6 +62,46 @@ _skill_groups = (("user", "user"), ("builtin", "builtin"),
                  ("builtin-site-specific", "builtin/site-specific"))
 _skill_inventory = {}
 _disk_skills = {}
+_skill_snapshot = None
+_disk_skill_lock = Lock()
+
+
+class _SkillTreeWatch:
+    """Track Mac vnode changes synchronously, including writes through symlinks."""
+
+    def __init__(self):
+        self._resources = ExitStack()
+        self._queue = select.kqueue()
+        self._resources.callback(self._queue.close)
+        self._paths = set()
+
+    def add(self, path: Path) -> None:
+        if path in self._paths:
+            return
+        if len(self._paths) >= 1024:
+            raise OSError("Too many skill paths to watch")
+        try:
+            fd = os.open(path, os.O_EVTONLY)
+        except (FileNotFoundError, NotADirectoryError):
+            if path.is_symlink():
+                raise
+            self.add(path.parent)
+            return
+        self._resources.callback(os.close, fd)
+        if path.is_symlink():
+            self.add(path.resolve().parent)
+        self._queue.control([select.kevent(
+            fd, filter=select.KQ_FILTER_VNODE, flags=select.KQ_EV_ADD | select.KQ_EV_CLEAR,
+            fflags=select.KQ_NOTE_WRITE | select.KQ_NOTE_EXTEND | select.KQ_NOTE_ATTRIB
+            | select.KQ_NOTE_DELETE | select.KQ_NOTE_RENAME | select.KQ_NOTE_REVOKE,
+        )], 0, 0)
+        self._paths.add(path)
+
+    def changed(self) -> bool:
+        return bool(self._queue.control(None, 1, 0))
+
+    def close(self) -> None:
+        self._resources.close()
 
 
 def _skills_root() -> Path:
@@ -98,13 +141,53 @@ def _skill_from_file(path: Path, *, group: str, relative: str) -> dict | None:
 
 
 def _list_skills_from_disk() -> list[dict]:
-    global _disk_skills, _skill_inventory
+    global _skill_snapshot
     root = _skills_root()
+    with _disk_skill_lock:
+        if _skill_snapshot is not None:
+            watched_root, watch, skills = _skill_snapshot
+            try:
+                if watched_root == root and not watch.changed():
+                    return skills
+            except OSError:
+                pass
+            _skill_snapshot = None
+            watch.close()
+        if not hasattr(select, "kqueue") or not hasattr(os, "O_EVTONLY"):
+            return _scan_disk_skills(root)
+        try:
+            with ExitStack() as cleanup:
+                watch = _SkillTreeWatch()
+                cleanup.callback(watch.close)
+                watch.add(root.parent)
+                watch.add(root)
+                skills = _scan_disk_skills(root, watch)
+                cleanup.pop_all()
+        except OSError:
+            return _scan_disk_skills(root)
+        _skill_snapshot = root, watch, skills
+        return skills
+
+
+def _clear_disk_skills() -> None:
+    global _skill_snapshot
+    with _disk_skill_lock:
+        if _skill_snapshot is not None:
+            _skill_snapshot[1].close()
+            _skill_snapshot = None
+        _skill_inventory.clear()
+        _disk_skills.clear()
+
+
+def _scan_disk_skills(root: Path, watch: _SkillTreeWatch | None = None) -> list[dict]:
+    global _disk_skills, _skill_inventory
     inventory = {}
     parsed = {}
     skills: list[dict] = []
     for group, directory in _skill_groups:
         parent = root / directory
+        if watch is not None:
+            watch.add(parent)
         try:
             info = parent.stat()
             stamp = info.st_ino, info.st_mtime_ns, info.st_ctime_ns
@@ -119,6 +202,10 @@ def _list_skills_from_disk() -> list[dict]:
             continue
         inventory[parent] = stamp, paths
         for path, relative in paths:
+            if watch is not None:
+                definition = Path(path)
+                watch.add(definition.parent)
+                watch.add(definition)
             try:
                 info = os.stat(path)
             except OSError:

@@ -3,12 +3,13 @@ from tests.backend import support
 
 import asyncio
 import unittest
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
 
 import config
 import native_workspace
+import runner
 import sessions
 from daemon import DaemonClient
 from perf_cache import AsyncCache
@@ -106,6 +107,37 @@ class EventLoopTests(unittest.TestCase):
             self.assertEqual(len(clients), 2)
             self.assertTrue(clients[1].is_closed)
 
+    def test_concurrent_pool_open_and_close_share_one_client(self):
+        created = []
+        closed = []
+
+        class YieldingClient(httpx.AsyncClient):
+            def __init__(self, **options):
+                super().__init__(**options)
+                created.append(self)
+
+            async def __aenter__(self):
+                await asyncio.sleep(0)
+                return await super().__aenter__()
+
+            async def aclose(self):
+                await asyncio.sleep(0)
+                await super().aclose()
+                closed.append(self)
+
+        async def exercise():
+            client = DaemonClient()
+            first, second = await asyncio.gather(client._pool(), client._pool())
+            self.assertIs(first, second)
+            await asyncio.gather(client.aclose(), client.aclose())
+            self.assertEqual(closed, [first[1]])
+            next_pool = await client._pool()
+            self.assertIsNot(first[1], next_pool[1])
+
+        with patch("daemon.httpx.AsyncClient", YieldingClient):
+            asyncio.run(exercise())
+        self.assertEqual(created, closed)
+
 
 class RelayReadCacheTests(support.IsolatedBackendTest):
     def setUp(self):
@@ -113,6 +145,27 @@ class RelayReadCacheTests(support.IsolatedBackendTest):
         self.enterContext(patch.object(config, "ASIDE_USER_DIR", self.root))
         self.enterContext(patch.object(config, "SESSIONS_DIR", self.root / "sessions"))
         self.addCleanup(sessions.invalidate_index)
+        self.addCleanup(native_workspace._clear_disk_skills)
+
+    async def test_runner_registers_a_new_resolved_conversation(self):
+        session_id = support.SESSION_ID
+        path = config.SESSIONS_DIR / f"created_{session_id}"
+        proc = MagicMock(returncode=None)
+
+        async def spawn(_args):
+            path.mkdir(parents=True)
+            return proc, -1
+
+        with patch.object(runner, "list_session_ids", side_effect=[[], [session_id]]), \
+                patch.object(runner, "_spawn", side_effect=spawn), \
+                patch.object(runner, "_stream_log", return_value=str(self.root / "stream.log")), \
+                patch.object(runner, "_drain", new_callable=AsyncMock), \
+                patch.object(runner, "_tail_stream_log", new_callable=AsyncMock), \
+                patch.object(runner, "_orphans", []), patch.object(runner, "_runs", {}), \
+                patch("daemondb.persist"):
+            run = await runner._start_run("Fixture prompt")
+            self.assertIs(runner.get_run(session_id), run)
+            self.assertEqual(sessions.session_dir(session_id), path)
 
     async def test_concurrent_list_pagination_and_mutation_invalidation(self):
         items = [{"id": f"session-{i}", "title": f"Title {i}"} for i in range(201)]
@@ -161,6 +214,46 @@ class RelayReadCacheTests(support.IsolatedBackendTest):
         tail, _ = await sessions.load_messages(support.SESSION_ID, tail=1)
         self.assertEqual(tail[0]["blocks"][0]["text"], "third")
         self.assertEqual(self.native_call.await_count, 2)
+
+    async def test_transcript_cache_respects_a_replaced_loader(self):
+        for text in ("before", "after"):
+            with patch.object(sessions, "_daemon_transcript", new_callable=AsyncMock) as read:
+                read.return_value = [{"role": "assistant", "content": text}]
+                messages, _ = await sessions.load_messages(support.SESSION_ID)
+                self.assertEqual(messages[0]["blocks"][0]["text"], text)
+                read.assert_awaited_once()
+
+    async def test_usage_route_coalesces_a_burst_and_keeps_sequential_reads_fresh(self):
+        release = asyncio.Event()
+        started = asyncio.Event()
+        used = 10
+
+        async def upstream(*_args):
+            started.set()
+            await release.wait()
+            return {
+                "providerId": "claude-code",
+                "state": "active",
+                "usage": {"windows": [{"id": "five_hour", "usedPercent": used, "resetsAt": 1794511799}]},
+            }
+
+        self.native_call.side_effect = upstream
+        with patch("usage_routes._last_good", {}):
+            async with support.api_client() as client:
+                async def read():
+                    response = await client.get("/api/usage", params={"provider": "claude-code"})
+                    self.assertEqual(response.status_code, 200)
+                    return response.json()["windows"][0]["usedPercent"]
+
+                pending = asyncio.gather(*(read() for _ in range(10)))
+                async with asyncio.timeout(2):
+                    await started.wait()
+                    release.set()
+                    self.assertEqual(await pending, [10] * 10)
+                self.native_call.assert_awaited_once()
+                used = 26
+                self.assertEqual(await read(), 26)
+                self.assertEqual(self.native_call.await_count, 2)
 
     async def test_late_unauthorized_response_keeps_an_already_refreshed_token(self):
         client = DaemonClient()
@@ -235,6 +328,32 @@ class RelayReadCacheTests(support.IsolatedBackendTest):
                 self.assertEqual((await native_workspace.workspace())["sections"]["skills"][0]["name"], "two")
                 path.unlink()
                 self.assertEqual((await native_workspace.workspace())["sections"]["skills"], [])
+                write(path, "three")
+                self.assertEqual((await native_workspace.workspace())["sections"]["skills"][0]["name"], "three")
+                renamed = path.parent.with_name("renamed")
+                path.parent.rename(renamed)
+                skills = (await native_workspace.workspace())["sections"]["skills"]
+                self.assertEqual([skill["path"] for skill in skills], [f"{group}/renamed"])
+                (renamed / path.name).unlink()
+                renamed.rmdir()
+                self.assertEqual((await native_workspace.workspace())["sections"]["skills"], [])
+
+    async def test_disk_skills_track_symlink_targets_and_definitions_added_later(self):
+        target = self.root / "external-skill"
+        target.mkdir()
+        skill = self.root / "skills" / "user" / "linked"
+        skill.parent.mkdir(parents=True)
+        skill.symlink_to(target, target_is_directory=True)
+        self.assertEqual(native_workspace._list_skills_from_disk(), [])
+
+        definition = target / "SKILL.md"
+        definition.write_text("---\nname: original\n---\n", encoding="utf-8")
+        self.assertEqual(native_workspace._list_skills_from_disk()[0]["name"], "original")
+
+        replacement = target / "replacement.md"
+        replacement.write_text("---\nname: replacement\n---\n", encoding="utf-8")
+        replacement.replace(definition)
+        self.assertEqual(native_workspace._list_skills_from_disk()[0]["name"], "replacement")
 
     async def _workspace_with_skill_fallback(self, procedure, value, *, mutation=False):
         if procedure == "projects.listSkillsForSettings":

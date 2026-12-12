@@ -58,10 +58,12 @@ def session_dir(session_id: str) -> Path | None:
     return hit if hit and _safe_session_directory(hit) else None
 
 
-def _reindex(stamp) -> None:
+def _reindex(stamp=None) -> None:
     global _dir_index, _dir_index_at, _dir_index_stamp
     idx: dict[str, Path] = {}
     base = config.SESSIONS_DIR
+    if stamp is None:
+        stamp = base, _file_stamp(base)
     if _safe_root(base):
         try:
             with os.scandir(base) as entries:
@@ -344,7 +346,7 @@ async def _daemon_transcript(session_id: str) -> list | None:
 
 def _transcript_key(session_id: str) -> tuple:
     root = config.ASIDE_USER_DIR
-    return (session_id, daemon.call, root, _file_stamp(root / "bayside.sqlite"),
+    return (session_id, daemon.call, daemon.request, _daemon_transcript, root, _file_stamp(root / "bayside.sqlite"),
             _file_stamp(root / "bayside.sqlite-wal"))
 
 
@@ -671,6 +673,7 @@ _index: list[tuple[int, str, int, Path | None]] = []   # (activity_ns, id, size,
 # 커서가 실제값보다 커져 경계 항목이 다음 페이지에 다시 나온다 (실측: 81건 순회에 중복 1건).
 _index_at = 0.0
 _index_stamp = None
+_index_generation = object()
 _meta: dict[str, tuple[int, int, str, str]] = {}       # id -> (mtime_ns, size, title, preview)
 _activity: dict[str, tuple[int, int, int]] = {}  # File metadata invalidates cached message timestamps.
 _TAIL_BYTES = 96 * 1024
@@ -740,14 +743,15 @@ def _scan_index() -> list[tuple[int, str, int, Path | None]]:
 
 
 def _get_index(force: bool = False) -> list[tuple[int, str, int, Path | None]]:
-    global _index, _index_at, _index_stamp
+    global _index, _index_at, _index_stamp, _index_generation
     stamp = config.SESSIONS_DIR, _file_stamp(config.SESSIONS_DIR)
     if force or stamp != _index_stamp or time.time() - _index_at > _INDEX_TTL:
         rows = _scan_index()
         if rows != _index or stamp != _index_stamp:
             _previews.clear()
-        _session_pages.clear()
-        _index = rows
+            _session_pages.clear()
+            _index = rows
+            _index_generation = object()
         _index_stamp = stamp
         _index_at = time.time()
     return _index
@@ -867,8 +871,9 @@ async def list_sessions(client: httpx.AsyncClient, *, limit: int = 30,
     """키셋 페이지네이션. offset 이 아니라 (mtime, id) 로 잘라서,
     페이지를 넘기는 사이에 새 세션이 위에 끼어들어도 항목이 밀리거나 중복되지 않는다."""
     index = _get_index()
+    index_generation = _index_generation
     needle = q.strip() if q and q.strip() else None
-    key = daemon.call, config.SESSIONS_DIR
+    key = daemon.call, daemon.request, _fetch_live, config.SESSIONS_DIR
     all_previews = _previews.get((*key, None), _fetch_live)
     if needle:
         (generation, all_live), (search_generation, live) = await asyncio.gather(
@@ -878,7 +883,7 @@ async def list_sessions(client: httpx.AsyncClient, *, limit: int = 30,
         generation, all_live = await all_previews
         search_generation, live = generation, all_live
     return await _session_pages.get(
-        (generation, search_generation, id(index), limit, cursor, q),
+        (generation, search_generation, index_generation, limit, cursor, q),
         lambda: _list_sessions(index, all_live, live, limit, cursor, q),
     )
 
