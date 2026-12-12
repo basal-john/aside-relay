@@ -2,16 +2,22 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import re
+import select
 import uuid
+from contextlib import ExitStack
 from pathlib import Path
+from threading import Lock
+from time import monotonic
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import httpx
 from fastapi import APIRouter, HTTPException, Query
 
 import config
-from daemon import ACCOUNT_ID, daemon, model_to_daemon
+from daemon import ACCOUNT_ID, daemon, invalidate_reads, model_to_daemon, register_read_cache
+from perf_cache import AsyncCache
 
 
 router = APIRouter(prefix="/api/native/workspace", tags=["native-workspace"])
@@ -51,6 +57,57 @@ SKILL_FRONTMATTER_FIELD = re.compile(
     re.MULTILINE,
 )
 PREFERENCE_WRITE_LOCK = asyncio.Lock()
+_workspace_reads = AsyncCache(ttl=3, maxsize=64)
+register_read_cache(_workspace_reads)
+_skill_groups = (("user", "user"), ("builtin", "builtin"),
+                 ("builtin-site-specific", "builtin/site-specific"))
+_skill_inventory = {}
+_disk_skills = {}
+_skill_snapshot = None
+_skill_watch_retry = (None, 0.0)
+_disk_skill_lock = Lock()
+
+
+class _SkillTreeWatch:
+    """Track Mac vnode changes synchronously, including writes through symlinks."""
+
+    def __init__(self):
+        import resource
+
+        soft_limit, _ = resource.getrlimit(resource.RLIMIT_NOFILE)
+        self._max_paths = 1024 if soft_limit == resource.RLIM_INFINITY else min(1024, soft_limit // 2)
+        self._resources = ExitStack()
+        self._queue = select.kqueue()
+        self._resources.callback(self._queue.close)
+        self._paths = set()
+
+    def add(self, path: Path) -> None:
+        if path in self._paths:
+            return
+        if len(self._paths) >= self._max_paths:
+            raise OSError("Too many skill paths to watch")
+        try:
+            fd = os.open(path, os.O_EVTONLY)
+        except (FileNotFoundError, NotADirectoryError):
+            if path.is_symlink():
+                raise
+            self.add(path.parent)
+            return
+        self._resources.callback(os.close, fd)
+        if path.is_symlink():
+            self.add(path.resolve().parent)
+        self._queue.control([select.kevent(
+            fd, filter=select.KQ_FILTER_VNODE, flags=select.KQ_EV_ADD | select.KQ_EV_CLEAR,
+            fflags=select.KQ_NOTE_WRITE | select.KQ_NOTE_EXTEND | select.KQ_NOTE_ATTRIB
+            | select.KQ_NOTE_DELETE | select.KQ_NOTE_RENAME | select.KQ_NOTE_REVOKE,
+        )], 0, 0)
+        self._paths.add(path)
+
+    def changed(self) -> bool:
+        return bool(self._queue.control(None, 1, 0))
+
+    def close(self) -> None:
+        self._resources.close()
 
 
 def _skills_root() -> Path:
@@ -90,20 +147,91 @@ def _skill_from_file(path: Path, *, group: str, relative: str) -> dict | None:
 
 
 def _list_skills_from_disk() -> list[dict]:
+    global _skill_snapshot, _skill_watch_retry
     root = _skills_root()
-    if not root.is_dir():
-        return []
+    with _disk_skill_lock:
+        if _skill_snapshot is not None:
+            watched_root, watch, skills = _skill_snapshot
+            try:
+                if watched_root == root and not watch.changed():
+                    return skills
+            except OSError:
+                pass
+            _skill_snapshot = None
+            watch.close()
+        if not hasattr(select, "kqueue") or not hasattr(os, "O_EVTONLY"):
+            return _scan_disk_skills(root)
+        retry_root, retry_at = _skill_watch_retry
+        if retry_root == root and monotonic() < retry_at:
+            return _scan_disk_skills(root)
+        try:
+            with ExitStack() as cleanup:
+                watch = _SkillTreeWatch()
+                cleanup.callback(watch.close)
+                watch.add(root.parent)
+                watch.add(root)
+                skills = _scan_disk_skills(root, watch)
+                cleanup.pop_all()
+        except OSError:
+            _skill_watch_retry = (root, monotonic() + 30)
+            return _scan_disk_skills(root)
+        _skill_snapshot = root, watch, skills
+        return skills
+
+
+def _clear_disk_skills() -> None:
+    global _skill_snapshot, _skill_watch_retry
+    with _disk_skill_lock:
+        if _skill_snapshot is not None:
+            _skill_snapshot[1].close()
+            _skill_snapshot = None
+        _skill_watch_retry = (None, 0.0)
+        _skill_inventory.clear()
+        _disk_skills.clear()
+
+
+def _scan_disk_skills(root: Path, watch: _SkillTreeWatch | None = None) -> list[dict]:
+    global _disk_skills, _skill_inventory
+    inventory = {}
+    parsed = {}
     skills: list[dict] = []
-    for group, pattern in (
-        ("user", "user/*/SKILL.md"),
-        ("builtin", "builtin/*/SKILL.md"),
-        ("builtin-site-specific", "builtin/site-specific/*/SKILL.md"),
-    ):
-        for path in sorted(root.glob(pattern)):
-            relative = str(path.parent.relative_to(root))
-            skill = _skill_from_file(path, group=group, relative=relative)
-            if skill:
+    for group, directory in _skill_groups:
+        parent = root / directory
+        if watch is not None:
+            watch.add(parent)
+        try:
+            info = parent.stat()
+            stamp = info.st_ino, info.st_mtime_ns, info.st_ctime_ns
+            previous = _skill_inventory.get(parent)
+            if previous is not None and previous[0] == stamp:
+                paths = previous[1]
+            else:
+                with os.scandir(parent) as entries:
+                    paths = [(os.path.join(entry.path, "SKILL.md"), f"{directory}/{entry.name}")
+                             for entry in sorted(entries, key=lambda entry: entry.name)]
+        except OSError:
+            continue
+        inventory[parent] = stamp, paths
+        for path, relative in paths:
+            if watch is not None:
+                definition = Path(path)
+                watch.add(definition.parent)
+                watch.add(definition)
+            try:
+                info = os.stat(path)
+            except OSError:
+                continue
+            signature = info.st_ino, info.st_mtime_ns, info.st_ctime_ns, info.st_size
+            hit = _disk_skills.get(path)
+            if hit is None or hit[0] != signature:
+                skill = _skill_from_file(Path(path), group=group, relative=relative)
+            else:
+                skill = hit[1]
+            if skill is not None:
+                parsed[path] = signature, skill
                 skills.append(skill)
+    _skill_inventory = inventory
+    _disk_skills = parsed
     return skills
 
 
@@ -130,7 +258,7 @@ def _read_skill_file_from_disk(definition_path: str) -> dict | None:
     }
 
 
-async def _list_skills_for_settings(project_id: str | None = None) -> list[dict]:
+async def _daemon_skills(project_id: str | None) -> list[dict] | None:
     try:
         skills = await _call("projects.listSkillsForSettings", {"projectId": project_id})
         if isinstance(skills, list):
@@ -138,7 +266,14 @@ async def _list_skills_for_settings(project_id: str | None = None) -> list[dict]
     except HTTPException as exc:
         if exc.status_code != 501:
             raise
-    return _list_skills_from_disk()
+    return None
+
+
+async def _list_skills_for_settings(project_id: str | None = None) -> list[dict]:
+    skills = await _workspace_reads.get(
+        (_call, daemon.call, "skills", project_id), lambda: _daemon_skills(project_id),
+    )
+    return _list_skills_from_disk() if skills is None else skills
 
 
 async def _read_skill_definition(project_id: str | None, definition_path: str) -> dict:
@@ -221,6 +356,9 @@ async def _call(procedure: str, value: dict | None = None, *, mutation: bool = F
         raise HTTPException(502, "Aside could not complete this request.") from exc
     except (ConnectionError, httpx.HTTPError, KeyError, TimeoutError) as exc:
         raise HTTPException(503, "Aside is unavailable.") from exc
+    finally:
+        if mutation:
+            invalidate_reads()
 
 
 async def _settings() -> dict:
@@ -236,6 +374,16 @@ def _project_id(value: object) -> str:
 
 @router.get("")
 async def workspace():
+    response = await _workspace_reads.get(
+        (_call, daemon.call, "workspace"), _load_workspace,
+        cache_if=lambda response: response["available"],
+    )
+    if response["available"] and not response["capabilities"]["skillCustomization"]:
+        return {**response, "sections": {**response["sections"], "skills": _list_skills_from_disk()}}
+    return response
+
+
+async def _load_workspace():
     procedures = {
         "projects": ("projects.list", {}),
         "routines": ("routines.list", {}),
@@ -259,7 +407,7 @@ async def workspace():
     loaded = dict(zip(keys, results[1:], strict=True))
     daemon_skills = not isinstance(loaded["skills"], Exception)
     if not daemon_skills:
-        loaded["skills"] = _list_skills_from_disk()
+        loaded["skills"] = []
 
     def result(name: str, fallback):
         value = loaded[name]
@@ -312,7 +460,9 @@ async def workspace():
 
 @router.get("/projects")
 async def list_projects():
-    return await _call("projects.list")
+    return await _workspace_reads.get(
+        (_call, daemon.call, "projects"), lambda: _call("projects.list"),
+    )
 
 
 @router.post("/projects")
@@ -602,7 +752,9 @@ async def skill_catalog(project_id: str | None = Query(default=None)):
 
 
 async def _skill(skill_path: str, project_id: str | None) -> dict:
-    skills = await _list_skills_for_settings(project_id)
+    skills = await _daemon_skills(project_id)
+    if skills is None:
+        skills = _list_skills_from_disk()
     skill = next((item for item in skills if item.get("path") == skill_path), None)
     if not isinstance(skill, dict):
         raise HTTPException(404, "Skill not found.")

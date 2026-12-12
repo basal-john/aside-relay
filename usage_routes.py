@@ -11,6 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException
 
 import usage
 from daemon import ACCOUNT_ID, daemon
+from perf_cache import AsyncCache
 
 log = logging.getLogger("aside-relay")
 router = APIRouter()
@@ -20,6 +21,7 @@ router = APIRouter()
 _CACHE_TTL_SECONDS = 30 * 60
 _last_good: dict[str, tuple[float, dict]] = {}
 _BB_BIN = shutil.which("bb") or "/opt/homebrew/bin/bb"
+_usage_flights = AsyncCache(ttl=0, maxsize=16)
 
 
 def attach(auth_dependency):
@@ -31,34 +33,35 @@ def attach(auth_dependency):
         provider_id = provider.strip() if isinstance(provider, str) else ""
         if not usage.supports_usage(provider_id):
             return {"providerId": provider_id or None, "state": None, "windows": []}
-        try:
-            payload = await daemon.call("models.getSubscriptionUsage", {
-                "accountId": ACCOUNT_ID, "providerId": provider_id,
-            })
-            result = usage.normalize_usage(payload if isinstance(payload, dict) else None)
-        except Exception:
-            log.exception("subscription usage failed")
-            cached = _cached(provider_id)
-            if cached is not None:
-                return cached
-            fallback = await _bb_fallback(provider_id)
-            if fallback is not None:
-                _remember(provider_id, fallback)
-                return fallback
-            raise HTTPException(502, "Could not load usage.")
-        if result["windows"]:
-            _remember(provider_id, result)
-            return result
-        cached = _cached(provider_id)
-        if cached is not None:
-            return cached
-        fallback = await _bb_fallback(provider_id)
-        if fallback is not None:
-            _remember(provider_id, fallback)
-            return fallback
-        return result
+        return await _usage_flights.get(
+            (daemon.call, provider_id), lambda: _load_usage(provider_id),
+        )
 
     return router
+
+
+async def _load_usage(provider_id: str) -> dict:
+    try:
+        payload = await daemon.call("models.getSubscriptionUsage", {
+            "accountId": ACCOUNT_ID, "providerId": provider_id,
+        })
+        result = usage.normalize_usage(payload if isinstance(payload, dict) else None)
+    except Exception:
+        log.exception("subscription usage failed")
+        result = None
+    if result is not None and result["windows"]:
+        _remember(provider_id, result)
+        return result
+    cached = _cached(provider_id)
+    if cached is not None:
+        return cached
+    fallback = await _bb_fallback(provider_id)
+    if fallback is not None:
+        _remember(provider_id, fallback)
+        return fallback
+    if result is None:
+        raise HTTPException(502, "Could not load usage.")
+    return result
 
 
 def _remember(provider_id: str, payload: dict) -> None:

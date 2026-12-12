@@ -15,6 +15,7 @@ import logging
 import math
 import os
 import re
+import stat
 import time
 from datetime import datetime
 from pathlib import Path
@@ -25,36 +26,55 @@ import httpx
 
 import config
 import uploads
-from daemon import ACCOUNT_ID, daemon
+from daemon import ACCOUNT_ID, daemon, register_read_cache
+from perf_cache import AsyncCache
 
 log = logging.getLogger("aside-relay.sessions")
 
 _dir_index: dict[str, Path] = {}
 _dir_index_at: float = 0.0
+_dir_index_stamp = None
+_previews = AsyncCache(ttl=4, maxsize=16)
+_session_pages = AsyncCache(ttl=4, maxsize=64)
+_transcripts = AsyncCache(ttl=2, maxsize=24)
+_normalized_transcripts = AsyncCache(ttl=2, maxsize=24)
+for _read_cache in (_previews, _session_pages, _transcripts, _normalized_transcripts):
+    register_read_cache(_read_cache)
+
+
+def _file_stamp(path):
+    try:
+        info = os.stat(path, follow_symlinks=False)
+    except OSError:
+        return None
+    return info.st_ino, info.st_mtime_ns, info.st_ctime_ns, info.st_size
 
 # --------------------------------------------------------------------- 디렉토리
 def session_dir(session_id: str) -> Path | None:
-    global _dir_index, _dir_index_at
-    hit = _dir_index.get(session_id)
-    if hit:
-        if _safe_session_directory(hit):
-            return hit
-        _dir_index.pop(session_id, None)
-    if time.time() - _dir_index_at > 2.0:
-        _reindex()
+    stamp = config.SESSIONS_DIR, _file_stamp(config.SESSIONS_DIR)
+    if stamp != _dir_index_stamp or not _dir_index_at:
+        _reindex(stamp)
     hit = _dir_index.get(session_id)
     return hit if hit and _safe_session_directory(hit) else None
 
 
-def _reindex() -> None:
-    global _dir_index, _dir_index_at
+def _reindex(stamp=None) -> None:
+    global _dir_index, _dir_index_at, _dir_index_stamp
     idx: dict[str, Path] = {}
-    if _safe_root(config.SESSIONS_DIR):
-        for p in config.SESSIONS_DIR.iterdir():
-            if _safe_session_directory(p) and "_" in p.name:
-                idx[p.name.split("_", 1)[1]] = p
+    base = config.SESSIONS_DIR
+    if stamp is None:
+        stamp = base, _file_stamp(base)
+    if _safe_root(base):
+        try:
+            with os.scandir(base) as entries:
+                for entry in entries:
+                    if "_" in entry.name and entry.is_dir(follow_symlinks=False):
+                        idx[entry.name.split("_", 1)[1]] = Path(entry.path)
+        except OSError:
+            return
     _dir_index = idx
     _dir_index_at = time.time()
+    _dir_index_stamp = stamp
 
 
 def snapshot_dirs() -> set[str]:
@@ -145,6 +165,8 @@ _UPLOAD_PATH_RE = re.compile(
 
 
 def rewrite_local_paths(text: str) -> str:
+    if "/Users/" not in text or "/.aside/u/" not in text:
+        return text
     text = _LOCAL_PATH_RE.sub(
         lambda m: f"/api/sessions/{m.group('dir').split('_', 1)[-1]}/file/{m.group('rel')}", text)
     return _UPLOAD_PATH_RE.sub(lambda m: f"/api/upload/{m.group('fid')}", text)
@@ -322,13 +344,24 @@ async def _daemon_transcript(session_id: str) -> list | None:
     return data if isinstance(data, list) else None
 
 
+def _transcript_key(session_id: str) -> tuple:
+    root = config.ASIDE_USER_DIR
+    return (session_id, daemon.call, daemon.request, _daemon_transcript, root, _file_stamp(root / "bayside.sqlite"),
+            _file_stamp(root / "bayside.sqlite-wal"))
+
+
+def _invalidate_transcript(session_id: str) -> None:
+    for cache in (_transcripts, _normalized_transcripts):
+        cache.invalidate_prefix((session_id,))
+
+
 def _normalize_entries(entries: list, start: int = 0) -> list[dict]:
     out: list[dict] = []
     for seq in range(start, len(entries)):
         obj = entries[seq]
         if isinstance(obj, dict):
             m = normalize(obj, seq)
-            if m:
+            if m is not None:
                 out.append(m)
     return out
 
@@ -337,8 +370,29 @@ async def load_messages(session_id: str, *, tail: int | None = None) -> tuple[li
     """Read from messages.jsonl when it exists, otherwise from the daemon transcript."""
     if _has_jsonl(session_id):
         return await asyncio.to_thread(read_messages, session_id, tail=tail)
-    entries = await _daemon_transcript(session_id)
-    msgs = _normalize_entries(entries) if entries else []
+    import runner
+
+    run = runner.get_run(session_id)
+    if run is not None and run.running:
+        _invalidate_transcript(session_id)
+        entries = await _daemon_transcript(session_id)
+        msgs = _normalize_entries(entries) if entries else []
+    else:
+        key = _transcript_key(session_id)
+
+        async def load():
+            entries = await _daemon_transcript(session_id)
+            return (object(), entries) if entries is not None else None
+
+        snapshot = await _transcripts.get(key, load, cache_if=lambda value: value is not None)
+        if snapshot is None:
+            return [], 0
+        generation, entries = snapshot
+
+        async def normalize_snapshot():
+            return _normalize_entries(entries)
+
+        msgs = await _normalized_transcripts.get((*key, generation), normalize_snapshot)
     if tail:
         msgs = msgs[-tail:]
     return msgs, 0
@@ -349,6 +403,8 @@ async def _tail_daemon(session_id: str, start_seq: int) -> AsyncIterator[dict]:
     while True:
         entries = await _daemon_transcript(session_id)
         if entries is not None:
+            if len(entries) != cursor:
+                _invalidate_transcript(session_id)
             if len(entries) < cursor:
                 cursor = len(entries)
             for m in _normalize_entries(entries, cursor):
@@ -616,11 +672,14 @@ _index: list[tuple[int, str, int, Path | None]] = []   # (activity_ns, id, size,
 # mtime 은 정수 나노초로 둔다. float 초를 문자열 커서로 왕복시키면 반올림 때문에
 # 커서가 실제값보다 커져 경계 항목이 다음 페이지에 다시 나온다 (실측: 81건 순회에 중복 1건).
 _index_at = 0.0
+_index_stamp = None
+_index_generation = object()
 _meta: dict[str, tuple[int, int, str, str]] = {}       # id -> (mtime_ns, size, title, preview)
 _activity: dict[str, tuple[int, int, int]] = {}  # File metadata invalidates cached message timestamps.
 _TAIL_BYTES = 96 * 1024
 
 _ATT_BLOCK = re.compile(r"^\[첨부 (?:이미지|파일)\]\n(?:- .*\n)+위 (?:이미지|파일)을?를?[^\n]*\n\n?")
+_WHITESPACE = re.compile(r"\s+")
 
 
 def _last_message_ns(path: Path, size: int) -> int:
@@ -660,15 +719,13 @@ def _scan_index() -> list[tuple[int, str, int, Path | None]]:
             if "_" not in e.name:
                 continue
             try:
+                if not e.is_dir(follow_symlinks=False):
+                    continue
                 path = Path(e.path)
-                if e.is_symlink() or not _safe_session_directory(path):
+                file = path / "messages.jsonl"
+                st = file.lstat()
+                if not stat.S_ISREG(st.st_mode):
                     continue
-                candidate = path / "messages.jsonl"
-                if candidate.is_symlink():
-                    continue
-                file = candidate.resolve(strict=True)
-                file.relative_to(path.resolve(strict=True))
-                st = file.stat()
                 sid = e.name.split("_", 1)[1]
                 cached = _activity.get(sid)
                 if cached and cached[:2] == (st.st_mtime_ns, st.st_size):
@@ -686,9 +743,16 @@ def _scan_index() -> list[tuple[int, str, int, Path | None]]:
 
 
 def _get_index(force: bool = False) -> list[tuple[int, str, int, Path | None]]:
-    global _index, _index_at
-    if force or time.time() - _index_at > _INDEX_TTL:
-        _index = _scan_index()
+    global _index, _index_at, _index_stamp, _index_generation
+    stamp = config.SESSIONS_DIR, _file_stamp(config.SESSIONS_DIR)
+    if force or stamp != _index_stamp or time.time() - _index_at > _INDEX_TTL:
+        rows = _scan_index()
+        if rows != _index or stamp != _index_stamp:
+            _previews.clear()
+            _session_pages.clear()
+            _index = rows
+            _index_generation = object()
+        _index_stamp = stamp
         _index_at = time.time()
     return _index
 
@@ -701,11 +765,13 @@ def invalidate_index() -> None:
     _dir_index.clear()
     _dir_index_at = 0.0
     _status_cache = (0.0, {})
+    for cache in (_previews, _session_pages, _transcripts, _normalized_transcripts):
+        cache.clear()
 
 
 def _clean(t: str) -> str:
     t = _ATT_BLOCK.sub("", t or "")
-    return re.sub(r"\s+", " ", t).strip()
+    return _WHITESPACE.sub(" ", t).strip()
 
 
 def _head_user_text(f: str, lines: int = 10) -> str:
@@ -804,26 +870,45 @@ async def list_sessions(client: httpx.AsyncClient, *, limit: int = 30,
                         cursor: str | None = None, q: str | None = None) -> dict:
     """키셋 페이지네이션. offset 이 아니라 (mtime, id) 로 잘라서,
     페이지를 넘기는 사이에 새 세션이 위에 끼어들어도 항목이 밀리거나 중복되지 않는다."""
-    async def fetch_live(search_query: str | None = None) -> dict[str, dict]:
-        result: dict[str, dict] = {}
-        page_size = 200
-        while True:
-            value = {
-                "accountId": ACCOUNT_ID, "limit": page_size, "cursor": len(result),
-                "order": "desc", "parent": "root", "archived": "exclude",
-                "ephemeral": "exclude", "routines": "exclude", "coders": "exclude",
-            }
-            if search_query:
-                value["q"] = search_query
-            page = await daemon.call("sessions.listPreviewItems", value)
-            result.update({item["id"]: item for item in page})
-            if len(page) < page_size:
-                return result
-
-    all_live = await fetch_live()
+    index = _get_index()
+    index_generation = _index_generation
     needle = q.strip() if q and q.strip() else None
-    live = await fetch_live(needle) if needle else all_live
-    rows = [row for row in _get_index() if row[1] in live]
+    key = daemon.call, daemon.request, _fetch_live, config.SESSIONS_DIR
+    all_previews = _previews.get((*key, None), _fetch_live)
+    if needle:
+        (generation, all_live), (search_generation, live) = await asyncio.gather(
+            all_previews, _previews.get((*key, needle), lambda: _fetch_live(needle)),
+        )
+    else:
+        generation, all_live = await all_previews
+        search_generation, live = generation, all_live
+    return await _session_pages.get(
+        (generation, search_generation, index_generation, limit, cursor, q),
+        lambda: _list_sessions(index, all_live, live, limit, cursor, q),
+    )
+
+
+async def _fetch_live(search_query: str | None = None) -> tuple[object, dict[str, dict]]:
+    result: dict[str, dict] = {}
+    page_size = 200
+    cursor = 0
+    while True:
+        value = {
+            "accountId": ACCOUNT_ID, "limit": page_size, "cursor": cursor,
+            "order": "desc", "parent": "root", "archived": "exclude",
+            "ephemeral": "exclude", "routines": "exclude", "coders": "exclude",
+        }
+        if search_query:
+            value["q"] = search_query
+        page = await daemon.call("sessions.listPreviewItems", value)
+        result.update((item["id"], item) for item in page)
+        if len(page) < page_size:
+            return object(), result
+        cursor += len(page)
+
+
+async def _list_sessions(index, all_live, live, limit: int, cursor: str | None, q: str | None) -> dict:
+    rows = [row for row in index if row[1] in live]
     pins = {session_id for session_id, item in all_live.items() if item.get("pinned")}
 
     def sort_key(row):
@@ -831,11 +916,9 @@ async def list_sessions(client: httpx.AsyncClient, *, limit: int = 30,
 
     # 방금 시작해 messages.jsonl 이 아직 없는 세션은 디스크에 안 보인다 → recents 로 메운다.
     known = {r[1] for r in rows}
-    ghosts = [(_epoch_ns(s.get("updatedAt")), sid, 0, None)
-              for sid, s in live.items() if sid not in known and not s.get("ephemeral")]
-    if ghosts:
-        rows = sorted(rows + ghosts, key=lambda r: (-r[0], r[1]))
-    rows = sorted(rows, key=sort_key)
+    rows.extend((_epoch_ns(s.get("updatedAt")), sid, 0, None)
+                for sid, s in live.items() if sid not in known and not s.get("ephemeral"))
+    rows.sort(key=sort_key)
 
     total = len(all_live)
     matched = len(rows)
