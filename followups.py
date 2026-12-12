@@ -670,7 +670,6 @@ class FollowupQueue:
                 return
             if should_retry:
                 item["status"] = "queued"
-                self._save()
             elif is_started:
                 self._finish_item(session_id, state, item, item_id)
             else:

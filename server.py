@@ -88,16 +88,20 @@ def _gzip_encoding(headers: Headers) -> bytes:
     weights = {}
     for field in headers.getlist("accept-encoding"):
         for item in field.split(","):
-            coding, _, parameter = item.lower().partition(";")
+            coding, *parameters = item.lower().split(";")
             weight = 1.0
-            if parameter:
-                key, _, value = parameter.strip().partition("=")
+            for parameter in parameters:
+                key, _, value = parameter.partition("=")
+                if key.strip() != "q":
+                    continue
                 try:
-                    weight = float(value) if key == "q" else 0.0
+                    weight = float(value)
                 except ValueError:
                     weight = 0.0
+                break
             weights[coding.strip()] = weight
-    return b"gzip" if 0 < weights.get("gzip", weights.get("*", 0)) <= 1 else b"identity"
+    weight = weights.get("gzip", weights.get("x-gzip", weights.get("*", 0)))
+    return b"gzip" if 0 < weight <= 1 else b"identity"
 
 
 class ReadResponseGZip:
