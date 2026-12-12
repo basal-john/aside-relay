@@ -1,4 +1,5 @@
 """Finite models with immutable, hashable states and deterministic action labels."""
+
 from collections import deque
 
 
@@ -8,8 +9,16 @@ def check_state_machine(name, initial_states, actions, invariant, max_states=100
         raise ValueError("max_states must be positive")
     parents = {}
     queue = deque()
-    report = dict(name=name, method="BFS", complete=False, states_explored=0,
-                  transitions_explored=0, max_depth=0, counterexamples=0, trace=None)
+    report = dict(
+        name=name,
+        method="BFS",
+        complete=False,
+        states_explored=0,
+        transitions_explored=0,
+        max_depth=0,
+        counterexamples=0,
+        trace=None,
+    )
     truncated = False
 
     def discover(state, parent, depth):
@@ -59,11 +68,17 @@ def check_exhaustive_domain(name, domain_iter, predicate):
             failures += 1
     if not count:
         raise ValueError("empty domain")
-    return dict(name=name, method="domain", inputs_checked=count, complete=True,
-                counterexamples=failures, trace=trace, verdict="COUNTEREXAMPLE" if failures else "PROVED")
+    return dict(
+        name=name,
+        method="domain",
+        inputs_checked=count,
+        complete=True,
+        counterexamples=failures,
+        trace=trace,
+        verdict="COUNTEREXAMPLE" if failures else "PROVED",
+    )
 
 
 def seeded_defect():
-    edges = {"start": [("detour", "middle"), ("shortcut", "bad")],
-             "middle": [("finish", "bad")], "bad": []}
+    edges = {"start": [("detour", "middle"), ("shortcut", "bad")], "middle": [("finish", "bad")], "bad": []}
     return check_state_machine("seed", ["start"], edges.__getitem__, lambda state: state != "bad")
