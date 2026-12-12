@@ -140,14 +140,20 @@ class PropertyRegressionTests(support.IsolatedBackendTest):
         def replay():
             observed = []
 
+            def assert_small(fails, depth):
+                if depth:
+                    return assert_small(fails, depth - 1)
+                self.assertFalse(fails, "original assertion")
+
             def property_under_test(values):
                 fails = any(value >= 17 for value in values)
                 if fails:
                     observed.append(values.copy())
                 initially_empty = not values
+                depth = max(values, default=0) // 100
                 values.clear()
                 self.assertFalse(initially_empty, "different assertion")
-                self.assertFalse(fails, "original assertion")
+                assert_small(fails, depth)
 
             with patch.dict(os.environ, {"PBT_SEED": "shrink-proof"}):
                 with self.assertRaises(PropertyFailure) as result:

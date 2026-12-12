@@ -189,11 +189,13 @@ async def _async_failure(prop, examples):
 
 def _failure_site(error):
     trace = error.__traceback__
-    frames = []
-    while trace is not None:
-        frames.append((trace.tb_frame.f_code, trace.tb_lineno))
+    if trace is None:
+        return type(error), None, None
+    trace = trace.tb_next or trace
+    entry = trace.tb_frame.f_code, trace.tb_lineno
+    while trace.tb_next is not None:
         trace = trace.tb_next
-    return type(error), frames
+    return type(error), entry, (trace.tb_frame.f_code, trace.tb_lineno)
 
 
 def _shrink(examples, failure, max_shrinks):

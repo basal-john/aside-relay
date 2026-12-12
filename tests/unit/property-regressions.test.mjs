@@ -1106,8 +1106,9 @@ property('Mermaid source remains selected while more of the response streams', [
       assert.match(container.textContent, new RegExp(suffix))
       if (copy) {
         clip.length = 0
-        await act(() => container.querySelector('[aria-label="Copy"]').click())
+        await act(async () => container.querySelector('[aria-label="Copy"]').click())
         assert.deepEqual(clip.map(value => value.trimEnd()), [source])
+        assert.ok(container.querySelector('[aria-label="Copied"]'))
       }
       await act(() => button('Diagram').click())
       assert.ok(container.querySelector('[aria-label="Diagram"] svg'))
