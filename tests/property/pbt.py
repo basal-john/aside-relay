@@ -1,6 +1,8 @@
 """Small deterministic property runner. Generators carry their own shrink trees."""
 
+from copy import deepcopy
 from dataclasses import dataclass
+import inspect
 import math
 import os
 import random
@@ -23,14 +25,18 @@ class Generator:
         return Generator(lambda rng: self.draw(rng).map(transform))
 
 
-def _number(value, target, midpoint):
+def _number(value, target, midpoint, simplify=None):
     def children():
         if target == value:
             return
-        yield _number(target, target, midpoint)
+        yield _number(target, target, midpoint, simplify)
+        if simplify is not None:
+            simpler = simplify(value)
+            if min(target, value) < simpler < max(target, value):
+                yield _number(simpler, target, midpoint, simplify)
         candidate = target
         while (next_value := midpoint(candidate, value)) not in (candidate, value):
-            yield _number(next_value, target, midpoint)
+            yield _number(next_value, target, midpoint, simplify)
             candidate = next_value
 
     return Example(value, children)
@@ -51,7 +57,7 @@ def floats(low=-1000.0, high=1000.0):
     if not (math.isfinite(high - low) and low <= high):
         raise ValueError("expected an ordered, finite float range")
     target = min(high, max(low, 0.0))
-    return Generator(lambda rng: _number(rng.uniform(low, high), target, lambda a, b: a + (b - a) / 2))
+    return Generator(lambda rng: _number(rng.uniform(low, high), target, lambda a, b: a + (b - a) / 2, lambda x: float(math.trunc(x))))
 
 
 def sampled_from(values):
@@ -160,7 +166,12 @@ def _seed(name):
 
 def _failure(prop, examples):
     try:
-        if prop(*examples.value) is False:
+        result = prop(*deepcopy(examples.value))
+        if inspect.isawaitable(result):
+            if inspect.iscoroutine(result):
+                result.close()
+            raise TypeError("awaitable property requires forall_async")
+        if result is False:
             return AssertionError("property returned False")
     except Exception as error:
         return error
@@ -169,33 +180,46 @@ def _failure(prop, examples):
 
 async def _async_failure(prop, examples):
     try:
-        if await prop(*examples.value) is False:
+        if await prop(*deepcopy(examples.value)) is False:
             return AssertionError("property returned False")
     except Exception as error:
         return error
     return None
 
 
-def _shrink(examples, failure):
-    """Descend until no immediate valid shrink preserves the failure."""
+def _failure_site(error):
+    trace = error.__traceback__
+    frames = []
+    while trace is not None:
+        frames.append((trace.tb_frame.f_code, trace.tb_lineno))
+        trace = trace.tb_next
+    return type(error), frames
+
+
+def _shrink(examples, failure, max_shrinks):
+    """Descend until a local minimum or the probe budget is reached."""
+    site = _failure_site(failure)
     while True:
         for candidate in examples.children():
+            if max_shrinks <= 0:
+                return examples, failure
+            max_shrinks -= 1
             error = yield candidate
-            if error is not None and type(error) is type(failure):
+            if error is not None and _failure_site(error) == site:
                 examples, failure = candidate, error
                 break
         else:
             return examples, failure
 
 
-def forall(name, generators, prop, cases=100):
+def forall(name, generators, prop, cases=100, *, max_shrinks=1000):
     seed, rng = _seed(name)
     generator = _tuple(*generators)
     for case in range(1, cases + 1):
         examples = generator.draw(rng)
         failure = _failure(prop, examples)
         if failure is not None:
-            shrinker = _shrink(examples, failure)
+            shrinker = _shrink(examples, failure, max_shrinks)
             try:
                 candidate = next(shrinker)
                 while True:
@@ -206,14 +230,14 @@ def forall(name, generators, prop, cases=100):
     return cases
 
 
-async def forall_async(name, generators, prop, cases=100):
+async def forall_async(name, generators, prop, cases=100, *, max_shrinks=1000):
     seed, rng = _seed(name)
     generator = _tuple(*generators)
     for case in range(1, cases + 1):
         examples = generator.draw(rng)
         failure = await _async_failure(prop, examples)
         if failure is not None:
-            shrinker = _shrink(examples, failure)
+            shrinker = _shrink(examples, failure, max_shrinks)
             try:
                 candidate = next(shrinker)
                 while True:

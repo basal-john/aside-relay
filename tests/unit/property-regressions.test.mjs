@@ -8,7 +8,10 @@ import { JSDOM } from 'jsdom'
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { renderToStaticMarkup } from 'react-dom/server'
+import { VirtuosoMockContext } from 'react-virtuoso'
 import { build } from 'vite'
+import react from '@vitejs/plugin-react'
+import stylex from '@stylexjs/unplugin'
 import { bools, dicts, floats, forall, ints, lists, one_of, PropertyFailure, sampled_from, session_ids, text, urls } from '../property/pbt.mjs'
 import { dismissBootScreen } from '../../web/src/boot.ts'
 import { browserScrollDelta, escapeTabField, getBrowserKey, getBrowserStreamUrl, getWebsiteUrl, isTabResponse, parseBrowserLibrary } from '../../web/src/browser.ts'
@@ -17,13 +20,13 @@ import { describeDraft, parseDraft } from '../../web/src/drafts.ts'
 import { formatRequestError } from '../../web/src/errors.ts'
 import { isIos, loadHaptics } from '../../web/src/haptics.ts'
 import { liveAndReady, promptTitle } from '../../web/src/homeState.ts'
-import { committedQuietFeed, extractFileDiff, parseReasoningHeadline, shortDiffDir, splitTail } from '../../web/src/quietChat.ts'
+import { committedQuietFeed, extractFileDiff, formatToolTarget, parseLiveTools, parseReasoningHeadline, shortDiffDir, splitReasoningSections, splitTail } from '../../web/src/quietChat.ts'
 import { parseChatMessage, parseMessagesResponse, parseModelConfig, parseSessionsResponse, parseUploadAttachment, parseUsage } from '../../web/src/responses.ts'
 import { sessionFileUrl } from '../../web/src/sessionFileUrl.ts'
 import { skillReference, slashQueryAt } from '../../web/src/slashCommands.ts'
 import { isSocketSilent } from '../../web/src/socketWatchdog.ts'
 import { swipeVisibility } from '../../web/src/swipeState.ts'
-import { applyTheme, loadAppearance } from '../../web/src/theme.ts'
+import { applyTheme, loadAppearance, THEME_PRESETS } from '../../web/src/theme.ts'
 import { useAutoRefresh } from '../../web/src/useAutoRefresh.ts'
 import { dailyBudget, elapsedPercent, paceLabel } from '../../web/src/usageMetrics.ts'
 import { visualDocument, visualTheme } from '../../web/src/visual.ts'
@@ -50,6 +53,9 @@ async function buildComponents() {
     'chat.ts': 'useChat',
     'ModelPicker.tsx': 'useModelSelection',
     'ContextPicker.tsx': 'ContextPicker',
+    'Artifacts.tsx': 'Artifacts',
+    'BrowserPanel.tsx': 'BrowserPanel',
+    'Sidebar.tsx': 'Sidebar',
     'QueuedMessages.tsx': 'QueuedBubble',
     'Messages.tsx': 'Messages',
   }
@@ -58,20 +64,23 @@ async function buildComponents() {
     return 'export { ' + names + ' } from ' + JSON.stringify(path)
   }).join('\n')
   const [bundle] = await build({
+    configFile: false,
+    root: fileURLToPath(new URL('../../web/', import.meta.url)),
     logLevel: 'silent',
-    plugins: [{
+    plugins: [stylex.vite({ useCSSLayers: true }), react(), {
       name: 'relay-property-components',
       resolveId: id => id === viteEntry ? '\0' + viteEntry : undefined,
       load: id => id === '\0' + viteEntry ? entrySource : undefined,
     }],
     build: {
       write: false,
+      minify: false,
       lib: { entry: viteEntry, formats: ['es'], fileName: 'relay-property-components' },
       rolldownOptions: { external: id => !id.startsWith('.') && !id.startsWith('/') && !id.startsWith('\0') },
     },
   })
   const { code } = bundle.output.find(asset => asset.type === 'chunk' && asset.isEntry)
-  const moduleUrl = 'data:text/javascript;base64,' + Buffer.from(code).toString('base64')
+  const moduleUrl = 'data:text/javascript;base64,' + Buffer.from(code + '\n//# sourceURL=relay-property-components.mjs').toString('base64')
   const hook = registerHooks({
     resolve(specifier, context, next) {
       return next(specifier, context.parentURL === moduleUrl ? { ...context, parentURL: import.meta.url } : context)
@@ -104,8 +113,12 @@ test('seeded failure shrinks a large list to a single threshold value', async ()
   async function replay() {
     let first
     await assert.rejects(forall('seeded list shrink', shrinkable, values => {
-      if (values.some(value => value >= 17)) first ??= values
-      return !values.some(value => value >= 17)
+      const fails = values.some(value => value >= 17)
+      const initiallyEmpty = values.length === 0
+      if (fails) first ??= [...values]
+      values.length = 0
+      assert.equal(initiallyEmpty, false, 'different assertion')
+      assert.equal(fails, false, 'original assertion')
     }), error => {
       assert.ok(error instanceof PropertyFailure)
       assert.match(error.message, /PBT_SEED=.*minimal counterexample=/)
@@ -126,11 +139,11 @@ test('seeded failure shrinks a large list to a single threshold value', async ()
   }
 })
 
-property('citation nesting numbering and code immunity', [word, word, ints(3, 8)], () => (a, b, partial) => {
+property('citation nesting numbering and code immunity', [word, word, ints(3, 8), urls()], () => (a, b, partial, url) => {
   const safe = [
     { id: 'outside', url: 'https://outside.test/', title: 'Outer' },
     { id: 'inside', url: 'http://inside.test/', title: 'Inner' },
-    { id: 'ignored', url: 'file:///tmp/reference', title: 'Ignored' },
+    { id: 'ignored', url: url.startsWith('http') ? 'file:///' + encodeURIComponent(url) : url, title: 'Ignored' },
   ]
   const enclosed = `<citation refs="outside">${a}<citation refs="inside,ignored,inside">${b}</citation></citation>`
   const inner = ' [1](<http://inside.test/> "Source: Inner")'
@@ -199,6 +212,9 @@ property('Quiet Chat selects a reasoning headline and keeps running tail steps',
   const raw = `**First ${first}**\nOne sentence.\n\n**Last ${last}**\nAnother sentence.`
   assert.equal(parseReasoningHeadline(raw, true).title, 'Last ' + last)
   assert.equal(parseReasoningHeadline(raw, false).title, 'First ' + first)
+  assert.deepEqual(splitReasoningSections(raw), [
+    { heading: 'First ' + first, body: 'One sentence.' }, { heading: 'Last ' + last, body: 'Another sentence.' },
+  ])
   const steps = running.map((flag, id) => ({ id, status: flag ? 'running' : 'done' }))
   const kept = steps.filter(x => x.status === 'running').slice(-3)
   const capacity = 3 - kept.length
@@ -214,6 +230,19 @@ property('Quiet Chat counts diff lines and shortens activity paths', [session_id
   assert.equal(diff.added, newLines)
   assert.equal(diff.removed, oldLines)
   assert.equal(shortDiffDir(path), 'two/three')
+})
+
+property('Quiet Chat preserves literal filename substitutions and bounds streamed tool labels', [
+  word, sampled_from(['$&', '$1', '$$', '$`', "$'"]), ints(480, 560), ints(150, 180), bools(),
+], () => (leaf, metacharacter, length, errorLength, explicit) => {
+  const file = leaf + metacharacter + '.sh'
+  assert.equal(formatToolTarget('shell', '/usr/bin/python3 "/private/work/' + file + '" --inspect'), '"' + file + '" --inspect')
+  const target = leaf.padEnd(length, 'x')
+  const error = 'e'.repeat(errorLength)
+  const [tool] = parseLiveTools([{ id: leaf, name: 'read_file', status: 'error', target: explicit ? target : undefined,
+    args: { path: target }, errorText: '\t' + error + '\n' }])
+  assert.equal(tool.target, length <= 500 ? target : target.slice(0, 499) + '…')
+  assert.equal(tool.errorText, errorLength <= 160 ? error : error.slice(0, 159) + '…')
 })
 
 property('canonical activity reconciles tool results without hiding unrelated running work', [word, ints(1, 1000), bools()], () => (detail, seq, failed) => {
@@ -240,19 +269,25 @@ property('activity file links preserve URL-safe session IDs and literal file nam
 })
 
 property('response decoders reject corrupt counters roles blocks and usage', [ints(0, 100), word, bools()], () => (count, value, flag) => {
-  const page = { items: [], total: count, matched: count }
+  const item = { id: value, title: 'Title', status: 'idle', unread: flag, isPinned: false, updatedAt: '',
+    mtime: count, preview: 'Answer ' + value, lastPrompt: 'Prompt ' + value, bytes: count, hasLog: true }
+  const page = { items: [item], total: count + 1, matched: count + 1 }
   const upload = { id: value, name: value, mime: 'text/plain', bytes: count, url: '/file' }
   const message = { seq: count, role: 'assistant', blocks: [{ type: 'text', text: value }] }
   const usage = { providerId: value, windows: [{ label: 'Weekly', kind: 'weekly', usedPercent: count }] }
   const response = { sessionId: value, messages: [message], offset: count, nextSeq: count + 1, running: flag }
   const model = { provider: value, modelId: 'example', thinkingLevel: 'high', fastMode: flag }
-  assert.equal(parseSessionsResponse(page).total, count)
+  const decodedPage = parseSessionsResponse(page)
+  assert.equal(decodedPage.total, count + 1)
+  assert.equal(decodedPage.items[0].preview, item.preview)
+  assert.equal(decodedPage.items[0].lastPrompt, item.lastPrompt)
   assert.equal(parseMessagesResponse(response).nextSeq, count + 1)
   assert.deepEqual(parseUploadAttachment(upload), upload)
   assert.deepEqual(parseChatMessage(message).blocks, message.blocks)
   assert.equal(parseUsage(usage).windows[0].usedPercent, count)
   assert.deepEqual(parseModelConfig(model), model)
   const invalid = { message: 'Invalid server response.' }
+  assert.throws(() => parseSessionsResponse({ ...page, items: [{ ...item, preview: count }] }), invalid)
   for (const number of [-count - 1, count + .5, NaN, Infinity, Number.MAX_SAFE_INTEGER + count + 1]) {
     assert.throws(() => parseSessionsResponse({ ...page, total: number }), invalid)
     assert.throws(() => parseMessagesResponse({ ...response, offset: number }), invalid)
@@ -322,6 +357,24 @@ function withDom(t, cleanups = []) {
     history: window.history, navigator: window.navigator, MutationObserver: window.MutationObserver,
     innerHeight: window.innerHeight, Node: window.Node, PointerEvent: window.PointerEvent,
     requestAnimationFrame: callback => window.setTimeout(callback), IS_REACT_ACT_ENVIRONMENT: true,
+  })
+  return window
+}
+
+function withDialogDom(t) {
+  const window = withDom(t)
+  window.matchMedia = query => ({
+    matches: query === '(prefers-reduced-motion: reduce)', addEventListener() {}, removeEventListener() {},
+    addListener() {}, removeListener() {},
+  })
+  const { prototype } = window.HTMLDialogElement
+  prototype.showModal ??= function () { this.setAttribute('open', '') }
+  prototype.close ??= function () { this.removeAttribute('open') }
+  window.HTMLElement.prototype.attachEvent ??= () => {}
+  window.HTMLElement.prototype.detachEvent ??= () => {}
+  putGlobals(t, {
+    matchMedia: window.matchMedia, Element: window.Element, HTMLElement: window.HTMLElement,
+    HTMLDialogElement: window.HTMLDialogElement, SVGElement: window.SVGElement,
   })
   return window
 }
@@ -446,6 +499,7 @@ property('disabling notifications waits for an in-flight restore before removing
 property('composer draft scope and context references survive navigation', [session_ids(), word, ints(1, 110), bools()], t => {
   withDom(t)
   return (id, name, size, isNew) => {
+    sessionStorage.clear()
     const message = (name + ' ').repeat(size)
     const skill = '[@skill "' + name + '"](/skills/' + name + '(v2))'
     const scope = isNew ? undefined : id
@@ -466,29 +520,58 @@ property('slash skills parse complete tokens and preserve ordinary text', [word,
   assert.match(skillReference({ name, path: '/skills/' + name }), /^\[@skill "/)
 })
 
-property('theme validation rejects CSS values and only shares safe local font metadata', [text(), word, bools()], t => {
-  withDom(t)
-  return (noise, label, dark) => {
+property('theme validation rejects CSS values and only shares safe local font metadata', [text(), word, bools(), ints(0, 100), bools()], t => {
+  const window = withDom(t)
+  const style = document.createElement('style')
+  style.textContent = 'html[data-theme="light"] { --canvas: #ffffff } html[data-theme="dark"] { --canvas: #000000 }'
+  document.head.append(style)
+  return (noise, label, dark, index, wallpaper) => {
     const theme = dark ? 'dark' : 'light'
-    const fallback = dark ? '#ffffff' : '#111111'
-    localStorage.setItem('asideRelayAppearance', JSON.stringify({ accent: 'url(' + noise + ')', uiFont: 'unknown-' + label }))
+    const root = document.documentElement
+    const meta = document.querySelector('meta[name="theme-color"]')
+    root.removeAttribute('style')
+    document.body.removeAttribute('style')
+    for (const link of document.querySelectorAll('link[data-appearance-font]')) link.remove()
+    meta.setAttribute('media', '(prefers-color-scheme: dark)')
+    localStorage.clear()
+    const presets = THEME_PRESETS.filter(item => item.scheme === theme)
+    const chosen = presets[index % presets.length]
+    const preset = wallpaper ? undefined : chosen
+    const canvas = preset?.background ?? (dark ? '#000000' : '#ffffff')
+    const nativeMessages = []
+    window.webkit = { messageHandlers: { asideNative: { postMessage: message => nativeMessages.push(message) } } }
+    localStorage.setItem('asideRelayAppearance', JSON.stringify({
+      lightPreset: wallpaper ? 'relay-wallpaper' : dark ? 'relay' : chosen.id,
+      darkPreset: wallpaper ? 'relay-wallpaper' : dark ? chosen.id : 'relay',
+      accent: 'url(' + noise + ')', uiFont: 'unknown-' + label,
+    }))
     const appearance = loadAppearance()
     assert.equal(appearance.accent, '')
     assert.equal(appearance.uiFont, 'system')
+    assert.equal(appearance.lightPreset, !dark && !wallpaper ? chosen.id : 'relay')
+    assert.equal(appearance.darkPreset, wallpaper ? 'relay-wallpaper' : dark ? chosen.id : 'relay')
     applyTheme(theme, appearance)
+    const expectedColor = document.createElement('span').style
+    expectedColor.backgroundColor = canvas
     assert.equal(document.querySelector('meta[name="color-scheme"]').content, theme)
-    assert.equal(document.documentElement.style.getPropertyValue('--primary'), fallback)
-    assert.equal(document.querySelector('meta[name="theme-color"]').content,
-      getComputedStyle(document.documentElement).getPropertyValue('--canvas').trim())
+    assert.equal(root.style.getPropertyValue('--primary'), preset?.accent ?? (dark ? '#ffffff' : '#111111'))
+    assert.equal(meta.content, canvas)
+    assert.equal(meta.hasAttribute('media'), false)
+    assert.equal(root.style.backgroundColor, expectedColor.backgroundColor)
+    assert.equal(document.body.style.backgroundColor, expectedColor.backgroundColor)
+    assert.equal(root.style.colorScheme, theme)
+    assert.equal(root.dataset.wallpaper, dark && wallpaper ? 'on' : 'off')
+    assert.deepEqual(nativeMessages, ['theme:' + theme])
     document.documentElement.dataset.fontStylesheets = JSON.stringify(['/api/font/css/inter', 'https://other.test/' + label, noise, 22])
     assert.deepEqual(visualTheme().fontStylesheets, ['/api/font/css/inter'])
   }
 })
 
-property('visual frame strips inherited policies and preserves its own document content', [word, ints(1, 100)], t => {
+property('visual frame strips inherited policies and accepts theme messages only from its parent', [word, ints(1, 100)], t => {
   const window = withDom(t)
   return (label, delay) => {
-    const output = visualDocument(`<html><head><base href="https://other.test/"><meta http-equiv="refresh" content="${delay}"><meta http-equiv="Content-Security-Policy" content="default-src *"></head><body><main>${label}</main></body></html>`, 'visual-' + delay)
+    const id = 'visual-' + delay
+    const output = visualDocument(`<html><head><base href="https://other.test/"><meta http-equiv="refresh" content="${delay}"><meta http-equiv="Content-Security-Policy" content="default-src *"></head><body><main>${label}</main></body></html>`, id)
     const page = new window.DOMParser().parseFromString(output, 'text/html')
     assert.equal(page.querySelector('base'), null)
     assert.equal(page.querySelector('meta[http-equiv="refresh"]'), null)
@@ -496,6 +579,26 @@ property('visual frame strips inherited policies and preserves its own document 
     assert.equal(policies.length, 1)
     assert.match(policies[0].content, /connect-src 'none'/)
     assert.equal(page.querySelector('main').textContent, label)
+    const listeners = new Map()
+    const ready = []
+    const parent = { postMessage: message => ready.push(message) }
+    vm.runInNewContext(page.querySelector('script').textContent, {
+      document: page, parent, addEventListener: (type, listener) => listeners.set(type, listener),
+    })
+    listeners.get('DOMContentLoaded')()
+    assert.equal(ready[0].id, id)
+    assert.equal(ready[0].type, 'aside.visual.ready')
+    const data = { type: 'aside.visual.theme', id, variables: { '--background': label }, scheme: 'dark',
+      fontStylesheets: ['/api/font/css/inter', '/api/font/css/inter', 'https://other.test/' + label, null] }
+    const receive = listeners.get('message')
+    receive({ source: {}, data })
+    receive({ source: parent, data: { ...data, id: id + '-other' } })
+    assert.equal(page.documentElement.style.getPropertyValue('--background'), '')
+    receive({ source: parent, data })
+    assert.equal(page.documentElement.style.getPropertyValue('--background'), label)
+    assert.equal(page.documentElement.style.colorScheme, 'dark')
+    assert.equal(page.querySelectorAll('link[href$="/api/font/css/inter"]').length, 1)
+    assert.equal(page.querySelector('link[href^="https://other.test/"]'), null)
   }
 })
 
@@ -742,20 +845,7 @@ property('context picker ignores stale roots, tabs and folder responses after a 
   session_ids(), word, bools(), bools(),
 ], async t => {
   const { ContextPicker } = await components()
-  const window = withDom(t)
-  window.matchMedia = query => ({
-    matches: query === '(prefers-reduced-motion: reduce)', addEventListener() {}, removeEventListener() {},
-    addListener() {}, removeListener() {},
-  })
-  const { prototype } = window.HTMLDialogElement
-  prototype.showModal ??= function () { this.setAttribute('open', '') }
-  prototype.close ??= function () { this.removeAttribute('open') }
-  window.HTMLElement.prototype.attachEvent ??= () => {}
-  window.HTMLElement.prototype.detachEvent ??= () => {}
-  putGlobals(t, {
-    matchMedia: window.matchMedia, Element: window.Element, HTMLElement: window.HTMLElement,
-    HTMLDialogElement: window.HTMLDialogElement, SVGElement: window.SVGElement,
-  })
+  const window = withDialogDom(t)
 
   return async (id, name, staleFolder, rejectStale) => {
     const previous = 'a-' + id, next = 'b-' + id
@@ -905,6 +995,227 @@ property('ordered Markdown lists preserve nested bullets and route relative imag
   }
 })
 
+function withMessageDom(t) {
+  const window = withDialogDom(t)
+  Object.defineProperty(window.document, 'fonts', { value: { load: async () => [], ready: Promise.resolve() } })
+  Object.defineProperties(window.HTMLElement.prototype, {
+    offsetHeight: { get: () => 640 }, scrollHeight: { get: () => 640 },
+  })
+  let nextFrame = 0
+  const frames = new Map()
+  putGlobals(t, {
+    ResizeObserver: class { observe() {} unobserve() {} disconnect() {} },
+    requestAnimationFrame: callback => { frames.set(++nextFrame, callback); return nextFrame },
+    cancelAnimationFrame: id => frames.delete(id),
+  })
+  const flushFrames = async () => {
+    for (let tick = 0; frames.size && tick < 10; tick++) await act(() => {
+      const callbacks = [...frames.values()]
+      frames.clear()
+      for (const callback of callbacks) callback(tick * 16)
+    })
+  }
+  return { window, container: window.document.querySelector('main'), flushFrames }
+}
+
+property('opening tool and thinking details survives streamed message updates', [word, word, ints(1, 200), bools()], async t => {
+  const { Messages } = await components()
+  const { window, container, flushFrames } = withMessageDom(t)
+  const ignore = () => {}
+  return async (thinking, response, seq, closeNotes) => {
+    const root = createRoot(container)
+    const listRef = { current: null }
+    const messages = [{ role: 'assistant', seq, blocks: [{ type: 'thinking', text: thinking }, {
+      type: 'toolCall', id: 'tool-' + seq, name: 'read', args: { path: 'report.txt', title: 'Read the report' },
+    }] }]
+    const render = value => root.render(createElement(VirtuosoMockContext.Provider, { value: { viewportHeight: 640, itemHeight: 96 } }, createElement(Messages, {
+      chat: {
+        sessionId: 'session-' + seq, isRunning: true, queuedMessages: [], messages,
+        liveAssistant: { streamId: 'live', done: false, text: value },
+      },
+      modelCatalog: [], listRef, notify: ignore, onZoom: ignore, onAtBottomChange: ignore,
+    })))
+    const setOpen = async (details, open) => {
+      assert.ok(details)
+      await act(() => {
+        details.open = open
+        details.dispatchEvent(new window.Event('toggle', { bubbles: true }))
+      })
+    }
+    try {
+      await act(() => render(response))
+      await flushFrames()
+      const readActivity = () => [...container.querySelectorAll('details')]
+        .find(details => details.querySelector(':scope > summary')?.textContent === 'Read the report')
+      const activity = readActivity()
+      assert.ok(activity, container.textContent || container.innerHTML.slice(0, 1000))
+      await setOpen(activity, true)
+      const notes = activity.querySelector('details')
+      await setOpen(notes, true)
+      assert.ok(notes.querySelector('p')?.textContent.includes(thinking))
+      if (closeNotes) await setOpen(notes, false)
+      await act(() => render(response + ' continued'))
+      await flushFrames()
+      const updated = readActivity()
+      assert.equal(updated?.open, true)
+      assert.equal(updated.querySelector('details')?.open, !closeNotes)
+      assert.match(container.textContent, /continued/)
+    } finally { await act(() => root.unmount()) }
+  }
+})
+
+property('Mermaid source remains selected while more of the response streams', [word, word, bools()], async t => {
+  const { Messages } = await components()
+  const { window, container, flushFrames } = withMessageDom(t)
+  const ignore = () => {}
+  window.document.documentElement.style.setProperty('--font-content', 'system-ui, sans-serif')
+  let fontFamily
+  let rendered
+  window.mermaid = {
+    initialize: options => { fontFamily = options.fontFamily },
+    render: async (_id, source) => { rendered = source; return { svg: '<svg></svg>' } },
+  }
+  const clip = []
+  Object.defineProperty(window.navigator, 'clipboard', { value: { writeText: async value => clip.push(value) } })
+  return async (label, suffix, copy) => {
+    const root = createRoot(container)
+    const listRef = { current: null }
+    const source = 'graph TD; A[한글 ' + label + '] --> B'
+    const render = trailing => root.render(createElement(VirtuosoMockContext.Provider, { value: { viewportHeight: 640, itemHeight: 96 } }, createElement(Messages, {
+      chat: {
+        sessionId: 'diagram-room', isRunning: true, queuedMessages: [], messages: [],
+        liveAssistant: { streamId: 'diagram', done: false, text: '```mermaid\n' + source + '\n```\n\n' + trailing },
+      },
+      modelCatalog: [], listRef, notify: ignore, onZoom: ignore, onAtBottomChange: ignore,
+    })))
+    const button = name => [...container.querySelectorAll('button')].find(item => item.textContent === name)
+    const sourceRegion = () => container.querySelector('[aria-label="Diagram source"]')
+    try {
+      await act(() => render(''))
+      await flushFrames()
+      const vendor = window.document.querySelector('script[src="/vendor/mermaid.min.js"]')
+      await act(() => vendor.dispatchEvent(new window.Event('load')))
+      assert.equal(fontFamily, 'system-ui, sans-serif')
+      assert.equal(rendered.trimEnd(), source)
+      assert.ok(container.querySelector('[aria-label="Diagram"] svg'))
+      await act(() => button('Source').click())
+      assert.equal(sourceRegion()?.textContent.trimEnd(), source)
+      await act(() => render(suffix))
+      await flushFrames()
+      assert.equal(sourceRegion()?.textContent.trimEnd(), source)
+      assert.match(container.textContent, new RegExp(suffix))
+      if (copy) {
+        clip.length = 0
+        await act(() => container.querySelector('[aria-label="Copy"]').click())
+        assert.deepEqual(clip.map(value => value.trimEnd()), [source])
+      }
+      await act(() => button('Diagram').click())
+      assert.ok(container.querySelector('[aria-label="Diagram"] svg'))
+    } finally { await act(() => root.unmount()) }
+  }
+})
+
+property('browser keeps one card per target and ignores a previous conversation response', [
+  session_ids(), lists(word, 2, 4), bools(),
+], async t => {
+  const { BrowserPanel } = await components()
+  const window = withDialogDom(t)
+  putGlobals(t, { IntersectionObserver: class { observe() {} disconnect() {} } })
+  Object.defineProperty(window.document, 'visibilityState', { value: 'visible' })
+  const container = window.document.querySelector('main')
+  return async (sessionId, labels, rejectStale) => {
+    const previous = 'prev-' + sessionId
+    const tabs = labels.map((title, i) => ({
+      targetId: 'target-' + i, title, url: 'https://example.test/' + i, loaded: false, active: i === 0, lastAccessed: i,
+    }))
+    const stale = Promise.withResolvers()
+    const seen = []
+    const request = async (resource, { signal }) => {
+      const { pathname, searchParams } = new URL(resource, window.location.href)
+      assert.equal(pathname, '/api/tabs')
+      const scope = searchParams.get('session')
+      seen.push([scope, signal])
+      if (scope === previous) return stale.promise
+      return Response.json({ tabs: tabs.flatMap(tab => [tab, { ...tab, title: 'Duplicate ' + tab.title }]) })
+    }
+    const root = createRoot(container)
+    const ignore = () => {}
+    const render = scope => root.render(createElement(BrowserPanel, { request, sessionId: scope, notify: ignore, onStart: ignore, onClose: ignore }))
+    const cards = () => [...container.querySelectorAll('[data-browser-tab]')].map(button => [button.dataset.browserTab, button.getAttribute('aria-label')])
+    const expected = tabs.map(tab => [tab.targetId, tab.title])
+    try {
+      await act(() => render(previous))
+      await act(() => render(sessionId))
+      assert.deepEqual(seen.map(([scope]) => scope), [previous, sessionId])
+      assert.equal(seen[0][1].aborted, true)
+      assert.deepEqual(cards(), expected)
+      assert.equal(container.querySelectorAll('[data-tab-close]').length, tabs.length)
+      await act(() => {
+        if (rejectStale) stale.reject(new Error('Previous tab list failed'))
+        else stale.resolve(Response.json({ tabs: [{ ...tabs[0], targetId: 'previous-target' }] }))
+      })
+      assert.deepEqual(cards(), expected)
+      assert.doesNotMatch(container.textContent, /Could not load tabs/)
+    } finally { await act(() => root.unmount()) }
+  }
+})
+
+property('artifact preview retries the same file and renders empty text', [
+  session_ids(), word, text(0, 24), bools(), bools(),
+], async t => {
+  const { Artifacts } = await components()
+  const window = withDialogDom(t)
+  const container = window.document.querySelector('main')
+  return async (id, name, value, empty, malformed) => {
+    const path = 'docs/' + name + ' #1.txt'
+    const content = empty ? '' : value
+    const prefix = '/api/native/files/sessions/' + encodeURIComponent(id)
+    const previews = []
+    const request = async resource => {
+      const { pathname, searchParams } = new URL(resource, window.location.href)
+      if (pathname === prefix + '/artifacts') return Response.json({ items: [{
+        name, path, absolutePath: '/project/' + path, bytes: Buffer.byteLength(content), mtime: 1, kind: 'text',
+      }] })
+      assert.equal(pathname, prefix + '/artifact-preview')
+      previews.push(searchParams.get('path'))
+      if (previews.length > 1) return Response.json({ content })
+      if (malformed) return Response.json({ content: 0 })
+      throw new Error('Preview unavailable')
+    }
+    const root = createRoot(container)
+    try {
+      await act(() => root.render(createElement(Artifacts, { sessionId: id, request, onClose() {}, notify() {} })))
+      const alert = window.document.querySelector('[role="alert"]')
+      assert.match(alert?.textContent ?? '', malformed ? /Invalid file preview/ : /Preview unavailable/)
+      await act(() => alert.querySelector('button').click())
+      assert.equal(window.document.querySelector('[role="alert"]'), null)
+      assert.equal(window.document.querySelector('pre')?.textContent, content)
+      assert.deepEqual(previews, [path, path])
+    } finally { await act(() => root.unmount()) }
+  }
+})
+
+property('sidebar shows running and unread state without flagging the open chat', [session_ids(), word, bools(), bools()], async t => {
+  const { Sidebar } = await components()
+  const window = withDialogDom(t)
+  return (id, title, activeRunning, otherRunning) => {
+    const sessions = [
+      { id, title, status: 'idle', unread: true, mtime: 1 },
+      { id: id + '-other', title: title + ' other', status: otherRunning ? 'running' : 'idle', unread: true, mtime: 2 },
+    ]
+    const html = renderToStaticMarkup(createElement(Sidebar, {
+      chat: { sessions, sessionId: id, searchQuery: '', isRunning: activeRunning },
+    }))
+    const page = new window.DOMParser().parseFromString(html, 'text/html')
+    const active = page.querySelector('button[aria-current="page"]')
+    const other = page.querySelector('button[data-session-id="' + id + '-other"]')
+    assert.equal(active.dataset.sessionId, id)
+    assert.equal(active.querySelector('[aria-label="Unread"]'), null)
+    assert.equal(!!active.querySelector('[aria-label="Running"]'), activeRunning)
+    assert.equal(other.querySelector('[role="img"]').getAttribute('aria-label'), otherRunning ? 'Running' : 'Unread')
+  }
+})
+
 property('usage time clamps and weekly budgets stay within remaining allowance', [ints(0, 100), ints(-20, 200)], () => (usedPercent, hours) => {
   const now = new Date(2026, 9, 7, 12)
   const resetsAt = new Date(+now + hours * 3_600_000).toISOString()
@@ -967,14 +1278,15 @@ test('service worker does not replace API or WS navigation failures with HTML', 
   })
 })
 
-property('service worker safely routes malformed and valid notifications', [session_ids(), urls(), bools()], () => async (id, url, corrupt) => {
+property('service worker safely routes malformed and valid notifications', [session_ids(), urls(), bools(), bools()], () => async (id, url, malformedJson, unsafeUrl) => {
   const worker = serviceWorker()
-  const navigate = corrupt ? url + '/c/' + id : '/c/' + id
+  const navigate = unsafeUrl ? url + '/c/' + id : '/c/' + id
   await worker.event('push', { data: { json() {
-    if (corrupt) throw new SyntaxError('invalid push data')
+    if (malformedJson) throw new SyntaxError('invalid push data')
     return { notification: { title: id, navigate } }
   } } })
-  assert.equal(worker.notifications[0].options.data.url, worker.origin + (corrupt ? '/' : navigate))
+  const routed = unsafeUrl ? worker.origin + '/' : worker.origin + '/c/' + id
+  assert.equal(worker.notifications[0].options.data.url, malformedJson ? worker.origin + '/' : routed)
   await worker.event('notificationclick', { notification: { data: { url: navigate }, close() {} } })
-  assert.deepEqual(worker.navigations, [worker.origin + (corrupt ? '/' : navigate)])
+  assert.deepEqual(worker.navigations, [routed])
 })

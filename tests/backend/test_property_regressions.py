@@ -5,12 +5,14 @@ import asyncio
 import base64
 import hashlib
 import io
+import inspect
 import json
 import logging
 import os
 import re
 import sqlite3
 import subprocess
+import tempfile
 import zipfile
 from pathlib import Path
 from types import SimpleNamespace
@@ -32,6 +34,7 @@ import followups
 import fonts
 import mcp_client
 import native_browser
+import native_files
 import native_sessions
 import native_workspace
 import ota
@@ -57,7 +60,7 @@ NON_CONVENTIONAL_FIXES = set("""
     334c2d6 c6e6c41 8fe3736 fa5fa55 19ac6ed 0ec5827 97ca998 b83dede e4eae0f
     9fd4616 a45d2e7 aa5587d 84611e0 9f3bbf9 b41720d cc6d606 0e15c83 cc4917b
     b19056d 3b1c5ab c8be5fe 2fef70c c354e5d e723e33 a734a5f 7d58b7b 23657dd
-    f3333ad 6e05f47 304e27b 33dcaa4 d16ad79 054063b f99fb1d b6c2629
+    f3333ad 6e05f47 304e27b 33dcaa4 d16ad79 054063b f99fb1d b6c2629 4efee1c
 """.split())
 WORD = text(1, 16, "abc012é한")
 ASCII = text(1, 16, "abc012")
@@ -95,7 +98,7 @@ class PropertyRegressionTests(support.IsolatedBackendTest):
         self.assertEqual(len(by_sha), len(catalog["fixes"]), "duplicate historical fix")
         self.assertEqual(set(by_sha), conventional | NON_CONVENTIONAL_FIXES)
         frontend = (ROOT / "tests/unit/property-regressions.test.mjs").read_text()
-        frontend_tests = re.findall(r"^property\('([^']+)'\s*,", frontend, flags=re.MULTILINE)
+        frontend_tests = re.findall(r"""^\s*property\(\s*['"]([^'"]+)['"]\s*,""", frontend, flags=re.MULTILINE)
         self.assertEqual(len(frontend_tests), len(set(frontend_tests)))
         properties = visual = gaps = partial = 0
         for sha, row in by_sha.items():
@@ -123,7 +126,9 @@ class PropertyRegressionTests(support.IsolatedBackendTest):
                 for reference in ([row] if name else []) + row.get("also_tests", []):
                     target = reference["property_test"]
                     if reference["layer"] == "backend":
-                        self.assertTrue(target.startswith("test_") and callable(getattr(type(self), target, None)), target)
+                        method = getattr(type(self), target, None)
+                        self.assertTrue(target.startswith("test_") and callable(method), target)
+                        self.assertRegex(inspect.getsource(method), r"\bself\.check(?:_async)?\(", target)
                     else:
                         self.assertEqual(reference["layer"], "frontend")
                         self.assertIn(target, frontend_tests)
@@ -136,8 +141,13 @@ class PropertyRegressionTests(support.IsolatedBackendTest):
             observed = []
 
             def property_under_test(values):
-                observed.append(values)
-                return all(value < 17 for value in values)
+                fails = any(value >= 17 for value in values)
+                if fails:
+                    observed.append(values.copy())
+                initially_empty = not values
+                values.clear()
+                self.assertFalse(initially_empty, "different assertion")
+                self.assertFalse(fails, "original assertion")
 
             with patch.dict(os.environ, {"PBT_SEED": "shrink-proof"}):
                 with self.assertRaises(PropertyFailure) as result:
@@ -258,7 +268,7 @@ class PropertyRegressionTests(support.IsolatedBackendTest):
         await self.check_async([lists(sampled_from(["offline", "starting", "busy"]), 1, 12)], property_under_test)
 
     async def test_mcp_cancellation_releases_owner_and_uncertain_calls_are_not_repeated(self):
-        async def property_under_test(value, error_kind):
+        async def property_under_test(value, error_kind, exited, elapsed):
             client = mcp_client.MCPClient()
             stdin = FakeStdin()
             client._proc = SimpleNamespace(stdin=stdin, returncode=None)
@@ -272,6 +282,75 @@ class PropertyRegressionTests(support.IsolatedBackendTest):
                 with self.assertRaises(asyncio.CancelledError):
                     await pending
             self.assertEqual(client._pending, {})
+
+            process = client._proc
+            process.wait = AsyncMock(return_value=0)
+            process.kill = Mock()
+            process.returncode = 0 if exited else None
+            idle = asyncio.Event()
+            reader = asyncio.create_task(idle.wait())
+            keepalive = asyncio.create_task(idle.wait())
+            client._reader_task = reader
+            client._keepalive_task = keepalive
+            waiter = asyncio.get_running_loop().create_future()
+            client._pending[42] = waiter
+            try:
+                await client.close()
+                self.assertEqual(process.kill.call_count, int(not exited))
+                process.wait.assert_awaited_once()
+                self.assertTrue(reader.cancelled())
+                self.assertTrue(keepalive.cancelled())
+                self.assertEqual(client._pending, {})
+                with self.assertRaisesRegex(ConnectionError, "restarted"):
+                    await waiter
+            finally:
+                for task in (reader, keepalive, waiter):
+                    task.cancel()
+                await asyncio.gather(reader, keepalive, waiter, return_exceptions=True)
+
+            loop = asyncio.get_running_loop()
+            answered = loop.create_future()
+            unanswered = loop.create_future()
+            reply = json.dumps({"id": 1, "result": value}).encode() + b"\n"
+            client._proc = SimpleNamespace(
+                stdout=SimpleNamespace(readline=AsyncMock(side_effect=[reply, b""])),
+                wait=AsyncMock(return_value=0),
+            )
+            client._pending.update({1: answered, 2: unanswered})
+            try:
+                await client._read_loop()
+                self.assertEqual(await answered, value)
+                self.assertTrue(unanswered.done())
+                with self.assertRaisesRegex(ConnectionError, "stdout closed"):
+                    await unanswered
+                client._proc.wait.assert_awaited_once()
+            finally:
+                for future in (answered, unanswered):
+                    future.cancel()
+                await asyncio.gather(answered, unanswered, return_exceptions=True)
+
+            interval = mcp_client.config.MCP_KEEPALIVE_SEC
+            now = float(elapsed)
+            client.last_ok = 0
+            delays = []
+
+            async def sleep(delay):
+                nonlocal now
+                delays.append(delay)
+                if len(delays) == 2:
+                    raise asyncio.CancelledError
+                now += delay
+
+            async def ping(*args, **kwargs):
+                client.last_ok = now
+
+            with (patch.object(mcp_client, "time", SimpleNamespace(time=lambda: now)),
+                  patch.object(mcp_client, "asyncio", SimpleNamespace(sleep=sleep, CancelledError=asyncio.CancelledError)),
+                  patch.object(client, "repl", AsyncMock(side_effect=ping)) as ping_call):
+                with self.assertRaises(asyncio.CancelledError):
+                    await client._keepalive_loop()
+                ping_call.assert_awaited_once()
+            self.assertEqual(delays, [max(0, interval - elapsed), interval])
 
             source = f"console.log({json.dumps(value)})"
             outcomes = iter([error_kind("unknown result"), value])
@@ -293,7 +372,7 @@ class PropertyRegressionTests(support.IsolatedBackendTest):
                 self.assertEqual(await client.repl(source, wrap=False), value)
                 self.assertEqual([params["arguments"]["code"] for _, params in calls], [source, source])
 
-        await self.check_async([WORD, sampled_from([TimeoutError, BrokenPipeError, ConnectionError, RuntimeError])],
+        await self.check_async([WORD, sampled_from([TimeoutError, BrokenPipeError, ConnectionError, RuntimeError]), bools(), ints(0, 300)],
                                property_under_test)
 
     async def test_access_signed_claims_require_expected_issuer_audience_and_principal(self):
@@ -403,6 +482,113 @@ class PropertyRegressionTests(support.IsolatedBackendTest):
                     transcript.unlink()
 
         await self.check_async([lists(WORD, 2, 8), ints(1, 8), ints(0, 5)], property_under_test)
+
+    async def test_subscription_replay_arrives_before_concurrent_live_messages(self):
+        async def property_under_test(sid, from_seq, values):
+            hub = server.Hub()
+            replay_entered = asyncio.Event()
+            allow_replay = asyncio.Event()
+            live = asyncio.Event()
+            idle = asyncio.Event()
+            messages = [{"seq": seq, "role": "assistant", "blocks": [{"type": "text", "text": value}]}
+                        for seq, value in enumerate(values)]
+            next_message = {"seq": len(messages), "role": "assistant", "blocks": []}
+
+            class Socket:
+                def __init__(self, blocks_replay=False):
+                    self.blocks_replay = blocks_replay
+                    self.received = []
+
+                async def send_text(self, payload):
+                    seq = json.loads(payload)["message"]["seq"]
+                    if self.blocks_replay and seq == from_seq:
+                        replay_entered.set()
+                        await allow_replay.wait()
+                    self.received.append(seq)
+                    if self.blocks_replay and seq == len(messages):
+                        live.set()
+
+            async def tail(*_):
+                await idle.wait()
+                yield next_message
+
+            first, second = Socket(), Socket(True)
+            replay = None
+            try:
+                with (patch.object(sessions, "load_messages", AsyncMock(return_value=(messages, len(messages)))),
+                      patch.object(sessions, "tail_messages", tail)):
+                    await hub.subscribe(first, sid, len(messages), len(messages))
+                    pump = hub._tasks[sid]
+                    replay = asyncio.create_task(hub.subscribe(second, sid, from_seq, from_seq))
+                    entered = asyncio.create_task(replay_entered.wait())
+                    try:
+                        await asyncio.wait((entered, replay), timeout=1, return_when=asyncio.FIRST_COMPLETED)
+                    finally:
+                        entered.cancel()
+                        await asyncio.gather(entered, return_exceptions=True)
+                    self.assertTrue(replay_entered.is_set())
+                    idle.set()
+                    for _ in range(4):
+                        await asyncio.sleep(0)
+                    self.assertEqual(second.received, [])
+                    allow_replay.set()
+                    await asyncio.wait_for(replay, 1)
+                    await asyncio.wait_for(live.wait(), 1)
+                    self.assertEqual(second.received, list(range(from_seq, len(messages) + 1)))
+                    self.assertEqual(first.received, [len(messages)])
+                    self.assertIs(hub._tasks[sid], pump)
+            finally:
+                active = hub._tasks.get(sid)
+                hub.unsubscribe(first, sid)
+                hub.unsubscribe(second, sid)
+                for task in (replay, active):
+                    if task is not None:
+                        task.cancel()
+                        await asyncio.gather(task, return_exceptions=True)
+
+        await self.check_async([session_ids(), ints(1, 3), lists(WORD, 4, 8)], property_under_test)
+
+    async def test_stream_handoff_suppresses_only_matching_final_responses(self):
+        async def property_under_test(sid, answer, timestamp):
+            run = SimpleNamespace(session_id=sid, stream_id="run-" + sid, running=True,
+                                  stream_snapshot={}, stream_queue=asyncio.Queue())
+            state = runner._StreamState(run)
+            hub = server.Hub()
+            ws = SimpleNamespace(send_text=AsyncMock())
+            message = {"role": "assistant", "timestamp": timestamp, "responseId": "response-" + sid,
+                       "content": [{"type": "text", "text": answer}]}
+
+            def finish(reason):
+                state.consume({"type": "message_end", "message": {**message, "stopReason": reason}})
+
+            async def snapshot():
+                ws.send_text.reset_mock()
+                await hub.send_stream_snapshot(ws, sid)
+                if ws.send_text.await_args:
+                    return json.loads(ws.send_text.await_args.args[0])
+                return None
+
+            with patch.object(runner, "get_run", return_value=run):
+                hub._committed_assistants[sid] = [(timestamp + 1, message["responseId"])]
+                finish("toolUse")
+                waiting = await snapshot()
+                self.assertEqual(waiting["op"], "msg.delta")
+                self.assertEqual(waiting["text"], answer)
+                self.assertFalse(waiting["done"])
+                state.consume({"type": "tool_execution_start", "toolCallId": "tool-" + sid,
+                               "toolName": "read", "args": {"path": "report"}})
+                live = await snapshot()
+                self.assertFalse(live["done"])
+                self.assertGreater(live["revision"], waiting["revision"])
+                self.assertEqual(live["tools"][0]["status"], "running")
+                finish("stop")
+                self.assertIsNone(await snapshot())
+                hub._committed_assistants[sid] = [(timestamp, "other-response")]
+                self.assertTrue((await snapshot())["done"])
+                hub._committed_assistants[sid] = [(timestamp, None)]
+                self.assertIsNone(await snapshot())
+
+        await self.check_async([session_ids(), WORD, ints(1, 100000)], property_under_test)
 
     async def test_stream_flushes_final_record_without_requiring_newline(self):
         stream_path = self.root / "events.jsonl"
@@ -602,7 +788,7 @@ class PropertyRegressionTests(support.IsolatedBackendTest):
 
         await self.check_async([ints(0, 5000), WORD, ASCII], property_under_test)
 
-    def test_paths_reject_traversal_and_root_or_file_symlinks(self):
+    async def test_paths_reject_traversal_and_root_or_file_symlinks(self):
         safe = self.root / "safe"
         safe.mkdir()
         (safe / "visible.txt").write_text("public")
@@ -610,7 +796,7 @@ class PropertyRegressionTests(support.IsolatedBackendTest):
         (safe / "link.txt").symlink_to(self.root / "outside.txt")
         (self.root / "alias").symlink_to(safe, target_is_directory=True)
 
-        def property_under_test(segment):
+        async def property_under_test(segment):
             with patch.object(config, "UPLOAD_DIR", safe), patch.object(config, "MEDIA_DIR", safe), patch.object(
                     sessions, "session_dir", return_value=safe):
                 self.assertEqual(uploads.path_of("visible.txt"), safe.resolve() / "visible.txt")
@@ -619,10 +805,17 @@ class PropertyRegressionTests(support.IsolatedBackendTest):
                 self.assertIsNone(sessions.session_file(support.SESSION_ID, "link.txt"))
                 self.assertIsNone(sessions.session_file(support.SESSION_ID, f"../{segment}/outside.txt"))
                 self.assertIsNone(uploads.path_of(f"../{segment}"))
+                listing = await native_files.browse("uploads")
+                self.assertEqual([item["path"] for item in listing["items"]], ["visible.txt"])
+                with self.assertRaises(HTTPException):
+                    await native_files.browse("uploads", f"../{segment}/outside.txt")
             with patch.object(config, "UPLOAD_DIR", self.root / "alias"):
                 self.assertIsNone(uploads.path_of("visible.txt"))
+                with self.assertRaises(HTTPException) as result:
+                    await native_files.browse("uploads")
+                self.assertEqual(result.exception.status_code, 404)
 
-        self.check([paths()], property_under_test)
+        await self.check_async([paths()], property_under_test)
 
     def test_media_sniffing_distinguishes_container_brands_from_filename(self):
         def property_under_test(label, noise, brand, office):
@@ -655,8 +848,12 @@ class PropertyRegressionTests(support.IsolatedBackendTest):
         async with httpx.AsyncClient(transport=httpx.MockTransport(upstream)) as client:
             async def property_under_test(label, destination):
                 target = f"https://fonts.gstatic.com/s/inter/{label}.woff2"
-                with patch.object(fonts, "CACHE", self.root), patch.object(fonts, "_INDEX_FILE", self.root / "index.json"), patch.dict(
-                        fonts._index, clear=True):
+                with (
+                    tempfile.TemporaryDirectory(dir=self.root) as cache,
+                    patch.object(fonts, "CACHE", Path(cache)),
+                    patch.object(fonts, "_INDEX_FILE", Path(cache) / "index.json"),
+                    patch.dict(fonts._index, clear=True),
+                ):
                     fid = fonts._register(target)
                     self.assertEqual(await fonts.file(client, fid), (b"font", "font/woff2"))
                     last_calls = len(requested)
@@ -967,13 +1164,9 @@ class PropertyRegressionTests(support.IsolatedBackendTest):
         await self.check_async([session_ids(), ints(1, 100000), bools()], property_under_test)
 
     def test_phone_photos_convert_before_storage_and_failed_conversion_leaves_no_upload(self):
-        upload_root = self.root / "uploads"
-        upload_root.mkdir()
-
         def property_under_test(brand, name, suffix, status, output):
             original = ftyp(brand, b"mif1") + suffix.encode()
             converted = b"\xff\xd8\xff\xe0" + suffix.encode()
-            prior_files = set(upload_root.iterdir())
 
             def sips(arguments, **kwargs):
                 self.assertEqual(arguments[:9], ["/usr/bin/sips", "-s", "format", "jpeg", "-s",
@@ -983,12 +1176,15 @@ class PropertyRegressionTests(support.IsolatedBackendTest):
                     Path(arguments[-1]).write_bytes(converted)
                 return SimpleNamespace(returncode=status, stderr=b"test converter message")
 
-            with (patch.object(config, "UPLOAD_DIR", upload_root),
-                  patch.object(uploads.subprocess, "run", sips)):
+            with (
+                tempfile.TemporaryDirectory(dir=self.root) as root,
+                patch.object(config, "UPLOAD_DIR", Path(root)),
+                patch.object(uploads.subprocess, "run", sips),
+            ):
                 if status or not output:
                     with self.assertRaisesRegex(ValueError, "Could not convert"):
                         uploads.save(original, name + ".heic")
-                    self.assertEqual(set(upload_root.iterdir()), prior_files)
+                    self.assertEqual(list(Path(root).iterdir()), [])
                 else:
                     saved = uploads.save(original, name + ".heic")
                     self.assertEqual(saved["name"], name + ".jpg")
@@ -1215,3 +1411,29 @@ class PropertyRegressionTests(support.IsolatedBackendTest):
                              [target[kind] for kind in ("shared", "blank", "active")])
 
         await self.check_async([session_ids(), lists(ASCII, 7, 7), bools()], property_under_test)
+
+    async def test_browser_close_reports_if_the_target_remains_open(self):
+        async def property_under_test(session, target, window, remains_open, all_tabs):
+            tab = {"targetId": target, "url": "https://example.test/" + target, "windowId": window}
+            other = {**tab, "targetId": target + "-other"}
+            extension = AsyncMock(return_value={"ok": True})
+
+            async def list_tabs(*, force, session_id, show_all):
+                self.assertEqual((session_id, show_all), (session, all_tabs))
+                return [other, tab] if not force or remains_open else [other]
+
+            with (patch.object(browser, "list_tabs", list_tabs),
+                  patch.object(browser, "_close_locks", {}),
+                  patch.object(browser.daemon, "call", AsyncMock(return_value={"browserBinding": {"windowId": window + 1}})),
+                  patch.object(browser.daemon, "extension", extension),
+                  patch.object(daemondb, "browser_targets", return_value=([], other["targetId"]))):
+                async with support.api_client() as client:
+                    response = await client.delete(f"/api/tabs/{target}", params={"session": session, "all": all_tabs})
+            extension.assert_awaited_once_with("Aside.controlTab", {"action": "close", "targetId": target, "url": tab["url"]},
+                                              {"windowId": window})
+            self.assertEqual(
+                (response.status_code, response.json()),
+                (422, {"error": "tab_not_closable", "targetId": target}) if remains_open else (200, {"ok": True}),
+            )
+
+        await self.check_async([session_ids(), ASCII, ints(1, 200), bools(), bools()], property_under_test)

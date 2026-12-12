@@ -26,15 +26,19 @@ function generator(draw) {
   return { draw, map: transform => generator(rng => mapExample(draw(rng), transform)) }
 }
 
-function number(value, target, midpoint) {
+function number(value, target, midpoint, simplify) {
   return example(value, function* () {
     if (value === target) return
-    yield number(target, target, midpoint)
+    yield number(target, target, midpoint, simplify)
+    const simpler = simplify?.(value)
+    if (Math.min(target, value) < simpler && simpler < Math.max(target, value)) {
+      yield number(simpler, target, midpoint, simplify)
+    }
     let candidate = target
     while (true) {
       const next = midpoint(candidate, value)
       if (next === candidate || next === value) return
-      yield number(next, target, midpoint)
+      yield number(next, target, midpoint, simplify)
       candidate = next
     }
   })
@@ -51,7 +55,7 @@ export function ints(low = -1000, high = 1000) {
 export function floats(low = -1000, high = 1000) {
   if (!Number.isFinite(high - low) || low > high) throw new RangeError('expected an ordered, finite float range')
   const target = Math.min(high, Math.max(low, 0))
-  return generator(rng => number(low + rng() * (high - low), target, (a, b) => a + (b - a) / 2))
+  return generator(rng => number(low + rng() * (high - low), target, (a, b) => a + (b - a) / 2, Math.trunc))
 }
 
 export function sampled_from(values) {
@@ -144,18 +148,24 @@ export class PropertyFailure extends Error {
 
 async function failure(prop, node) {
   try {
-    if (await prop(...node.value) === false) return new Error('property returned false')
+    if (await prop(...structuredClone(node.value)) === false) return new Error('property returned false')
   } catch (error) {
     return error instanceof Error ? error : new Error('property threw a non-Error value', { cause: error })
   }
 }
 
-async function shrink(prop, node, error) {
+function failureSite(error) {
+  return error.stack?.split('\n').find(line => /^\s+at /.test(line))
+}
+
+async function shrink(prop, node, error, maxShrinks) {
+  const site = failureSite(error)
   while (true) {
     let reduced = false
     for (const candidate of node.children()) {
+      if (maxShrinks-- <= 0) return [node.value, error]
       const reason = await failure(prop, candidate)
-      if (reason?.constructor === error.constructor) {
+      if (reason?.constructor === error.constructor && failureSite(reason) === site) {
         node = candidate
         error = reason
         reduced = true
@@ -166,7 +176,7 @@ async function shrink(prop, node, error) {
   }
 }
 
-export async function forall(name, generators, prop, cases = 100) {
+export async function forall(name, generators, prop, cases = 100, { maxShrinks = 1000 } = {}) {
   const seed = process.env.PBT_SEED ?? '334c2d6'
   const rng = random(`${seed}:${name}`)
   const inputs = tuple(...generators)
@@ -174,7 +184,7 @@ export async function forall(name, generators, prop, cases = 100) {
     const node = inputs.draw(rng)
     const error = await failure(prop, node)
     if (error) {
-      const [minimal, cause] = await shrink(prop, node, error)
+      const [minimal, cause] = await shrink(prop, node, error, maxShrinks)
       throw new PropertyFailure(name, seed, index, minimal, cause)
     }
   }

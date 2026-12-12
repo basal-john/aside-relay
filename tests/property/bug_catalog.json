@@ -116,8 +116,15 @@
       "subject": "Keep diff controls visible for long filenames",
       "layer": "frontend",
       "bug_class": "Compact long diff path presentation",
-      "property_test": "Quiet Chat counts diff lines and shortens activity paths",
-      "existing_test": "tests/unit/quiet-chat.test.mjs"
+      "property_test": "Quiet Chat preserves literal filename substitutions and bounds streamed tool labels",
+      "existing_test": "tests/unit/quiet-chat.test.mjs",
+      "coverage_gap": "Long-filename action visibility in a narrow layout is outside this property.",
+      "also_tests": [
+        {
+          "layer": "frontend",
+          "property_test": "Quiet Chat counts diff lines and shortens activity paths"
+        }
+      ]
     },
     {
       "sha": "84611e0",
@@ -125,14 +132,28 @@
       "layer": "frontend",
       "bug_class": "Quiet Chat reasoning headline and bounded running tail",
       "property_test": "Quiet Chat selects a reasoning headline and keeps running tail steps",
-      "existing_test": "tests/e2e/activity-status.spec.ts"
+      "existing_test": "tests/e2e/activity-status.spec.ts",
+      "coverage_gap": "The property does not measure activity-card overflow or narrow-screen spacing.",
+      "also_tests": [
+        {
+          "layer": "frontend",
+          "property_test": "Quiet Chat preserves literal filename substitutions and bounds streamed tool labels"
+        }
+      ]
     },
     {
       "sha": "9f3bbf9",
       "subject": "Keep live activity through canonical handoff",
       "layer": "frontend",
       "bug_class": "Live activity retained through canonical handoff",
-      "property_test": "canonical activity reconciles tool results without hiding unrelated running work"
+      "property_test": "canonical activity reconciles tool results without hiding unrelated running work",
+      "also_tests": [
+        {
+          "layer": "backend",
+          "property_test": "test_stream_handoff_suppresses_only_matching_final_responses"
+        }
+      ],
+      "coverage_gap": "The properties check snapshot suppression and frontend reconciliation. Live pump task replacement is not exercised."
     },
     {
       "sha": "b41720d",
@@ -215,12 +236,22 @@
       "coverage_gap": "Phone-specific focus and control rendering changes are not all exercised by this property."
     },
     {
+      "sha": "4efee1c",
+      "subject": "Redesign relay panels and remove duplicate browser previews",
+      "layer": "frontend",
+      "bug_class": "Duplicate browser preview cards per target",
+      "property_test": "browser keeps one card per target and ignores a previous conversation response",
+      "existing_test": "tests/e2e/browser-preview-regression.spec.ts",
+      "coverage_gap": "The property checks grid uniqueness and close controls. It does not check snapshot freshness or panel layout."
+    },
+    {
       "sha": "a734a5f",
       "subject": "Use pure black for the default Relay dark theme",
-      "layer": "ui-visual-only",
-      "bug_class": "OLED palette background",
-      "property_test": null,
-      "existing_test": "tests/e2e/appearance.spec.ts"
+      "layer": "frontend",
+      "bug_class": "Dark-only wallpaper preset validation and activation",
+      "property_test": "theme validation rejects CSS values and only shares safe local font metadata",
+      "existing_test": "tests/e2e/appearance.spec.ts",
+      "coverage_gap": "Wallpaper preset validation and dataset activation are tested. The palette pixels are covered by the existing appearance spec."
     },
     {
       "sha": "7d58b7b",
@@ -396,11 +427,11 @@
     {
       "sha": "ac7aedb",
       "subject": "fix: explain tabs Aside cannot close and keep the user on the tab grid",
-      "layer": "frontend",
-      "bug_class": "Failed tab closure remains on grid",
-      "property_test": null,
+      "layer": "backend",
+      "bug_class": "Unclosable tabs return a structured error",
+      "property_test": "test_browser_close_reports_if_the_target_remains_open",
       "existing_test": "tests/e2e/ios-redesign.spec.ts",
-      "coverage_gap": "Generate close failures and verify tab state and actionable error text."
+      "coverage_gap": "Grid state and actionable error text after a failed close still have browser example coverage."
     },
     {
       "sha": "d2bbe4f",
@@ -618,9 +649,8 @@
       "subject": "fix: retry failed artifact previews and display empty text files",
       "layer": "frontend",
       "bug_class": "Artifact preview retry and empty content",
-      "property_test": null,
-      "existing_test": "tests/e2e/workspace-browser-files.spec.ts",
-      "coverage_gap": "Generate empty or invalid previews and delayed requests."
+      "property_test": "artifact preview retries the same file and renders empty text",
+      "existing_test": "tests/e2e/workspace-browser-files.spec.ts"
     },
     {
       "sha": "cd5c6c3",
@@ -636,9 +666,9 @@
       "subject": "fix: keep browser tab state scoped to its conversation",
       "layer": "frontend",
       "bug_class": "Conversation-scoped browser state",
-      "property_test": null,
+      "property_test": "browser keeps one card per target and ignores a previous conversation response",
       "existing_test": "tests/e2e/browser-preview-regression.spec.ts",
-      "coverage_gap": "Generate sidebar actions and concurrent browser loads across conversation IDs."
+      "coverage_gap": "Browser responses are scoped across conversation switches. Sidebar interactions are not exercised."
     },
     {
       "sha": "b15ddcc",
@@ -748,7 +778,14 @@
       "subject": "fix: preserve live messages across REST and stream catch-up",
       "layer": "backend",
       "bug_class": "Transcript fallback and REST-to-stream sequence continuity",
-      "property_test": "test_transcript_disk_and_daemon_agree_on_tails_and_sequences"
+      "property_test": "test_transcript_disk_and_daemon_agree_on_tails_and_sequences",
+      "coverage_gap": "Backend transcript and subscriber replay are covered. Frontend message offset reconciliation remains untested for this commit.",
+      "also_tests": [
+        {
+          "layer": "backend",
+          "property_test": "test_subscription_replay_arrives_before_concurrent_live_messages"
+        }
+      ]
     },
     {
       "sha": "a8bec06",
@@ -836,7 +873,7 @@
       "subject": "fix: distinguish running chats from unread completions",
       "layer": "frontend",
       "bug_class": "Actionable running and unread conversation priorities",
-      "property_test": "Home prioritizes action running and unread while closed trays stay hidden"
+      "property_test": "sidebar shows running and unread state without flagging the open chat"
     },
     {
       "sha": "742391f",
@@ -922,8 +959,8 @@
       "subject": "fix: show answer previews and clean up app boundaries",
       "layer": "frontend",
       "bug_class": "Answer preview rendering boundaries",
-      "property_test": null,
-      "coverage_gap": "Generate answer and error transitions in the rendered chat list."
+      "property_test": "response decoders reject corrupt counters roles blocks and usage",
+      "coverage_gap": "Session response decoding preserves answer previews. Generating new previews in the bridge and rendered error recovery are not covered."
     },
     {
       "sha": "f6e10da",
@@ -975,7 +1012,7 @@
       "bug_class": "Live filter always enabled",
       "property_test": null,
       "existing_test": "tests/e2e/browser-controls.spec.ts",
-      "coverage_gap": "Generate visible, sleeping and dismissed tab combinations through the browser grid."
+      "coverage_gap": "742391f restored asleep tabs to the panel, superseding the always-live filter."
     },
     {
       "sha": "ddc6735",
@@ -1018,9 +1055,9 @@
       "subject": "fix(ui): tool/thinking/result blocks no longer collapse on every streamed message",
       "layer": "frontend",
       "bug_class": "Stream updates retain expanded activity state",
-      "property_test": null,
+      "property_test": "opening tool and thinking details survives streamed message updates",
       "existing_test": "tests/e2e/activity-status.spec.ts",
-      "coverage_gap": "Generate re-render sequences in mounted activity cards."
+      "coverage_gap": "Expanded state is tested. Preserving scroll position during insertion is not exercised."
     },
     {
       "sha": "a2cf490",
@@ -1036,8 +1073,8 @@
       "subject": "fix(mermaid): Korean labels no longer clipped; add diagram/code toggle",
       "layer": "frontend",
       "bug_class": "Mermaid labels and view toggle",
-      "property_test": null,
-      "coverage_gap": "The old diagram renderer has been removed. There is no equivalent production diagram/code toggle."
+      "property_test": "Mermaid source remains selected while more of the response streams",
+      "coverage_gap": "The diagram/code toggle and streaming updates are tested. Korean text clipping requires rendered diagram geometry."
     },
     {
       "sha": "8594d5f",
