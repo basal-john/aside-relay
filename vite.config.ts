@@ -9,7 +9,22 @@ export default defineConfig({
   root: 'web',
   plugins: [stylex.vite({ useCSSLayers: true }), react(), babel({ presets: [reactCompilerPreset()] })],
   publicDir: false,
-  build: { outDir: 'dist', emptyOutDir: true },
+  build: {
+    outDir: 'dist',
+    emptyOutDir: true,
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [
+            { name: 'react', test: /[\\/]node_modules[\\/](?:react|react-dom|scheduler)[\\/]/, priority: 40 },
+            { name: 'motion', test: /[\\/]node_modules[\\/](?:motion|framer-motion|motion-dom|motion-utils)[\\/]/, priority: 30 },
+            { name: 'base-ui', test: /[\\/]node_modules[\\/]@base-ui[\\/]/, priority: 20, entriesAware: true },
+            { name: 'markdown', test: /[\\/]node_modules[\\/](?:react-markdown|remark-gfm|rehype-highlight)[\\/]/ }
+          ]
+        }
+      }
+    }
+  },
   server: {
     port: 5173,
     proxy: {

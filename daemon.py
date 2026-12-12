@@ -7,6 +7,7 @@ import json
 import os
 import socket
 import time
+from weakref import WeakSet
 
 import httpx
 import uvicorn
@@ -14,20 +15,57 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 
 import config
+from perf_cache import AsyncCache
 
 ACCOUNT_ID = int(config.ASIDE_ACCOUNT.lstrip("u") or "0")
 AUTH_CHALLENGE_PATH = "/auth/daemon/challenge"
 AUTH_SESSION_PATH = "/auth/daemon/session"
+_read_caches: WeakSet[AsyncCache] = WeakSet()
+
+
+def register_read_cache(cache: AsyncCache) -> None:
+    _read_caches.add(cache)
+
+
+def invalidate_reads() -> None:
+    for cache in list(_read_caches):
+        cache.clear()
 
 
 class DaemonClient:
     def __init__(self):
         self._token = ""
         self._expires = 0.0
-        self._auth_lock = asyncio.Lock()
+        self._pools = {}
+
+    async def _open_pool(self, loop):
+        async with httpx.AsyncClient(
+            timeout=45, limits=httpx.Limits(max_connections=32, max_keepalive_connections=16),
+        ) as client:
+            try:
+                yield client, asyncio.Lock()
+            finally:
+                del self._pools[loop]
+
+    async def _pool(self):
+        """Return the pool owned by this loop, closed by its async generator shutdown."""
+        loop = asyncio.get_running_loop()
+        pool = self._pools.get(loop)
+        if pool is None:
+            owner = self._open_pool(loop)
+            client, lock = await anext(owner)
+            pool = self._pools[loop] = (owner, client, lock)
+        return pool
+
+    async def aclose(self) -> None:
+        """Close the current loop's pool explicitly."""
+        pool = self._pools.get(asyncio.get_running_loop())
+        if pool is not None:
+            await pool[0].aclose()
 
     async def _authorize(self):
-        async with self._auth_lock:
+        _, _, lock = await self._pool()
+        async with lock:
             if self._token and time.monotonic() < self._expires:
                 return
             relay = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
@@ -91,23 +129,27 @@ class DaemonClient:
 
     async def request(self, path: str, value: dict, *, mutation: bool = False):
         await self._authorize()
-        async with httpx.AsyncClient(timeout=45) as client:
-            for attempt in range(2):
-                request_token = self._token
-                response = await client.request(
-                    "POST" if mutation else "GET", config.DAEMON_URL + path,
-                    headers={"Authorization": "AsideDaemonSessionToken " + request_token},
-                    **({"json": value} if mutation else {"params": {"input": json.dumps(value)}}),
-                )
-                if response.status_code != 401 or attempt:
-                    response.raise_for_status()
-                    return response.json()
-                if self._token == request_token:
-                    self._token = ""
-                await self._authorize()
+        _, client, _ = await self._pool()
+        for attempt in range(2):
+            request_token = self._token
+            response = await client.request(
+                "POST" if mutation else "GET", config.DAEMON_URL + path,
+                headers={"Authorization": "AsideDaemonSessionToken " + request_token},
+                **({"json": value} if mutation else {"params": {"input": json.dumps(value)}}),
+            )
+            if response.status_code != 401 or attempt:
+                response.raise_for_status()
+                return response.json()
+            if self._token == request_token:
+                self._token = ""
+            await self._authorize()
 
     async def call(self, procedure: str, value: dict, *, mutation: bool = False):
-        return (await self.request("/trpc/" + procedure, value, mutation=mutation))["result"]["data"]
+        try:
+            return (await self.request("/trpc/" + procedure, value, mutation=mutation))["result"]["data"]
+        finally:
+            if mutation:
+                invalidate_reads()
 
     async def extension(self, method: str, params: dict, binding: dict):
         return await self.request("/extension-bridge/command", {
