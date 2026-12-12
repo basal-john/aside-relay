@@ -9,6 +9,7 @@ import uuid
 from contextlib import ExitStack
 from pathlib import Path
 from threading import Lock
+from time import monotonic
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 import httpx
@@ -63,6 +64,7 @@ _skill_groups = (("user", "user"), ("builtin", "builtin"),
 _skill_inventory = {}
 _disk_skills = {}
 _skill_snapshot = None
+_skill_watch_retry = (None, 0.0)
 _disk_skill_lock = Lock()
 
 
@@ -70,6 +72,10 @@ class _SkillTreeWatch:
     """Track Mac vnode changes synchronously, including writes through symlinks."""
 
     def __init__(self):
+        import resource
+
+        soft_limit, _ = resource.getrlimit(resource.RLIMIT_NOFILE)
+        self._max_paths = 1024 if soft_limit == resource.RLIM_INFINITY else min(1024, soft_limit // 2)
         self._resources = ExitStack()
         self._queue = select.kqueue()
         self._resources.callback(self._queue.close)
@@ -78,7 +84,7 @@ class _SkillTreeWatch:
     def add(self, path: Path) -> None:
         if path in self._paths:
             return
-        if len(self._paths) >= 1024:
+        if len(self._paths) >= self._max_paths:
             raise OSError("Too many skill paths to watch")
         try:
             fd = os.open(path, os.O_EVTONLY)
@@ -141,7 +147,7 @@ def _skill_from_file(path: Path, *, group: str, relative: str) -> dict | None:
 
 
 def _list_skills_from_disk() -> list[dict]:
-    global _skill_snapshot
+    global _skill_snapshot, _skill_watch_retry
     root = _skills_root()
     with _disk_skill_lock:
         if _skill_snapshot is not None:
@@ -155,6 +161,9 @@ def _list_skills_from_disk() -> list[dict]:
             watch.close()
         if not hasattr(select, "kqueue") or not hasattr(os, "O_EVTONLY"):
             return _scan_disk_skills(root)
+        retry_root, retry_at = _skill_watch_retry
+        if retry_root == root and monotonic() < retry_at:
+            return _scan_disk_skills(root)
         try:
             with ExitStack() as cleanup:
                 watch = _SkillTreeWatch()
@@ -164,17 +173,19 @@ def _list_skills_from_disk() -> list[dict]:
                 skills = _scan_disk_skills(root, watch)
                 cleanup.pop_all()
         except OSError:
+            _skill_watch_retry = (root, monotonic() + 30)
             return _scan_disk_skills(root)
         _skill_snapshot = root, watch, skills
         return skills
 
 
 def _clear_disk_skills() -> None:
-    global _skill_snapshot
+    global _skill_snapshot, _skill_watch_retry
     with _disk_skill_lock:
         if _skill_snapshot is not None:
             _skill_snapshot[1].close()
             _skill_snapshot = None
+        _skill_watch_retry = (None, 0.0)
         _skill_inventory.clear()
         _disk_skills.clear()
 

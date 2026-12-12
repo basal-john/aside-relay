@@ -355,6 +355,19 @@ class RelayReadCacheTests(support.IsolatedBackendTest):
         replacement.replace(definition)
         self.assertEqual(native_workspace._list_skills_from_disk()[0]["name"], "replacement")
 
+    @unittest.skipUnless(hasattr(native_workspace.select, "kqueue"), "macOS vnode watches required")
+    async def test_disk_skill_watch_failure_keeps_mtime_checks_active(self):
+        skill = self.root / "skills" / "user" / "local" / "SKILL.md"
+        skill.parent.mkdir(parents=True)
+        skill.write_text("---\nname: original\n---\n", encoding="utf-8")
+        with patch.object(native_workspace, "_SkillTreeWatch", side_effect=OSError) as watch:
+            self.assertEqual(native_workspace._list_skills_from_disk()[0]["name"], "original")
+            skill.write_text("---\nname: replaced\n---\n", encoding="utf-8")
+            self.assertEqual(native_workspace._list_skills_from_disk()[0]["name"], "replaced")
+            skill.unlink()
+            self.assertEqual(native_workspace._list_skills_from_disk(), [])
+            watch.assert_called_once()
+
     async def _workspace_with_skill_fallback(self, procedure, value, *, mutation=False):
         if procedure == "projects.listSkillsForSettings":
             raise native_workspace.HTTPException(501)
