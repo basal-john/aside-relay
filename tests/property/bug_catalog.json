@@ -202,9 +202,8 @@
       "subject": "Restore the last conversation on launch and use Saul portrait icons",
       "layer": "frontend",
       "bug_class": "Restore chat at launch",
-      "property_test": null,
-      "existing_test": "tests/e2e/ios-redesign.spec.ts",
-      "coverage_gap": "Generate valid, missing and malformed persisted route state."
+      "property_test": "chat bootstrap uses saved credentials across transient failures and restores only eligible conversations",
+      "existing_test": "tests/e2e/ios-redesign.spec.ts"
     },
     {
       "sha": "e723e33",
@@ -311,9 +310,8 @@
       "subject": "fix: start every phone card with Opus 5.5 High",
       "layer": "frontend",
       "bug_class": "Starter model override",
-      "property_test": null,
-      "existing_test": "tests/e2e/ios-redesign.spec.ts",
-      "coverage_gap": "Generate persisted model and difficulty choices through the starter UI."
+      "property_test": "phone starters select high Opus until the current starter is manually overridden",
+      "existing_test": "tests/e2e/ios-redesign.spec.ts"
     },
     {
       "sha": "8c2d062",
@@ -574,8 +572,7 @@
       "subject": "fix: serialize native preference writes and validate history targets",
       "layer": "backend",
       "bug_class": "Serialized native preview writes and history validation",
-      "property_test": null,
-      "coverage_gap": "Generate concurrent preference writes and invalid history destinations."
+      "property_test": "test_workspace_concurrent_writes_preserve_fields_and_reject_invalid_history_targets"
     },
     {
       "sha": "83a9c74",
@@ -605,18 +602,16 @@
       "subject": "fix: cancel superseded model selection requests",
       "layer": "frontend",
       "bug_class": "Superseded model selection",
-      "property_test": null,
-      "existing_test": "tests/e2e/workspace-contract-regression.spec.ts",
-      "coverage_gap": "The historical regression is stale async application. Decoder checks do not exercise cancellation."
+      "property_test": "superseded model mutations cannot overwrite a new conversation",
+      "existing_test": "tests/e2e/workspace-contract-regression.spec.ts"
     },
     {
       "sha": "8a17980",
       "subject": "fix: ignore stale context picker responses",
       "layer": "frontend",
       "bug_class": "Reject stale context picker reads",
-      "property_test": null,
-      "existing_test": "tests/e2e/workspace-contract-regression.spec.ts",
-      "coverage_gap": "The historical regression is async response ordering. Decoder checks do not exercise it."
+      "property_test": "context picker ignores stale roots, tabs and folder responses after a conversation switch",
+      "existing_test": "tests/e2e/workspace-contract-regression.spec.ts"
     },
     {
       "sha": "da06d7b",
@@ -677,18 +672,16 @@
       "subject": "fix: render queued documents as named file links",
       "layer": "frontend",
       "bug_class": "Queued attachments render as file links",
-      "property_test": null,
-      "existing_test": "tests/e2e/queue.spec.ts",
-      "coverage_gap": "Generate full queued message rendering and compare visible attachment names."
+      "property_test": "queued document attachments keep their names and open as isolated file links",
+      "existing_test": "tests/e2e/queue.spec.ts"
     },
     {
       "sha": "aee258d",
       "subject": "fix: resolve Markdown images through the conversation file API",
       "layer": "frontend",
       "bug_class": "Markdown images resolve through conversation file API",
-      "property_test": null,
-      "existing_test": "tests/e2e/attachments-regression.spec.ts",
-      "coverage_gap": "Generate image syntax through Markdown rendering. Generic activity file URL tests do not reach this path."
+      "property_test": "ordered Markdown lists preserve nested bullets and route relative images through the conversation",
+      "existing_test": "tests/e2e/attachments-regression.spec.ts"
     },
     {
       "sha": "bfc6054",
@@ -725,9 +718,9 @@
       "subject": "fix: clean up canceled turn startup resources",
       "layer": "backend",
       "bug_class": "Canceled turn startup releases resources",
-      "property_test": null,
+      "property_test": "test_canceling_a_turn_before_spawn_cleans_its_unpublished_stream_log",
       "existing_test": "tests/backend/test_runner.py",
-      "coverage_gap": "Generate cancellation points and verify file/process/session cleanup."
+      "coverage_gap": "Native startup and monotonic deadline handling are not exercised here."
     },
     {
       "sha": "a7c46c1",
@@ -785,9 +778,9 @@
       "subject": "fix: recover saved authentication after connection interruptions",
       "layer": "frontend",
       "bug_class": "Stored auth across network interruption",
-      "property_test": null,
+      "property_test": "chat bootstrap uses saved credentials across transient failures and restores only eligible conversations",
       "existing_test": "tests/e2e/auth-notifications-regression.spec.ts",
-      "coverage_gap": "Generate transient and terminal response ordering around saved auth and socket startup."
+      "coverage_gap": "Recovery of an in-flight send after transport loss is not exercised."
     },
     {
       "sha": "35222fe",
@@ -850,9 +843,9 @@
       "subject": "fix: match Aside chat and tab visibility",
       "layer": "backend",
       "bug_class": "Native tab and conversation visibility",
-      "property_test": null,
+      "property_test": "test_browser_lists_only_owned_live_tabs_and_scopes_the_cache",
       "existing_test": "tests/backend/test_api.py",
-      "coverage_gap": "Generate browser owner bindings and hidden or idle recents."
+      "coverage_gap": "Conversation visibility and recent sorting are not exercised here."
     },
     {
       "sha": "2b59354",
@@ -998,18 +991,18 @@
       "subject": "fix: restore browser bindings and show live session previews",
       "layer": "backend",
       "bug_class": "Browser and conversation synchronization",
-      "property_test": null,
+      "property_test": "test_browser_binding_recovers_only_default_public_windows_and_closes_resolver",
       "existing_test": "tests/backend/test_runner.py",
-      "coverage_gap": "Generate restored, missing and changed target bindings across sessions."
+      "coverage_gap": "Live session preview rendering is not exercised."
     },
     {
       "sha": "c5b95f6",
       "subject": "fix: automatically synchronize browser and conversation views",
-      "layer": "backend",
+      "layer": "frontend",
       "bug_class": "Browser and conversation synchronization",
-      "property_test": null,
+      "property_test": "view refresh coalesces foreground events and aborts work when hidden",
       "existing_test": "tests/backend/test_runner.py",
-      "coverage_gap": "Generate restored, missing and changed target bindings across sessions."
+      "coverage_gap": "The shared synchronization hook is exercised. Browser and conversation callers are not mounted together."
     },
     {
       "sha": "b6c2629",
@@ -1058,8 +1051,7 @@
       "subject": "fix(md): nested lists — bullets under numbered items no longer reset numbering",
       "layer": "frontend",
       "bug_class": "Nested list numbering",
-      "property_test": null,
-      "coverage_gap": "The handwritten parser has been replaced. Generate lists through the present Markdown component."
+      "property_test": "ordered Markdown lists preserve nested bullets and route relative images through the conversation"
     }
   ]
 }

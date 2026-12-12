@@ -1033,3 +1033,185 @@ class PropertyRegressionTests(support.IsolatedBackendTest):
                 self.assertIn(body, restored["content"])
 
         await self.check_async([ASCII, WORD, WORD], property_under_test)
+
+    async def test_workspace_concurrent_writes_preserve_fields_and_reject_invalid_history_targets(self):
+        async def property_under_test(enabled, retention, typed, tool, policy, boundary, malformed):
+            state = {"memory": {}, "contextAwareness": {}, "permission": {"rules": {"default": "ask"}}}
+            history = []
+
+            async def rpc(procedure, value, *, mutation=False):
+                if procedure == "settings.getAll":
+                    snapshot = {key: item.copy() for key, item in state.items()}
+                    await asyncio.sleep(0)
+                    return snapshot
+                if procedure == "settings.set":
+                    self.assertTrue(mutation)
+                    await asyncio.sleep(0)
+                    state[value["key"]] = value["value"]
+                    return {"ok": True}
+                self.assertEqual(procedure, "contextAwareness.clear")
+                self.assertTrue(mutation)
+                history.append(value["target"])
+                return {"ok": True}
+
+            self.native_call.side_effect = rpc
+            with patch.object(native_workspace, "PREFERENCE_WRITE_LOCK", asyncio.Lock()):
+                await asyncio.gather(
+                    native_workspace.update_memory_preferences({"enabled": enabled}),
+                    native_workspace.update_memory_preferences({"episodicRetentionDays": retention}),
+                    native_workspace.update_context_awareness({"captureTypedText": typed}),
+                    native_workspace.update_context_awareness({"retentionDays": retention}),
+                    native_workspace.update_tool_permission({"tool": "a-" + tool, "policy": policy}),
+                    native_workspace.update_tool_permission({"tool": "b-" + tool, "policy": "ask"}),
+                )
+            self.assertEqual(state["memory"], {"enabled": enabled, "episodicRetentionDays": retention})
+            self.assertEqual(state["contextAwareness"], {"captureTypedText": typed, "retentionDays": retention})
+            rules = state["permission"]["rules"]
+            self.assertEqual(rules["default"], "ask")
+            self.assertEqual(
+                {item["tool"]: group for group in ("ask", "allow", "deny") for item in rules[group]},
+                {"a-" + tool: policy, "b-" + tool: "ask"},
+            )
+            target = {"kind": "timeRange", "from": boundary, "to": boundary + 1}
+            for invalid in ({"kind": malformed}, {"kind": "timeRange", "from": boundary}):
+                with self.assertRaises(HTTPException) as rejection:
+                    await native_workspace.clear_context_history({"target": invalid})
+                self.assertEqual(rejection.exception.status_code, 400)
+            self.assertEqual(history, [])
+            await native_workspace.clear_context_history({"target": target})
+            self.assertEqual(history, [target])
+
+        await self.check_async([
+            bools(), ints(1, 100), bools(), ASCII, sampled_from(["allow", "ask", "deny"]),
+            ints(0, 100_000), sampled_from([[], {}, 0, None, "unsupported"]),
+        ], property_under_test)
+
+    async def test_canceling_a_turn_before_spawn_cleans_its_unpublished_stream_log(self):
+        async def property_under_test(id, prompt, resuming, cancel_during_spawn):
+            entered = asyncio.Event()
+            spawn_args = []
+
+            async def list_session_ids():
+                if not cancel_during_spawn:
+                    entered.set()
+                    await asyncio.Future()
+                return []
+
+            async def repair_binding(_session):
+                if not cancel_during_spawn:
+                    entered.set()
+                    await asyncio.Future()
+
+            async def spawn(args):
+                spawn_args.append(args)
+                entered.set()
+                await asyncio.Future()
+
+            directory = str(self.root)
+            with (
+                patch.object(runner.tempfile, "tempdir", directory),
+                patch.object(runner, "list_session_ids", list_session_ids),
+                patch.object(runner, "repair_browser_binding", repair_binding),
+                patch.object(runner, "_spawn", spawn),
+                patch.object(sessions, "load_messages", AsyncMock(return_value=([], 0))),
+                patch.object(daemondb, "has_row", return_value=True),
+            ):
+                before = set(self.root.glob("aside-relay-stream-*.jsonl"))
+                start = runner.continue_run(id, prompt) if resuming else runner.start_run(prompt)
+                task = asyncio.create_task(start)
+                try:
+                    await asyncio.wait_for(entered.wait(), timeout=1)
+                    if cancel_during_spawn:
+                        self.assertEqual(len(spawn_args), 1)
+                        self.assertTrue(Path(spawn_args[0][1]).is_file())
+                finally:
+                    task.cancel()
+                    with self.assertRaises(asyncio.CancelledError):
+                        await task
+                self.assertEqual(set(self.root.glob("aside-relay-stream-*.jsonl")), before)
+                self.assertIsNone(runner.get_run(id))
+
+        await self.check_async([session_ids(), WORD, bools(), bools()], property_under_test)
+
+    async def test_browser_binding_recovers_only_default_public_windows_and_closes_resolver(self):
+        async def property_under_test(id, current, other, state, available):
+            current, other = current + 1, current + other + 2
+            profile = "profile-" + id
+            candidate = {"profileId": profile, "browserMode": "default", "windowId": other, "anchorTargetId": "tab-" + id}
+            initial = {"profileId": profile, "browserMode": "incognito" if state == "incognito" else "default", "windowId": current}
+            actions = []
+
+            async def rpc(procedure, value, *, mutation=False):
+                actions.append((procedure, value, mutation))
+                if procedure == "sessions.get":
+                    if value["sessionId"] == id:
+                        return {} if state == "missing" else {"browserBinding": initial}
+                    self.assertEqual(value["sessionId"], "resolver-session")
+                    return {"browserBinding": initial}
+                if procedure == "cli.replStart":
+                    return {"id": "resolver"}
+                if procedure == "cli.replRun":
+                    return {"content": [{"type": "text", "text": '"resolver-session"'}]}
+                return {}
+
+            async def extension(procedure, _value, route):
+                self.assertEqual(route, {"profileId": profile, "browserMode": "default"})
+                if procedure == "Aside.callExtensionMV3Api":
+                    return [{"id": current + 1 if state == "closed" else current, "incognito": state == "private"}]
+                self.assertEqual(procedure, "Aside.resolveBindingWindow")
+                return {"status": "ok", **candidate} if available else {"status": "missing"}
+
+            self.native_call.side_effect = rpc
+            self.extension_call.side_effect = extension
+            needs_repair = state in ("missing", "private", "closed")
+            if needs_repair and not available:
+                with self.assertRaises(ConnectionError):
+                    await daemon.repair_browser_binding(id)
+            else:
+                await daemon.repair_browser_binding(id)
+            writes = [(value["sessionId"], value["browserBinding"], mutation) for action, value, mutation in actions if action == "sessions.update"]
+            self.assertEqual(writes, [(id, candidate, True)] if needs_repair and available else [])
+            self.assertEqual([value["id"] for action, value, _ in actions if action == "cli.replClose"],
+                             ["resolver"] if state == "missing" else [])
+
+        await self.check_async([
+            session_ids(), ints(0, 128), ints(0, 128), sampled_from(["live", "missing", "private", "closed", "incognito"]), bools(),
+        ], property_under_test)
+
+    async def test_browser_lists_only_owned_live_tabs_and_scopes_the_cache(self):
+        async def property_under_test(id, names, active_missing):
+            ids = [f"{index}-{name}" for index, name in enumerate(names, 1)]
+            target = dict(zip(("shared", "blank", "other", "active", "internal"), ids[2:], strict=True))
+            tabs = [{"targetId": target[kind], "title": kind, "url": "https://example.test/" + kind,
+                     "windowId": 2 if kind == "other" else 1, "index": index, "active": kind == "other"}
+                    for index, kind in enumerate(["shared", "blank", "other", "active", "internal"])]
+            tabs += [{"targetId": ids[index], "title": f"Chat {index}", "url": f"https://example.test/{index}",
+                      "windowId": 1, "index": index + 10, "active": False} for index in range(2)]
+            next(tab for tab in tabs if tab["targetId"] == target["internal"])["url"] = "chrome://settings/"
+            active = target["active"] if active_missing else ids[0]
+            owned = [{"targetId": ids[index], "ownership": "owned", "url": f"https://example.test/{index}",
+                      "createdAt": f"2026-01-0{index + 1}"} for index in range(2)]
+            owned += [{"targetId": target["shared"], "ownership": "shared", "url": "https://example.test/"},
+                      {"targetId": target["blank"], "ownership": "owned", "url": "about:blank"}]
+
+            async def rpc(procedure, value):
+                self.assertEqual(value["sessionId"], id)
+                if procedure == "sessions.get":
+                    return {"browserBinding": {"windowId": 1}, "activeTabTargetId": active}
+                self.assertEqual(procedure, "sessions.tabs.list")
+                return owned
+
+            async def repl(_code, **_kwargs):
+                return [tab.copy() for tab in tabs]
+
+            self.native_call.side_effect = rpc
+            with patch.object(browser.mcp, "repl_json", repl), patch.object(browser, "_tabs_cache", None):
+                visible = await browser.list_tabs(session_id=id)
+                all_tabs = await browser.list_tabs(session_id=id, show_all=True)
+                self.assertEqual(await browser.list_tabs(session_id=id), visible)
+            self.assertEqual([tab["targetId"] for tab in visible], [ids[1], ids[0]] + ([active] if active_missing else []))
+            self.assertEqual([tab["targetId"] for tab in visible if tab["active"]], [active])
+            self.assertEqual([tab["targetId"] for tab in all_tabs if tab["targetId"] not in ids[:2]],
+                             [target[kind] for kind in ("shared", "blank", "active")])
+
+        await self.check_async([session_ids(), lists(ASCII, 7, 7), bools()], property_under_test)

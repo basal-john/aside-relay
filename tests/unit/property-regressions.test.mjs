@@ -2,10 +2,12 @@ import assert from 'node:assert/strict'
 import { registerHooks } from 'node:module'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
+import { fileURLToPath } from 'node:url'
 import vm from 'node:vm'
 import { JSDOM } from 'jsdom'
 import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
+import { renderToStaticMarkup } from 'react-dom/server'
 import { build } from 'vite'
 import { bools, dicts, floats, forall, ints, lists, one_of, PropertyFailure, sampled_from, session_ids, text, urls } from '../property/pbt.mjs'
 import { dismissBootScreen } from '../../web/src/boot.ts'
@@ -22,6 +24,7 @@ import { skillReference, slashQueryAt } from '../../web/src/slashCommands.ts'
 import { isSocketSilent } from '../../web/src/socketWatchdog.ts'
 import { swipeVisibility } from '../../web/src/swipeState.ts'
 import { applyTheme, loadAppearance } from '../../web/src/theme.ts'
+import { useAutoRefresh } from '../../web/src/useAutoRefresh.ts'
 import { dailyBudget, elapsedPercent, paceLabel } from '../../web/src/usageMetrics.ts'
 import { visualDocument, visualTheme } from '../../web/src/visual.ts'
 
@@ -37,13 +40,34 @@ const { readComposerDraft, saveComposerDraft } = await import('../../web/src/com
 const { usePushNotifications } = await import('../../web/src/notifications.ts')
 resolutionHook.deregister()
 
-async function viteComponent(entry) {
+const viteEntry = fileURLToPath(new URL('../property/virtual-entry.mjs', import.meta.url))
+let componentBundle
+const components = () => componentBundle ??= buildComponents()
+
+async function buildComponents() {
+  const exports = {
+    'PopoverMenu.tsx': 'PopoverMenu',
+    'chat.ts': 'useChat',
+    'ModelPicker.tsx': 'useModelSelection',
+    'ContextPicker.tsx': 'ContextPicker',
+    'QueuedMessages.tsx': 'QueuedBubble',
+    'Messages.tsx': 'Messages',
+  }
+  const entrySource = Object.entries(exports).map(([file, names]) => {
+    const path = fileURLToPath(new URL('../../web/src/' + file, import.meta.url))
+    return 'export { ' + names + ' } from ' + JSON.stringify(path)
+  }).join('\n')
   const [bundle] = await build({
     logLevel: 'silent',
+    plugins: [{
+      name: 'relay-property-components',
+      resolveId: id => id === viteEntry ? '\0' + viteEntry : undefined,
+      load: id => id === '\0' + viteEntry ? entrySource : undefined,
+    }],
     build: {
       write: false,
-      lib: { entry, formats: ['es'] },
-      rolldownOptions: { external: [/^react(?:-dom)?(?:\/|$)/, '@stylexjs/stylex'] },
+      lib: { entry: viteEntry, formats: ['es'], fileName: 'relay-property-components' },
+      rolldownOptions: { external: id => !id.startsWith('.') && !id.startsWith('/') && !id.startsWith('\0') },
     },
   })
   const { code } = bundle.output.find(asset => asset.type === 'chunk' && asset.isEntry)
@@ -489,7 +513,7 @@ property('phone popover ignores phantom pointerdowns and closes on real outside 
   const cleanups = []
   const window = withDom(t, cleanups)
   window.HTMLElement.prototype.showPopover = () => {}
-  const { PopoverMenu } = await viteComponent('src/PopoverMenu.tsx')
+  const { PopoverMenu } = await components()
   const anchor = document.createElement('button')
   document.body.append(anchor)
   const root = createRoot(document.querySelector('main'))
@@ -514,6 +538,370 @@ property('phone popover ignores phantom pointerdowns and closes on real outside 
     assert.equal(closed, 0)
     tap(document.body, x, y)
     assert.equal(closed, 1)
+  }
+})
+
+property('chat bootstrap uses saved credentials across transient failures and restores only eligible conversations', [
+  session_ids(), sampled_from(['web', 'saved', 'network', 'unavailable', 'denied']),
+  sampled_from(['saved', 'missing', 'invalid', 'new', 'prompt', 'route']), ints(0, 20), bools(),
+], async t => {
+  const { useChat } = await components()
+  const window = withDom(t)
+  let observed, sockets, requests, fetchFixture
+  class Socket {
+    static CONNECTING = 0
+    static OPEN = 1
+    readyState = Socket.CONNECTING
+    constructor(url) { this.url = url; sockets.push(this) }
+    close() { this.readyState = 3 }
+  }
+  putGlobals(t, { WebSocket: Socket, fetch: (...args) => fetchFixture(...args) })
+  function Probe() { observed = useChat(); return null }
+  return async (id, auth, mode, seq, closeBeforeOpen) => {
+    const unexpected = []
+    requests = []
+    sockets = []
+    window.localStorage.clear()
+    window.localStorage.setItem('token', 'saved-' + id)
+    window.localStorage.setItem('lastSession', mode === 'invalid' ? '../' + id : id)
+    if (mode === 'new') window.localStorage.setItem('lastSessionMode', 'new')
+    const target = mode === 'route' ? 'route-' + id.slice(6) : id
+    window.history.replaceState({}, '', mode === 'route' ? '/c/' + target : mode === 'prompt' ? '/#prompt=hello' : '/')
+    const token = (auth === 'web' ? 'web-' : 'saved-') + id
+    fetchFixture = async (path, init) => {
+      requests.push([path, new Headers(init?.headers).get('authorization')])
+      if (path === '/api/web-token') return auth === 'web' ? Response.json({ token }) : new Response('', { status: 403 })
+      if (path === '/api/auth') {
+        if (!sockets.length && auth === 'network') throw new TypeError('network unavailable')
+        if (!sockets.length && auth === 'unavailable') return new Response('', { status: 503 })
+        if (auth === 'denied') return new Response('', { status: 401 })
+        return Response.json({})
+      }
+      if (path.startsWith('/api/sessions?')) return auth === 'denied' ? new Response('', { status: 401 }) : Response.json({ items: [], total: 0, matched: 0 })
+      if (path.endsWith('/read')) return Response.json({})
+      if (path.endsWith('/followups')) return Response.json({ items: [], isPaused: false })
+      if (path.startsWith(`/api/sessions/${target}/messages?`)) return Response.json({
+        sessionId: target, messages: mode === 'missing' ? [] : [{ role: 'user', seq, blocks: [{ type: 'text', text: 'hello' }] }],
+        offset: 0, nextSeq: seq + 1, running: false,
+      })
+      unexpected.push(path)
+      return new Response('', { status: 404 })
+    }
+    const root = createRoot(document.querySelector('main'))
+    try {
+      await act(() => root.render(createElement(Probe)))
+      assert.equal(observed.isReady, true)
+      assert.deepEqual(unexpected, [])
+      assert.deepEqual(requests[0], ['/api/web-token', null])
+      if (auth !== 'web') assert.deepEqual(requests[1], ['/api/auth', 'Bearer saved-' + id])
+      if (auth === 'denied') {
+        assert.match(observed.authError, /^Authentication failed/)
+        assert.equal(sockets.length, 0)
+        assert.ok(requests.slice(2).every(([path, authorization]) => path.startsWith('/api/sessions?') && authorization === null))
+        return
+      }
+      assert.equal(observed.authError, undefined)
+      assert.equal(window.localStorage.getItem('token'), token)
+      assert.deepEqual(sockets.map(socket => socket.url), ['wss://relay.test/ws'])
+      assert.ok(requests.some(([path, authorization]) => path.startsWith('/api/sessions?') && authorization === 'Bearer ' + token))
+      const restored = mode === 'saved' || mode === 'route'
+      assert.equal(observed.sessionId, restored ? target : undefined)
+      assert.equal(window.location.pathname, restored ? '/c/' + target : '/')
+      assert.equal(requests.some(([path]) => path.includes('/messages?')), restored || mode === 'missing')
+      const priorAuthRequests = requests.filter(([path]) => path === '/api/auth').length
+      await act(() => {
+        const first = sockets[0]
+        if (!closeBeforeOpen) first.onopen()
+        first.onclose({ code: closeBeforeOpen ? 1006 : 4401 })
+      })
+      assert.deepEqual(sockets.map(socket => socket.url), ['wss://relay.test/ws', 'wss://relay.test/ws'])
+      assert.deepEqual(requests.filter(([path]) => path === '/api/auth').slice(priorAuthRequests),
+        [['/api/auth', 'Bearer ' + token]])
+      assert.equal(observed.authError, undefined)
+    } finally {
+      await act(() => root.unmount())
+    }
+  }
+})
+
+property('view refresh coalesces foreground events and aborts work when hidden', [
+  ints(50, 900), lists(sampled_from(['focus', 'online', 'pageshow']), 1, 8), bools(),
+], t => {
+  const window = withDom(t)
+  let visible, nextTimer, pending, sequence
+  const timers = new Map()
+  Object.defineProperty(document, 'visibilityState', { get: () => visible ? 'visible' : 'hidden' })
+  window.setTimeout = (work, delay) => {
+    timers.set(++nextTimer, { work, delay })
+    return nextTimer
+  }
+  window.clearTimeout = id => timers.delete(id)
+  const refresh = signal => {
+    const response = Promise.withResolvers()
+    pending.push({ signal, ...response })
+    return response.promise
+  }
+  function Probe({ interval }) { useAutoRefresh(refresh, interval); return null }
+  return async (interval, events, hidesEarly) => {
+    visible = true
+    nextTimer = 0
+    pending = []
+    sequence = 0
+    timers.clear()
+    const root = createRoot(document.querySelector('main'))
+    const tick = expected => {
+      assert.deepEqual([...timers.values()].map(({ delay }) => delay), [expected])
+      const [id, timer] = timers.entries().next().value
+      timers.delete(id)
+      timer.work()
+    }
+    try {
+      await act(() => root.render(createElement(Probe, { interval })))
+      for (const event of events) window.dispatchEvent(new window.Event(event))
+      assert.equal(pending.length, 1)
+      if (hidesEarly) {
+        visible = false
+        document.dispatchEvent(new window.Event('visibilitychange'))
+        assert.equal(pending[0].signal.aborted, true)
+      }
+      pending[sequence++].resolve()
+      await Promise.resolve()
+      tick(0)
+      assert.equal(pending.length, hidesEarly ? 1 : 2)
+      if (hidesEarly) {
+        visible = true
+        document.dispatchEvent(new window.Event('visibilitychange'))
+      }
+      assert.equal(pending.length, 2)
+      pending[sequence++].resolve()
+      await Promise.resolve()
+      tick(interval)
+      assert.equal(pending.length, 3)
+      assert.equal(pending[2].signal.aborted, false)
+    } finally {
+      await act(() => root.unmount())
+      for (const request of pending) request.resolve()
+      assert.ok(pending.every(request => request.signal.aborted || request !== pending.at(-1)))
+      assert.equal(timers.size, 0)
+    }
+  }
+})
+
+const modelCases = [word, session_ids(), sampled_from(['low', 'high']), bools()]
+
+property('superseded model mutations cannot overwrite a new conversation', modelCases, async t => {
+  const { useModelSelection } = await components()
+  const window = withDom(t)
+  let selection
+  function Probe({ chat, notify }) { selection = useModelSelection(chat, notify); return null }
+  return async (name, id, effort, staleSucceeds) => {
+    window.localStorage.clear()
+    const previous = 'a-' + id, next = 'b-' + id
+    const model = { id: 'm-' + name, name, provider: 'test', thinkingLevels: ['low', 'high'], supportsFastMode: true }
+    const config = { modelId: model.id, provider: model.provider, thinkingLevel: effort, fastMode: false }
+    const nextConfig = { ...config, thinkingLevel: effort === 'low' ? 'high' : 'low', fastMode: true }
+    const response = Promise.withResolvers()
+    const notices = [], mutations = []
+    const request = async (path, init) => {
+      if (init?.method === 'PUT') {
+        mutations.push({ path, ...init })
+        return response.promise
+      }
+      return Response.json({ items: [model], current: path.endsWith(next) ? nextConfig : config })
+    }
+    const notify = (...args) => notices.push(args)
+    const root = createRoot(document.querySelector('main'))
+    const select = sessionId => act(() => root.render(createElement(Probe, { chat: { sessionId, request, isReady: true }, notify })))
+    try {
+      await select(previous)
+      assert.deepEqual(selection.current, config)
+      let update
+      await act(() => { update = selection.select(model, nextConfig.thinkingLevel) })
+      assert.deepEqual(mutations.map(mutation => mutation.path), ['/api/sessions/' + previous + '/model'])
+      assert.equal(JSON.parse(mutations[0].body).thinkingLevel, nextConfig.thinkingLevel)
+      assert.equal(selection.isUpdating, true)
+      await select(next)
+      assert.equal(mutations[0].signal.aborted, true)
+      assert.deepEqual(selection.current, nextConfig)
+      await act(async () => {
+        if (staleSucceeds) response.resolve(Response.json(config))
+        else response.reject(new Error('stale failure'))
+        assert.equal(await update, false)
+      })
+      assert.deepEqual(selection.current, nextConfig)
+      assert.equal(selection.isUpdating, false)
+      assert.deepEqual(notices, [])
+      assert.equal(window.localStorage.getItem('asideModel'), null)
+    } finally {
+      await act(() => root.unmount())
+    }
+  }
+})
+
+property('context picker ignores stale roots, tabs and folder responses after a conversation switch', [
+  session_ids(), word, bools(), bools(),
+], async t => {
+  const { ContextPicker } = await components()
+  const window = withDom(t)
+  window.matchMedia = query => ({
+    matches: query === '(prefers-reduced-motion: reduce)', addEventListener() {}, removeEventListener() {},
+    addListener() {}, removeListener() {},
+  })
+  const { prototype } = window.HTMLDialogElement
+  prototype.showModal ??= function () { this.setAttribute('open', '') }
+  prototype.close ??= function () { this.removeAttribute('open') }
+  window.HTMLElement.prototype.attachEvent ??= () => {}
+  window.HTMLElement.prototype.detachEvent ??= () => {}
+  putGlobals(t, {
+    matchMedia: window.matchMedia, Element: window.Element, HTMLElement: window.HTMLElement,
+    HTMLDialogElement: window.HTMLDialogElement, SVGElement: window.SVGElement,
+  })
+
+  return async (id, name, staleFolder, rejectStale) => {
+    const previous = 'a-' + id, next = 'b-' + id
+    const stale = Promise.withResolvers()
+    const seen = []
+    const request = async (path, { signal }) => {
+      const { pathname, searchParams } = new URL(path, window.location.href)
+      const session = searchParams.get('session')
+      const old = session === previous
+      const label = (old ? 'Previous ' : 'Current ') + name
+      seen.push({ pathname, session, signal })
+      switch (pathname) {
+        case '/api/native/files/roots':
+          if (old && !staleFolder) return stale.promise
+          return Response.json({ items: [{ id: session, name: label, path: '/' + session }] })
+        case '/api/tabs':
+          return Response.json({ tabs: [{ targetId: session, title: label + ' tab', url: 'https://example.test/' + session }] })
+        case '/api/native/files/browse':
+          return stale.promise
+        case '/api/native/workspace/skills':
+          return Response.json([])
+        default:
+          assert.fail(path)
+      }
+    }
+    const root = createRoot(document.querySelector('main'))
+    const close = () => {}
+    const open = sessionId => act(() => root.render(createElement(ContextPicker, { request, sessionId, onClose: close })))
+    const labels = () => [...document.querySelectorAll('dialog strong')].map(element => element.textContent)
+    try {
+      await open(previous)
+      if (staleFolder) {
+        const folder = [...document.querySelectorAll('dialog button')].find(button => button.querySelector('strong')?.textContent === 'Previous ' + name)
+        assert.ok(folder)
+        await act(() => folder.click())
+      }
+      const stalePath = staleFolder ? '/api/native/files/browse' : '/api/native/files/roots'
+      const oldRequest = seen.find(call => call.pathname === stalePath && call.session === previous)
+      assert.equal(oldRequest?.signal.aborted, false)
+      await open(next)
+      assert.equal(oldRequest.signal.aborted, true)
+      const expected = ['Current ' + name, 'Current ' + name + ' tab']
+      assert.deepEqual(labels(), expected)
+      await act(() => {
+        if (rejectStale) stale.reject(new Error('stale failure'))
+        else stale.resolve(Response.json({ items: [{
+          id: 'stale', name: 'Previous ' + name, kind: 'file', path: '/old', absolutePath: '/old',
+        }] }))
+      })
+      assert.deepEqual(labels(), expected)
+      assert.equal(document.querySelector('dialog [role="status"]'), null)
+    } finally {
+      await act(() => root.unmount())
+    }
+  }
+})
+
+property('phone starters select high Opus until the current starter is manually overridden', [word, sampled_from(['low', 'high']), bools()], async t => {
+  const { useModelSelection } = await components()
+  const window = withDom(t)
+  let selection
+  function Probe({ chat, starter, notify }) { selection = useModelSelection(chat, notify, starter); return null }
+  return async (name, effort, catalogHasOpus) => {
+    window.localStorage.clear()
+    const opus = { id: 'claude-opus-5-5', name: 'Opus', provider: 'claude-code', thinkingLevels: ['low', 'high'], supportsFastMode: false }
+    const saved = { id: 'm-' + name, name, provider: 'test', thinkingLevels: ['low', 'high'], supportsFastMode: true }
+    const defaultConfig = { modelId: saved.id, provider: saved.provider, thinkingLevel: effort, fastMode: true }
+    const opusConfig = { modelId: opus.id, provider: opus.provider, thinkingLevel: 'high', fastMode: false }
+    window.localStorage.setItem('asideModel', saved.provider + '/' + saved.id)
+    window.localStorage.setItem('asideThinkingLevel', effort)
+    const items = catalogHasOpus ? [saved, opus] : [saved]
+    const chat = { isReady: true, request: async () => Response.json({ items, current: defaultConfig }) }
+    const notify = () => assert.fail('an in-memory preference must save')
+    const root = createRoot(document.querySelector('main'))
+    const starter = { title: name }
+    try {
+      await act(() => root.render(createElement(Probe, { chat, starter, notify })))
+      assert.deepEqual(selection.current, catalogHasOpus ? opusConfig : defaultConfig)
+      await act(async () => assert.equal(await selection.select(saved, effort), true))
+      assert.deepEqual(selection.current, defaultConfig)
+      await act(() => root.render(createElement(Probe, { chat, starter: { title: name + ' next' }, notify })))
+      assert.deepEqual(selection.current, catalogHasOpus ? opusConfig : defaultConfig)
+    } finally {
+      await act(() => root.unmount())
+    }
+  }
+})
+
+property('queued document attachments keep their names and open as isolated file links', [
+  session_ids(), lists(word, 2, 5), ints(0, 20),
+], async t => {
+  const { QueuedBubble } = await components()
+  const cleanups = []
+  const window = withDom(t, cleanups)
+  const root = createRoot(document.querySelector('main'))
+  cleanups.push(() => act(() => root.unmount()))
+  const ignore = () => {}
+  return async (id, names, index) => {
+    const attachments = names.map((value, i) => {
+      const name = i === 0 ? value + '.png' : value + ' #' + i + '.pdf'
+      return { id: id + '-' + i, name, mime: i === 0 ? 'image/png' : 'application/pdf', url: '/api/uploads/' + id + '/' + encodeURIComponent(name) }
+    })
+    await act(() => root.render(createElement(QueuedBubble, {
+      message: { id, status: 'queued', prompt: 'Files', attachments }, index, chat: { isRunning: false },
+      isEditing: false, isAnotherEditing: false, editText: '', onEditTextChange: ignore, onEditingChange: ignore,
+    })))
+    const queue = window.document.querySelector('article')
+    assert.equal(queue.getAttribute('aria-label'), 'Queued message ' + (index + 1))
+    assert.deepEqual([...queue.querySelectorAll('img')].map(img => [img.getAttribute('src'), img.alt]), [[attachments[0].url, attachments[0].name]])
+    assert.deepEqual([...queue.querySelectorAll('a')].map(link => [link.getAttribute('href'), link.textContent, link.target, link.rel]),
+      attachments.slice(1).map(attachment => [attachment.url, attachment.name, '_blank', 'noopener noreferrer']))
+  }
+})
+
+property('ordered Markdown lists preserve nested bullets and route relative images through the conversation', [
+  session_ids(), ints(1, 200), lists(word, 2, 4), word, bools(),
+], async t => {
+  const { Messages } = await components()
+  const window = withDom(t)
+  putGlobals(t, { matchMedia: () => ({ matches: false }) })
+  const container = window.document.querySelector('main')
+  const ignore = () => {}
+  return (id, start, items, name, live) => {
+    const relative = 'assets/' + encodeURIComponent(name + ' #1.png')
+    const remote = 'https://example.test/' + encodeURIComponent(name)
+    const body = items.flatMap((item, index) => [
+      (start + index) + '. Item ' + item,
+      ' '.repeat(String(start + index).length + 2) + '- Nested ' + item,
+    ]).join('\n') + '\n\n![Relative](' + relative + ')\n\n![Remote](' + remote + ')'
+    const chat = {
+      sessionId: id, isRunning: live, queuedMessages: [],
+      messages: live ? [] : [{ role: 'assistant', seq: 1, blocks: [{ type: 'text', text: body }] }],
+      liveAssistant: live ? { streamId: 'live', done: false, text: body } : undefined,
+    }
+    container.innerHTML = renderToStaticMarkup(createElement(Messages, {
+      chat, modelCatalog: [], listRef: { current: null }, notify: ignore, onZoom: ignore,
+    }))
+    const [ordered, ...others] = container.querySelectorAll('.markdown ol')
+    assert.ok(ordered)
+    assert.deepEqual(others, [])
+    assert.equal(ordered.start, start)
+    assert.deepEqual([...ordered.children].map(item => [item.firstChild.textContent.trim(), item.querySelector('ul > li')?.textContent]),
+      items.map(item => ['Item ' + item, 'Nested ' + item]))
+    assert.deepEqual([...container.querySelectorAll('.markdown img')].map(img => [img.alt, img.getAttribute('src')]), [
+      ['Relative', '/api/sessions/' + encodeURIComponent(id) + '/file/' + relative], ['Remote', remote],
+    ])
   }
 })
 
@@ -574,7 +962,8 @@ test('service worker does not replace API or WS navigation failures with HTML', 
     const worker = serviceWorker()
     worker.setStatus(502)
     const request = { url: worker.origin + prefix + id, mode: 'navigate', method: 'GET' }
-    assert.equal(await worker.event('fetch', { request }), undefined)
+    const intercepted = await worker.event('fetch', { request })
+    assert.equal(intercepted && `${intercepted.status} ${await intercepted.text()}`, undefined)
   })
 })
 
