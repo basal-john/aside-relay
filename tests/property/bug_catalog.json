@@ -1,0 +1,1094 @@
+{
+  "base": "334c2d66a4fbf4f25aa8f8c3f1d3ef1fd9dd306c",
+  "commits_audited": 188,
+  "fixes": [
+    {
+      "sha": "334c2d6",
+      "subject": "Suppress routine HTTP client logs in the bridge",
+      "layer": "backend",
+      "bug_class": "HTTP logger suppression and relay diagnostics",
+      "property_test": "test_http_client_logging_redacts_device_and_query_credentials"
+    },
+    {
+      "sha": "c6e6c41",
+      "subject": "Retry incomplete MCP startup and report Python runtime health",
+      "layer": "backend",
+      "bug_class": "MCP warmup recovery",
+      "property_test": "test_mcp_warmup_backs_off_until_ready_and_reports_error_changes",
+      "existing_test": "tests/backend/test_health_and_mcp.py",
+      "coverage_gap": "The original subprocess probe cleanup still has example coverage."
+    },
+    {
+      "sha": "8fe3736",
+      "subject": "Ignore the daemon's provisional turn (id 0) and idle rows without finishedAt in turn alerts",
+      "layer": "backend",
+      "bug_class": "Provisional and unfinished turn suppression",
+      "property_test": "test_turn_alerts_skip_provisional_unfinished_owned_and_duplicate_turns"
+    },
+    {
+      "sha": "fa5fa55",
+      "subject": "Send run alerts through APNs only and alert turns started outside the relay",
+      "layer": "backend",
+      "bug_class": "Turn ownership and alert mutual exclusion",
+      "property_test": "test_turn_alerts_skip_provisional_unfinished_owned_and_duplicate_turns",
+      "coverage_gap": "The property does not exercise all APNs-only routing paths in the hub."
+    },
+    {
+      "sha": "19ac6ed",
+      "subject": "Report APNs permission and push ids, redact device tokens in httpx logs",
+      "layer": "backend",
+      "bug_class": "APNs token redaction and HTTP visibility",
+      "property_test": "test_http_client_logging_redacts_device_and_query_credentials",
+      "existing_test": "tests/backend/test_apns.py",
+      "coverage_gap": "Push acknowledgment metadata and authorization status have example tests only."
+    },
+    {
+      "sha": "0ec5827",
+      "subject": "Send run alerts to the native iPhone app through APNs",
+      "layer": "backend",
+      "bug_class": "APNs byte budget and notification routing",
+      "property_test": "test_apns_keeps_byte_budget_and_routes_only_valid_ids",
+      "coverage_gap": "Notification delivery, permissions and native app presentation are not exercised end to end.",
+      "also_tests": [
+        {
+          "layer": "backend",
+          "property_test": "test_draft_and_suspension_only_signal_actionable_transitions"
+        }
+      ]
+    },
+    {
+      "sha": "97ca998",
+      "subject": "Preserve session IDs across CLI arguments and activity file links",
+      "layer": "backend",
+      "bug_class": "Preserve leading-dash operands and URL-safe ID routing",
+      "property_test": "test_cli_options_cannot_consume_session_or_prompt_operands",
+      "existing_test": "tests/backend/test_runner.py",
+      "coverage_gap": "Resume still has example coverage.",
+      "also_tests": [
+        {
+          "layer": "frontend",
+          "property_test": "activity file links preserve URL-safe session IDs and literal file names"
+        },
+        {
+          "layer": "backend",
+          "property_test": "test_session_tables_preserve_id_title_and_type"
+        },
+        {
+          "layer": "backend",
+          "property_test": "test_cli_delete_preserves_failed_sessions_and_clears_successful_runs"
+        }
+      ]
+    },
+    {
+      "sha": "b83dede",
+      "subject": "Restore the mobile haptics switch and test the current chat drawer",
+      "layer": "frontend",
+      "bug_class": "Mobile haptics preference and settings visibility",
+      "property_test": "haptics honor user preference and touch iPad classification",
+      "existing_test": "tests/e2e/haptics.spec.ts",
+      "coverage_gap": "The historical visibility regression is checked by the existing mobile spec."
+    },
+    {
+      "sha": "e4eae0f",
+      "subject": "Parse Aside session lists by header and accept URL-safe IDs",
+      "layer": "backend",
+      "bug_class": "Session list dialects and URL-safe IDs",
+      "property_test": "test_session_tables_preserve_id_title_and_type"
+    },
+    {
+      "sha": "9fd4616",
+      "subject": "Match Basal chat typography to Aside",
+      "layer": "ui-visual-only",
+      "bug_class": "Chat bubble typography and right alignment",
+      "property_test": null,
+      "existing_test": "tests/e2e/chat-bubbles.spec.ts"
+    },
+    {
+      "sha": "a45d2e7",
+      "subject": "Keep Basal messages right-aligned in ice blue",
+      "layer": "ui-visual-only",
+      "bug_class": "Chat bubble typography and right alignment",
+      "property_test": null,
+      "existing_test": "tests/e2e/chat-bubbles.spec.ts"
+    },
+    {
+      "sha": "aa5587d",
+      "subject": "Keep diff controls visible for long filenames",
+      "layer": "frontend",
+      "bug_class": "Compact long diff path presentation",
+      "property_test": "Quiet Chat preserves literal filename substitutions and bounds streamed tool labels",
+      "existing_test": "tests/unit/quiet-chat.test.mjs",
+      "coverage_gap": "Long-filename action visibility in a narrow layout is outside this property.",
+      "also_tests": [
+        {
+          "layer": "frontend",
+          "property_test": "Quiet Chat counts diff lines and shortens activity paths"
+        }
+      ]
+    },
+    {
+      "sha": "84611e0",
+      "subject": "Polish Quiet Chat on narrow screens",
+      "layer": "frontend",
+      "bug_class": "Quiet Chat reasoning headline and bounded running tail",
+      "property_test": "Quiet Chat selects a reasoning headline and keeps running tail steps",
+      "existing_test": "tests/e2e/activity-status.spec.ts",
+      "coverage_gap": "The property does not measure activity-card overflow or narrow-screen spacing.",
+      "also_tests": [
+        {
+          "layer": "frontend",
+          "property_test": "Quiet Chat preserves literal filename substitutions and bounds streamed tool labels"
+        }
+      ]
+    },
+    {
+      "sha": "9f3bbf9",
+      "subject": "Keep live activity through canonical handoff",
+      "layer": "frontend",
+      "bug_class": "Live activity retained through canonical handoff",
+      "property_test": "canonical activity reconciles tool results without hiding unrelated running work",
+      "also_tests": [
+        {
+          "layer": "backend",
+          "property_test": "test_stream_handoff_suppresses_only_matching_final_responses"
+        }
+      ],
+      "coverage_gap": "The properties check snapshot suppression and frontend reconciliation. Live pump task replacement is not exercised."
+    },
+    {
+      "sha": "b41720d",
+      "subject": "Fall back to disk skills when Aside 2.0 drops listSkillsForSettings.",
+      "layer": "backend",
+      "bug_class": "Disk skill fallback when daemon procedure is unavailable",
+      "property_test": "test_skills_fall_back_to_disk_when_native_procedure_is_missing"
+    },
+    {
+      "sha": "cc6d606",
+      "subject": "Log why aside session list failed before returning 503 on delete",
+      "layer": "backend",
+      "bug_class": "Surface live-list CLI failure diagnostics",
+      "property_test": "test_cli_list_failure_never_decodes_stdout_as_a_success"
+    },
+    {
+      "sha": "0e15c83",
+      "subject": "Fix iPhone menus closing before an item is tapped, and clear project after a project chat starts",
+      "layer": "frontend",
+      "bug_class": "Phantom pointer must not dismiss menus",
+      "property_test": "phone popover ignores phantom pointerdowns and closes on real outside taps",
+      "existing_test": "tests/e2e/ios-redesign.spec.ts",
+      "coverage_gap": "The independent new-chat project reset is outside this property."
+    },
+    {
+      "sha": "cc4917b",
+      "subject": "Show Aside projects in the chat drawer and fix conversation delete on Aside 2.0",
+      "layer": "backend",
+      "bug_class": "CLI deletion on Aside 2.0",
+      "property_test": "test_cli_delete_preserves_failed_sessions_and_clears_successful_runs",
+      "existing_test": "tests/backend/test_runner.py"
+    },
+    {
+      "sha": "b19056d",
+      "subject": "Translate Aside 2.0 model speed to the fastMode the web client reads",
+      "layer": "backend",
+      "bug_class": "Daemon model speed compatibility",
+      "property_test": "test_model_speed_translation_preserves_provider_and_effort"
+    },
+    {
+      "sha": "3b1c5ab",
+      "subject": "Read Aside 2.0 transcripts from the daemon when messages.jsonl is missing",
+      "layer": "backend",
+      "bug_class": "Transcript fallback and REST-to-stream sequence continuity",
+      "property_test": "test_transcript_disk_and_daemon_agree_on_tails_and_sequences"
+    },
+    {
+      "sha": "c8be5fe",
+      "subject": "Fix mobile Home safe-area clipping and align side drawer with mockup.",
+      "layer": "frontend",
+      "bug_class": "Safe-area changes and scrim dismissal",
+      "property_test": null,
+      "existing_test": "tests/e2e/mobile-home.spec.ts",
+      "coverage_gap": "Generate mounted-app inset changes and input sequences."
+    },
+    {
+      "sha": "2fef70c",
+      "subject": "feat(mobile): monochrome BB Command Pulse, Live Mac Tabs, and drawer fixes",
+      "layer": "frontend",
+      "bug_class": "Drawer recovery and live tabs",
+      "property_test": null,
+      "existing_test": "tests/e2e/mobile-home.spec.ts",
+      "coverage_gap": "App navigation and browser availability changes need generated tests."
+    },
+    {
+      "sha": "c354e5d",
+      "subject": "Restore the last conversation on launch and use Saul portrait icons",
+      "layer": "frontend",
+      "bug_class": "Restore chat at launch",
+      "property_test": "chat bootstrap uses saved credentials across transient failures and restores only eligible conversations",
+      "existing_test": "tests/e2e/ios-redesign.spec.ts"
+    },
+    {
+      "sha": "e723e33",
+      "subject": "Fix monochrome relay controls and iPhone interaction regressions",
+      "layer": "frontend",
+      "bug_class": "iPhone touch interaction and platform detection",
+      "property_test": "haptics honor user preference and touch iPad classification",
+      "existing_test": "tests/e2e/ios-redesign.spec.ts",
+      "coverage_gap": "Phone-specific focus and control rendering changes are not all exercised by this property."
+    },
+    {
+      "sha": "4efee1c",
+      "subject": "Redesign relay panels and remove duplicate browser previews",
+      "layer": "frontend",
+      "bug_class": "Duplicate browser preview cards per target",
+      "property_test": "browser keeps one card per target and ignores a previous conversation response",
+      "existing_test": "tests/e2e/browser-preview-regression.spec.ts",
+      "coverage_gap": "The property checks grid uniqueness and close controls. It does not check snapshot freshness or panel layout."
+    },
+    {
+      "sha": "a734a5f",
+      "subject": "Use pure black for the default Relay dark theme",
+      "layer": "frontend",
+      "bug_class": "Dark-only wallpaper preset validation and activation",
+      "property_test": "theme validation rejects CSS values and only shares safe local font metadata",
+      "existing_test": "tests/e2e/appearance.spec.ts",
+      "coverage_gap": "Wallpaper preset validation and dataset activation are tested. The palette pixels are covered by the existing appearance spec."
+    },
+    {
+      "sha": "7d58b7b",
+      "subject": "Keep the typing cursor visible in each Relay theme",
+      "layer": "ui-visual-only",
+      "bug_class": "Theme-aware caret contrast",
+      "property_test": null,
+      "existing_test": "tests/e2e/appearance.spec.ts"
+    },
+    {
+      "sha": "06ffc30",
+      "subject": "fix: keep unsent composer drafts across panels, Home and returns",
+      "layer": "frontend",
+      "bug_class": "Draft storage scoped to conversations",
+      "property_test": "composer draft scope and context references survive navigation",
+      "existing_test": "tests/e2e/composer-draft.spec.ts"
+    },
+    {
+      "sha": "640c74b",
+      "subject": "fix: close revoked relay sockets and harden device authentication",
+      "layer": "backend",
+      "bug_class": "Pairing attempt cap, expiry, self-revocation and log redaction",
+      "property_test": "test_pairing_lockout_expiry_and_self_only_revoke",
+      "existing_test": "tests/backend/test_devices.py",
+      "coverage_gap": "Socket revocation and individual constant-time comparisons have example tests only.",
+      "also_tests": [
+        {
+          "layer": "backend",
+          "property_test": "test_http_client_logging_redacts_device_and_query_credentials"
+        }
+      ]
+    },
+    {
+      "sha": "23657dd",
+      "subject": "test: cover pairing and device credential boundaries",
+      "layer": "backend",
+      "bug_class": "Pairing attempt cap, expiry, self-revocation and log redaction",
+      "property_test": "test_pairing_lockout_expiry_and_self_only_revoke",
+      "existing_test": "tests/backend/test_devices.py",
+      "coverage_gap": "Socket revocation and individual constant-time comparisons have example tests only.",
+      "also_tests": [
+        {
+          "layer": "backend",
+          "property_test": "test_http_client_logging_redacts_device_and_query_credentials"
+        }
+      ]
+    },
+    {
+      "sha": "5add2ef",
+      "subject": "fix: pin OTA URLs and handle repeated and interrupted downloads",
+      "layer": "backend",
+      "bug_class": "Pin OTA origin and invalidate a replaced package digest",
+      "property_test": "test_ota_pins_origin_and_rehashes_replaced_and_rewritten_files",
+      "existing_test": "tests/backend/test_ota.py",
+      "coverage_gap": "Generated requests verify current full-response Range policy. Interrupted delivery has example coverage.",
+      "also_tests": [
+        {
+          "layer": "backend",
+          "property_test": "test_package_download_serves_one_complete_pinned_build_for_all_range_headers"
+        }
+      ]
+    },
+    {
+      "sha": "ed17840",
+      "subject": "fix: extend the bb subprocess PATH under launchd",
+      "layer": "backend",
+      "bug_class": "launchd subprocess environment",
+      "property_test": null,
+      "coverage_gap": "The bb_push subprocess producer was removed. No current production callable implements this PATH extension."
+    },
+    {
+      "sha": "bb23a45",
+      "subject": "fix: preserve relay caching and deliver distinct bb alerts safely",
+      "layer": "backend",
+      "bug_class": "Alert content redaction and offline shell caching",
+      "property_test": "test_run_alert_redaction_happens_before_clipping",
+      "coverage_gap": "The old bb run event producer was removed. Native alert payload and routing uses current producers.",
+      "also_tests": [
+        {
+          "layer": "frontend",
+          "property_test": "service worker routes navigation fallback and bypasses unrelated fetches"
+        }
+      ]
+    },
+    {
+      "sha": "ab04377",
+      "subject": "fix: start every phone card with Opus 5.5 High",
+      "layer": "frontend",
+      "bug_class": "Starter model override",
+      "property_test": "phone starters select high Opus until the current starter is manually overridden",
+      "existing_test": "tests/e2e/ios-redesign.spec.ts"
+    },
+    {
+      "sha": "8c2d062",
+      "subject": "fix: stop hidden swipe buttons and invisible options from hijacking phone taps",
+      "layer": "frontend",
+      "bug_class": "Closed swipe actions cannot intercept taps",
+      "property_test": "Home prioritizes action running and unread while closed trays stay hidden",
+      "existing_test": "tests/e2e/mobile-home.spec.ts",
+      "coverage_gap": "Closed tray visibility is generated; actual hit-testing is covered by the browser example."
+    },
+    {
+      "sha": "f3333ad",
+      "subject": "feat: reconnect the phone socket when heartbeats stop or a foreground ping goes unanswered",
+      "layer": "frontend",
+      "bug_class": "Silent socket detection and post-background grace",
+      "property_test": "socket watchdog respects visible heartbeat and suspension boundaries",
+      "existing_test": "tests/e2e/socket-watchdog.spec.ts"
+    },
+    {
+      "sha": "6e05f47",
+      "subject": "feat: usage badge with provider limits from bb model-token-usage",
+      "layer": "frontend",
+      "bug_class": "Usage pace bounds and weekly budget",
+      "property_test": "usage time clamps and weekly budgets stay within remaining allowance"
+    },
+    {
+      "sha": "db5ca3b",
+      "subject": "fix: parse the tab-separated aside session list output",
+      "layer": "backend",
+      "bug_class": "Session list dialects and URL-safe IDs",
+      "property_test": "test_session_tables_preserve_id_title_and_type"
+    },
+    {
+      "sha": "2cd7518",
+      "subject": "fix: play the dot ripple while the app loads",
+      "layer": "frontend",
+      "bug_class": "Loading ripple handoff",
+      "property_test": "launch screen holds for its first ripple after the app paints",
+      "existing_test": "tests/e2e/launch-screen.spec.ts",
+      "coverage_gap": "The generated property checks the 1400 ms handoff. WebKit first paint has browser example coverage."
+    },
+    {
+      "sha": "304e27b",
+      "subject": "feat: haptic taps on buttons, links and menu actions on iPhone and Android",
+      "layer": "frontend",
+      "bug_class": "Touch device classification and haptics opt-out",
+      "property_test": "haptics honor user preference and touch iPad classification",
+      "existing_test": "tests/e2e/haptics.spec.ts",
+      "coverage_gap": "Delivery of a native haptic effect is outside the simulated DOM."
+    },
+    {
+      "sha": "19021cd",
+      "subject": "fix: no header blur over the start-screen wallpaper",
+      "layer": "frontend",
+      "bug_class": "Start-screen header backdrop policy",
+      "property_test": null,
+      "existing_test": "tests/e2e/ios-redesign.spec.ts",
+      "coverage_gap": "The CSS override depends on route and app state. The conditional selection still needs a generated test."
+    },
+    {
+      "sha": "d2e1eba",
+      "subject": "fix: drop the black-translucent status bar so the Home Screen app fills the screen",
+      "layer": "ui-visual-only",
+      "bug_class": "iOS status bar layout metadata",
+      "property_test": null,
+      "existing_test": "tests/boot.test.mjs"
+    },
+    {
+      "sha": "33dcaa4",
+      "subject": "feat: offline app shell, iOS launch screens, maskable icon and Install app option",
+      "layer": "frontend",
+      "bug_class": "Offline shell fallback and notification routing",
+      "property_test": "service worker routes navigation fallback and bypasses unrelated fetches",
+      "coverage_gap": "A TODO property records that a direct API navigation returning 502 receives the cached app shell.",
+      "also_tests": [
+        {
+          "layer": "frontend",
+          "property_test": "service worker safely routes malformed and valid notifications"
+        }
+      ]
+    },
+    {
+      "sha": "ac7aedb",
+      "subject": "fix: explain tabs Aside cannot close and keep the user on the tab grid",
+      "layer": "backend",
+      "bug_class": "Unclosable tabs return a structured error",
+      "property_test": "test_browser_close_reports_if_the_target_remains_open",
+      "existing_test": "tests/e2e/ios-redesign.spec.ts",
+      "coverage_gap": "Grid state and actionable error text after a failed close still have browser example coverage."
+    },
+    {
+      "sha": "d2bbe4f",
+      "subject": "fix: instant tab switches, no browser shortcuts in the phone chat, close buttons on tab cards",
+      "layer": "frontend",
+      "bug_class": "Tab switching and close controls",
+      "property_test": null,
+      "existing_test": "tests/e2e/browser-preview-regression.spec.ts",
+      "coverage_gap": "Generate overlapping selections and immediate UI commits."
+    },
+    {
+      "sha": "1a45ea0",
+      "subject": "fix: anchor the tab bar to its page and simplify the phone chat list",
+      "layer": "frontend",
+      "bug_class": "Page-local tab bar and chat list",
+      "property_test": null,
+      "existing_test": "tests/e2e/ios-redesign.spec.ts",
+      "coverage_gap": "Generate page and modal state and verify the active controls."
+    },
+    {
+      "sha": "c19aab7",
+      "subject": "fix: tighter bottom spacing, quieter chat list and a viewport readout",
+      "layer": "frontend",
+      "bug_class": "Viewport diagnostics and phone spacing",
+      "property_test": null,
+      "existing_test": "tests/e2e/navigation-viewport.spec.ts",
+      "coverage_gap": "Generate viewport values and verify fallback diagnostics and active layout."
+    },
+    {
+      "sha": "4d7f943",
+      "subject": "fix: accept large iPhone photos, shrink them and ProRAW on the Mac, log rejected uploads",
+      "layer": "backend",
+      "bug_class": "Media upload acceptance and confinement",
+      "property_test": "test_media_sniffing_distinguishes_container_brands_from_filename",
+      "existing_test": "tests/backend/test_uploads.py",
+      "coverage_gap": "This also checks HEIF conversion around the sips boundary. DNG downscaling and size limits still need generated checks.",
+      "also_tests": [
+        {
+          "layer": "backend",
+          "property_test": "test_paths_reject_traversal_and_root_or_file_symlinks"
+        },
+        {
+          "layer": "backend",
+          "property_test": "test_phone_photos_convert_before_storage_and_failed_conversion_leaves_no_upload"
+        }
+      ]
+    },
+    {
+      "sha": "c26bc1e",
+      "subject": "fix: convert iPhone HEIC photos to JPEG in the browser and report unreadable files",
+      "layer": "backend",
+      "bug_class": "HEIC upload conversion",
+      "property_test": "test_phone_photos_convert_before_storage_and_failed_conversion_leaves_no_upload",
+      "existing_test": "tests/backend/test_uploads.py",
+      "coverage_gap": "sips is isolated at the subprocess boundary. Real converter behavior and client conversion are outside this property."
+    },
+    {
+      "sha": "71ce825",
+      "subject": "fix: convert HEIC photo uploads to JPEG instead of rejecting them",
+      "layer": "backend",
+      "bug_class": "HEIC upload conversion",
+      "property_test": "test_phone_photos_convert_before_storage_and_failed_conversion_leaves_no_upload",
+      "existing_test": "tests/backend/test_uploads.py",
+      "coverage_gap": "sips is isolated at the subprocess boundary. Real converter behavior and client conversion are outside this property."
+    },
+    {
+      "sha": "88c75c8",
+      "subject": "fix: show skill picks as chips, not raw markdown",
+      "layer": "frontend",
+      "bug_class": "Skill context reference and slash token parsing",
+      "property_test": "slash skills parse complete tokens and preserve ordinary text",
+      "existing_test": "tests/e2e/slash-commands.spec.ts",
+      "coverage_gap": "The rendered composer chip has existing browser coverage only."
+    },
+    {
+      "sha": "d16ad79",
+      "subject": "feat: add draft card Edit, Save draft and chat Send, plus touch-friendly mobile polish",
+      "layer": "frontend",
+      "bug_class": "Draft preview parsing with actionable cards",
+      "property_test": "draft envelopes preserve body thread and action semantics",
+      "existing_test": "tests/e2e/chat-bubbles.spec.ts",
+      "coverage_gap": "Card click effects are exercised by the existing browser spec."
+    },
+    {
+      "sha": "054063b",
+      "subject": "feat: render Aside draft previews as cards (#1)",
+      "layer": "frontend",
+      "bug_class": "Draft preview parsing with actionable cards",
+      "property_test": "draft envelopes preserve body thread and action semantics",
+      "existing_test": "tests/e2e/chat-bubbles.spec.ts",
+      "coverage_gap": "Card click effects are exercised by the existing browser spec."
+    },
+    {
+      "sha": "f99fb1d",
+      "subject": "feat(browser): enable direct tab input with decoded previews",
+      "layer": "frontend",
+      "bug_class": "Browser keyboard and wheel input normalization",
+      "property_test": "browser controls clamp movement and escape prompt metadata",
+      "existing_test": "tests/e2e/browser-control-regression.spec.ts",
+      "coverage_gap": "Preview decode and gesture dispatch have browser examples only."
+    },
+    {
+      "sha": "99a94a9",
+      "subject": "fix(browser): validate destinations and target scroll gestures",
+      "layer": "backend",
+      "bug_class": "Browser destination and scroll validation",
+      "property_test": "test_browser_rejects_bad_destinations_and_scroll_geometry_before_dispatch",
+      "also_tests": [
+        {
+          "layer": "frontend",
+          "property_test": "browser destinations and stream URLs preserve scope"
+        }
+      ]
+    },
+    {
+      "sha": "2b51bec",
+      "subject": "fix(workspace): recover failed reads and clarify section ownership",
+      "layer": "frontend",
+      "bug_class": "Workspace read recovery and ownership",
+      "property_test": null,
+      "existing_test": "tests/e2e/workspace-contract-regression.spec.ts",
+      "coverage_gap": "Generate failed section reads and recovery transitions."
+    },
+    {
+      "sha": "cbc062d",
+      "subject": "fix(theme): validate preview font metadata",
+      "layer": "frontend",
+      "bug_class": "Font metadata allowlist and outbound fetch validation",
+      "property_test": "theme validation rejects CSS values and only shares safe local font metadata",
+      "also_tests": [
+        {
+          "layer": "backend",
+          "property_test": "test_font_proxy_never_calls_transport_for_unapproved_sources"
+        }
+      ]
+    },
+    {
+      "sha": "5a86870",
+      "subject": "fix: keep PiP previews updating with decoded image snapshots",
+      "layer": "frontend",
+      "bug_class": "PiP decoded frame lifecycle",
+      "property_test": null,
+      "existing_test": "tests/e2e/browser-preview-regression.spec.ts",
+      "coverage_gap": "Generate sequences of valid, corrupt, stale and suspended frame responses."
+    },
+    {
+      "sha": "f961a84",
+      "subject": "fix: keep screenshot response headers and bytes consistent",
+      "layer": "backend",
+      "bug_class": "Consistent preview frames during replacement",
+      "property_test": "test_preview_publication_and_response_never_mix_frames"
+    },
+    {
+      "sha": "3f12fda",
+      "subject": "fix: publish complete browser preview frames atomically",
+      "layer": "backend",
+      "bug_class": "Consistent preview frames during replacement",
+      "property_test": "test_preview_publication_and_response_never_mix_frames"
+    },
+    {
+      "sha": "5b5e92e",
+      "subject": "fix: reject symlinked upload roots",
+      "layer": "backend",
+      "bug_class": "Filesystem symlink and traversal confinement",
+      "property_test": "test_paths_reject_traversal_and_root_or_file_symlinks"
+    },
+    {
+      "sha": "b04228f",
+      "subject": "fix: serialize native preference writes and validate history targets",
+      "layer": "backend",
+      "bug_class": "Serialized native preview writes and history validation",
+      "property_test": "test_workspace_concurrent_writes_preserve_fields_and_reject_invalid_history_targets"
+    },
+    {
+      "sha": "83a9c74",
+      "subject": "fix: cancel native session fan-out requests after failure",
+      "layer": "backend",
+      "bug_class": "Cancel outstanding native fan-out on failure",
+      "property_test": "test_native_session_fanout_cancels_and_joins_every_pending_sibling"
+    },
+    {
+      "sha": "997fef1",
+      "subject": "fix: validate native session changes before applying updates",
+      "layer": "backend",
+      "bug_class": "Validate native changes before applying any field",
+      "property_test": "test_native_session_update_validates_all_fields_before_mutation"
+    },
+    {
+      "sha": "cc9dc76",
+      "subject": "fix: preserve optimistic suspension state during workspace refresh",
+      "layer": "frontend",
+      "bug_class": "Optimistic suspension during workspace refresh",
+      "property_test": null,
+      "existing_test": "tests/e2e/activity-status.spec.ts",
+      "coverage_gap": "Generate old and new workspace responses around optimistic changes."
+    },
+    {
+      "sha": "6458128",
+      "subject": "fix: cancel superseded model selection requests",
+      "layer": "frontend",
+      "bug_class": "Superseded model selection",
+      "property_test": "superseded model mutations cannot overwrite a new conversation",
+      "existing_test": "tests/e2e/workspace-contract-regression.spec.ts"
+    },
+    {
+      "sha": "8a17980",
+      "subject": "fix: ignore stale context picker responses",
+      "layer": "frontend",
+      "bug_class": "Reject stale context picker reads",
+      "property_test": "context picker ignores stale roots, tabs and folder responses after a conversation switch",
+      "existing_test": "tests/e2e/workspace-contract-regression.spec.ts"
+    },
+    {
+      "sha": "da06d7b",
+      "subject": "fix: retry failed artifact previews and display empty text files",
+      "layer": "frontend",
+      "bug_class": "Artifact preview retry and empty content",
+      "property_test": "artifact preview retries the same file and renders empty text",
+      "existing_test": "tests/e2e/workspace-browser-files.spec.ts"
+    },
+    {
+      "sha": "cd5c6c3",
+      "subject": "fix: validate cached browser previews and retry failed thumbnails",
+      "layer": "frontend",
+      "bug_class": "Browser metadata decoder and cache boundaries",
+      "property_test": "browser metadata rejects malformed awake timestamps and history counts",
+      "existing_test": "tests/e2e/browser-preview-regression.spec.ts",
+      "coverage_gap": "Thumbnail retry and browser-side caching are only covered by existing browser tests."
+    },
+    {
+      "sha": "97c01dd",
+      "subject": "fix: keep browser tab state scoped to its conversation",
+      "layer": "frontend",
+      "bug_class": "Conversation-scoped browser state",
+      "property_test": "browser keeps one card per target and ignores a previous conversation response",
+      "existing_test": "tests/e2e/browser-preview-regression.spec.ts",
+      "coverage_gap": "Browser responses are scoped across conversation switches. Sidebar interactions are not exercised."
+    },
+    {
+      "sha": "b15ddcc",
+      "subject": "fix: replace panel history when switching workspace panels",
+      "layer": "frontend",
+      "bug_class": "Replace navigation history when switching panels",
+      "property_test": null,
+      "existing_test": "tests/e2e/workspace-navigation.spec.ts",
+      "coverage_gap": "Generate sequences of panel opens, switches and back navigation."
+    },
+    {
+      "sha": "4bbbe2e",
+      "subject": "fix: restore mobile layout after keyboard and orientation changes",
+      "layer": "frontend",
+      "bug_class": "Viewport settles after keyboard and rotation",
+      "property_test": null,
+      "existing_test": "tests/e2e/mobile-keyboard.spec.ts",
+      "coverage_gap": "Generate viewport event order and orientation changes."
+    },
+    {
+      "sha": "a3bf799",
+      "subject": "fix: retain attachment previews until exit animations finish",
+      "layer": "frontend",
+      "bug_class": "Attachment preview survives exit transition",
+      "property_test": null,
+      "existing_test": "tests/e2e/attachments-regression.spec.ts",
+      "coverage_gap": "Generate opening, closing and re-opening sequences before transitions complete."
+    },
+    {
+      "sha": "93dc67f",
+      "subject": "fix: render queued documents as named file links",
+      "layer": "frontend",
+      "bug_class": "Queued attachments render as file links",
+      "property_test": "queued document attachments keep their names and open as isolated file links",
+      "existing_test": "tests/e2e/queue.spec.ts"
+    },
+    {
+      "sha": "aee258d",
+      "subject": "fix: resolve Markdown images through the conversation file API",
+      "layer": "frontend",
+      "bug_class": "Markdown images resolve through conversation file API",
+      "property_test": "ordered Markdown lists preserve nested bullets and route relative images through the conversation",
+      "existing_test": "tests/e2e/attachments-regression.spec.ts"
+    },
+    {
+      "sha": "bfc6054",
+      "subject": "fix: recognize AVIF without misclassifying other media",
+      "layer": "backend",
+      "bug_class": "AVIF, HEIF, RIFF WAVE and Office MIME sniffing",
+      "property_test": "test_media_sniffing_distinguishes_container_brands_from_filename"
+    },
+    {
+      "sha": "f53f402",
+      "subject": "fix: avoid replaying REPL code after an uncertain result",
+      "layer": "backend",
+      "bug_class": "MCP request cleanup and replay ambiguity",
+      "property_test": "test_mcp_cancellation_releases_owner_and_uncertain_calls_are_not_repeated",
+      "existing_test": "tests/backend/test_transport_media_regressions.py"
+    },
+    {
+      "sha": "4b6526e",
+      "subject": "fix: release MCP request and process resources on cancellation",
+      "layer": "backend",
+      "bug_class": "MCP request cleanup and replay ambiguity",
+      "property_test": "test_mcp_cancellation_releases_owner_and_uncertain_calls_are_not_repeated",
+      "existing_test": "tests/backend/test_transport_media_regressions.py"
+    },
+    {
+      "sha": "6c9de99",
+      "subject": "fix: retain refreshed daemon tokens after stale request failures",
+      "layer": "backend",
+      "bug_class": "Preserve refreshed daemon tokens",
+      "property_test": "test_daemon_retry_reuses_a_credential_refreshed_during_a_request"
+    },
+    {
+      "sha": "a4f5dfb",
+      "subject": "fix: clean up canceled turn startup resources",
+      "layer": "backend",
+      "bug_class": "Canceled turn startup releases resources",
+      "property_test": "test_canceling_a_turn_before_spawn_cleans_its_unpublished_stream_log",
+      "existing_test": "tests/backend/test_runner.py",
+      "coverage_gap": "Native startup and monotonic deadline handling are not exercised here."
+    },
+    {
+      "sha": "a7c46c1",
+      "subject": "fix: flush final stream records and skip malformed events",
+      "layer": "backend",
+      "bug_class": "Flush final stream events and skip malformed records",
+      "property_test": "test_stream_flushes_final_record_without_requiring_newline"
+    },
+    {
+      "sha": "cdb731e",
+      "subject": "fix: serialize native follow-up mutations and reconciliation",
+      "layer": "backend",
+      "bug_class": "Native follow-up stale snapshots, edit leases and failed steering",
+      "property_test": "test_queued_edits_survive_an_inflight_snapshot_and_failed_steer"
+    },
+    {
+      "sha": "6dd055c",
+      "subject": "fix: preserve running turns when cancellation fails",
+      "layer": "backend",
+      "bug_class": "Failed cancellation leaves a run active",
+      "property_test": "test_failed_abort_preserves_run_state_even_when_the_process_exits"
+    },
+    {
+      "sha": "bf474c8",
+      "subject": "fix: preserve live messages across REST and stream catch-up",
+      "layer": "backend",
+      "bug_class": "Transcript fallback and REST-to-stream sequence continuity",
+      "property_test": "test_transcript_disk_and_daemon_agree_on_tails_and_sequences",
+      "coverage_gap": "Backend transcript and subscriber replay are covered. Frontend message offset reconciliation remains untested for this commit.",
+      "also_tests": [
+        {
+          "layer": "backend",
+          "property_test": "test_subscription_replay_arrives_before_concurrent_live_messages"
+        }
+      ]
+    },
+    {
+      "sha": "a8bec06",
+      "subject": "fix: deliver completion notifications without waiting for clients",
+      "layer": "backend",
+      "bug_class": "Push completion independent of WebSocket clients",
+      "property_test": "test_finished_turn_delivers_push_without_a_socket_subscriber",
+      "existing_test": "tests/backend/test_web_push.py",
+      "also_tests": [
+        {
+          "layer": "backend",
+          "property_test": "test_web_push_payload_budget_and_subscription_destination"
+        }
+      ]
+    },
+    {
+      "sha": "7e60122",
+      "subject": "fix: serialize push subscription restoration and settings changes",
+      "layer": "frontend",
+      "bug_class": "Push restore and settings serialization",
+      "property_test": "disabling notifications waits for an in-flight restore before removing the subscription",
+      "existing_test": "tests/e2e/auth-notifications-regression.spec.ts",
+      "coverage_gap": "Replacing outdated subscriptions on enable still has example coverage."
+    },
+    {
+      "sha": "5c7f614",
+      "subject": "fix: recover saved authentication after connection interruptions",
+      "layer": "frontend",
+      "bug_class": "Stored auth across network interruption",
+      "property_test": "chat bootstrap uses saved credentials across transient failures and restores only eligible conversations",
+      "existing_test": "tests/e2e/auth-notifications-regression.spec.ts",
+      "coverage_gap": "Recovery of an in-flight send after transport loss is not exercised."
+    },
+    {
+      "sha": "35222fe",
+      "subject": "fix: validate Access assertions and WebSocket authentication",
+      "layer": "backend",
+      "bug_class": "Access JWT claims and WebSocket authentication",
+      "property_test": "test_access_signed_claims_require_expected_issuer_audience_and_principal",
+      "coverage_gap": "WebSocket authentication and origin handling still need a generated handshake check."
+    },
+    {
+      "sha": "648f66a",
+      "subject": "fix: match iOS status area to the active theme background",
+      "layer": "frontend",
+      "bug_class": "Status-area theme metadata and canvas agree",
+      "property_test": "theme validation rejects CSS values and only shares safe local font metadata"
+    },
+    {
+      "sha": "e55e07c",
+      "subject": "fix: remove test branding and handle WebKit viewport diagnostics",
+      "layer": "frontend",
+      "bug_class": "Test branding isolation and WebKit fixture diagnostics",
+      "property_test": null,
+      "existing_test": "tests/e2e/fixture.ts",
+      "coverage_gap": "Historical changes were to test config, fixture and docs; no affected production function."
+    },
+    {
+      "sha": "1571d4e",
+      "subject": "fix: use a single workspace navigation header",
+      "layer": "frontend",
+      "bug_class": "Single workspace navigation and back control",
+      "property_test": null,
+      "existing_test": "tests/e2e/workspace-navigation.spec.ts",
+      "coverage_gap": "Generate section transitions through the workspace dialog."
+    },
+    {
+      "sha": "b663633",
+      "subject": "fix: center workspace count chips",
+      "layer": "ui-visual-only",
+      "bug_class": "Workspace count chip alignment",
+      "property_test": null,
+      "existing_test": "tests/e2e/workspace-navigation.spec.ts"
+    },
+    {
+      "sha": "0c85196",
+      "subject": "fix: keep dialog headers fixed while content scrolls",
+      "layer": "ui-visual-only",
+      "bug_class": "Fixed dialog header geometry",
+      "property_test": null,
+      "existing_test": "tests/e2e/workspace-navigation.spec.ts"
+    },
+    {
+      "sha": "c98e7f1",
+      "subject": "fix: distinguish running chats from unread completions",
+      "layer": "frontend",
+      "bug_class": "Actionable running and unread conversation priorities",
+      "property_test": "sidebar shows running and unread state without flagging the open chat"
+    },
+    {
+      "sha": "742391f",
+      "subject": "fix: match Aside chat and tab visibility",
+      "layer": "backend",
+      "bug_class": "Native tab and conversation visibility",
+      "property_test": "test_browser_lists_only_owned_live_tabs_and_scopes_the_cache",
+      "existing_test": "tests/backend/test_api.py",
+      "coverage_gap": "Conversation visibility and recent sorting are not exercised here."
+    },
+    {
+      "sha": "2b59354",
+      "subject": "fix: replace reconnection banner with an activity indicator",
+      "layer": "frontend",
+      "bug_class": "Reconnection indicator timing",
+      "property_test": null,
+      "existing_test": "tests/e2e/socket-watchdog.spec.ts",
+      "coverage_gap": "Generate short and long disconnects through mounted chat state."
+    },
+    {
+      "sha": "27ff4b0",
+      "subject": "fix: toggle session menu and remove toolbar padding",
+      "layer": "frontend",
+      "bug_class": "Session menu toggles from its trigger",
+      "property_test": null,
+      "existing_test": "tests/e2e/sidebar.spec.ts",
+      "coverage_gap": "Generate repeated activation and dismissal events."
+    },
+    {
+      "sha": "0ed8e01",
+      "subject": "fix: dismiss keyboard when sending a message",
+      "layer": "frontend",
+      "bug_class": "Mobile keyboard and first-touch send",
+      "property_test": null,
+      "existing_test": "tests/e2e/mobile-keyboard.spec.ts",
+      "coverage_gap": "Generate keyboard focus transitions and send events through the composer."
+    },
+    {
+      "sha": "ab92eff",
+      "subject": "fix: restore padding around the browser preview title",
+      "layer": "ui-visual-only",
+      "bug_class": "Browser preview title padding",
+      "property_test": null,
+      "existing_test": "tests/e2e/browser-preview-regression.spec.ts"
+    },
+    {
+      "sha": "6980e71",
+      "subject": "fix: prevent browser chunk failures from blanking the app",
+      "layer": "frontend",
+      "bug_class": "Browser chunk failures preserve app shell",
+      "property_test": null,
+      "coverage_gap": "Generate failed dynamic imports and recovery in mounted app boundaries."
+    },
+    {
+      "sha": "56ed8bd",
+      "subject": "fix: restore PiP close control and keep header opaque",
+      "layer": "frontend",
+      "bug_class": "PiP close control and header opacity",
+      "property_test": null,
+      "existing_test": "tests/e2e/browser-preview-regression.spec.ts",
+      "coverage_gap": "Generate close control transitions through the preview UI."
+    },
+    {
+      "sha": "f5a0888",
+      "subject": "fix: preserve chat position during keyboard resize",
+      "layer": "frontend",
+      "bug_class": "Chat position through keyboard resize",
+      "property_test": null,
+      "existing_test": "tests/e2e/navigation-viewport.spec.ts",
+      "coverage_gap": "Generate keyboard and scroll changes around the bottom threshold."
+    },
+    {
+      "sha": "9bc7c67",
+      "subject": "fix: send mobile drafts on the first touch",
+      "layer": "frontend",
+      "bug_class": "Mobile keyboard and first-touch send",
+      "property_test": null,
+      "existing_test": "tests/e2e/mobile-keyboard.spec.ts",
+      "coverage_gap": "Generate keyboard focus transitions and send events through the composer."
+    },
+    {
+      "sha": "d77ff7b",
+      "subject": "fix: show answer previews and clean up app boundaries",
+      "layer": "frontend",
+      "bug_class": "Answer preview rendering boundaries",
+      "property_test": "response decoders reject corrupt counters roles blocks and usage",
+      "coverage_gap": "Session response decoding preserves answer previews. Generating new previews in the bridge and rendered error recovery are not covered."
+    },
+    {
+      "sha": "f6e10da",
+      "subject": "fix: remove browser live badges",
+      "layer": "frontend",
+      "bug_class": "Browser preview status badges",
+      "property_test": null,
+      "existing_test": "tests/e2e/browser-preview-regression.spec.ts",
+      "coverage_gap": "The change also removes conditional badge rendering and browser UI logic."
+    },
+    {
+      "sha": "da7f70f",
+      "subject": "fix: close session database connections after use",
+      "layer": "backend",
+      "bug_class": "SQLite connections close and persisted session rows recover",
+      "property_test": "test_daemon_sessions_are_persisted_restored_and_connections_closed"
+    },
+    {
+      "sha": "14e3766",
+      "subject": "fix: prevent Safari bottom sheet scroll jumps",
+      "layer": "frontend",
+      "bug_class": "Bottom sheet scroll and animation stability",
+      "property_test": null,
+      "existing_test": "tests/e2e/mobile-keyboard.spec.ts",
+      "coverage_gap": "Generate nested scroll, gestures and animation state in a browser."
+    },
+    {
+      "sha": "ea9d6d3",
+      "subject": "fix: auto-dismiss stacked toast notifications",
+      "layer": "frontend",
+      "bug_class": "Stacked toast lifetime",
+      "property_test": null,
+      "existing_test": "tests/e2e/sidebar.spec.ts",
+      "coverage_gap": "Generate overlapping toast arrivals and ensure exact dismissal order."
+    },
+    {
+      "sha": "d736a56",
+      "subject": "fix: improve browser tab closing flow",
+      "layer": "frontend",
+      "bug_class": "Tab-close state and confirmation",
+      "property_test": null,
+      "existing_test": "tests/e2e/ios-redesign.spec.ts",
+      "coverage_gap": "Generate repeated close/cancel actions around outstanding requests."
+    },
+    {
+      "sha": "d4477df",
+      "subject": "fix: keep browser live filter always enabled",
+      "layer": "frontend",
+      "bug_class": "Live filter always enabled",
+      "property_test": null,
+      "existing_test": "tests/e2e/browser-controls.spec.ts",
+      "coverage_gap": "742391f restored asleep tabs to the panel, superseding the always-live filter."
+    },
+    {
+      "sha": "ddc6735",
+      "subject": "fix: prevent bottom sheet animation jumps",
+      "layer": "frontend",
+      "bug_class": "Bottom sheet scroll and animation stability",
+      "property_test": null,
+      "existing_test": "tests/e2e/mobile-keyboard.spec.ts",
+      "coverage_gap": "Generate nested scroll, gestures and animation state in a browser."
+    },
+    {
+      "sha": "1b41334",
+      "subject": "fix: restore browser bindings and show live session previews",
+      "layer": "backend",
+      "bug_class": "Browser and conversation synchronization",
+      "property_test": "test_browser_binding_recovers_only_default_public_windows_and_closes_resolver",
+      "existing_test": "tests/backend/test_runner.py",
+      "coverage_gap": "Live session preview rendering is not exercised."
+    },
+    {
+      "sha": "c5b95f6",
+      "subject": "fix: automatically synchronize browser and conversation views",
+      "layer": "frontend",
+      "bug_class": "Browser and conversation synchronization",
+      "property_test": "view refresh coalesces foreground events and aborts work when hidden",
+      "existing_test": "tests/backend/test_runner.py",
+      "coverage_gap": "The shared synchronization hook is exercised. Browser and conversation callers are not mounted together."
+    },
+    {
+      "sha": "b6c2629",
+      "subject": "feat: polish mobile chat and recover conversation delivery",
+      "layer": "backend",
+      "bug_class": "Conversation delivery recovery",
+      "property_test": null,
+      "existing_test": "tests/backend/test_runner.py",
+      "coverage_gap": "Generate disconnect and resume outcomes across bridge and browser state."
+    },
+    {
+      "sha": "bcb2d7c",
+      "subject": "fix(ui): tool/thinking/result blocks no longer collapse on every streamed message",
+      "layer": "frontend",
+      "bug_class": "Stream updates retain expanded activity state",
+      "property_test": "opening tool and thinking details survives streamed message updates",
+      "existing_test": "tests/e2e/activity-status.spec.ts",
+      "coverage_gap": "Expanded state is tested. Preserving scroll position during insertion is not exercised."
+    },
+    {
+      "sha": "a2cf490",
+      "subject": "fix: follow the Aside CLI rewrite — session resume/stop/steer/queue, account flag",
+      "layer": "backend",
+      "bug_class": "CLI subcommands and account/operand boundaries",
+      "property_test": "test_cli_options_cannot_consume_session_or_prompt_operands",
+      "existing_test": "tests/backend/test_runner.py",
+      "coverage_gap": "Start and resume flags currently have example tests only."
+    },
+    {
+      "sha": "b53c0d3",
+      "subject": "fix(mermaid): Korean labels no longer clipped; add diagram/code toggle",
+      "layer": "frontend",
+      "bug_class": "Mermaid labels and view toggle",
+      "property_test": "Mermaid source remains selected while more of the response streams",
+      "coverage_gap": "The diagram/code toggle and streaming updates are tested. Korean text clipping requires rendered diagram geometry."
+    },
+    {
+      "sha": "8594d5f",
+      "subject": "fix: sessions survive daemon restarts — persist on create, resurrect on continue",
+      "layer": "backend",
+      "bug_class": "SQLite connections close and persisted session rows recover",
+      "property_test": "test_daemon_sessions_are_persisted_restored_and_connections_closed"
+    },
+    {
+      "sha": "4d7621c",
+      "subject": "fix(md): nested lists — bullets under numbered items no longer reset numbering",
+      "layer": "frontend",
+      "bug_class": "Nested list numbering",
+      "property_test": "ordered Markdown lists preserve nested bullets and route relative images through the conversation"
+    }
+  ]
+}
