@@ -9,7 +9,7 @@ import { DEFAULT_RECENT_CHAT_LIMIT, ICON_STROKE, styles as ui } from './ui';
 import { tokens } from './tokens.stylex';
 import { isRecord } from './responses';
 
-export type WorkspaceSection = 'projects' | 'routines' | 'memories' | 'contextAwareness' | 'skills' | 'connections' | 'providers' | 'account' | 'preferences';
+type WorkspaceSection = 'projects' | 'routines' | 'memories' | 'contextAwareness' | 'skills' | 'connections' | 'providers' | 'account' | 'preferences';
 
 type JsonObject = Record<string, unknown>;
 type WorkspaceData = {
@@ -362,21 +362,16 @@ function Projects({
               Archive
             </Button>
           ) : undefined}
-          <Button
-            size="compact"
-            variant="danger"
+          <DeleteResourceButton
+            title="Delete project?"
+            description="The project entry will be removed."
+            path={`/projects/${encodeURIComponent(id)}`}
+            success="Project deleted."
+            openForm={openForm}
+            mutate={mutate}
             disabled={isMutating}
-            onClick={() =>
-              openForm(
-                confirmForm('Delete project?', 'The project entry will be removed.', () =>
-                  mutate({ path: `/projects/${encodeURIComponent(id)}`, method: 'DELETE', success: 'Project deleted.' })
-                )
-              )
-            }
-          >
-            <Trash2 size={15} />
-            Delete
-          </Button>
+            showIcon
+          />
         </CardActions>
       </ResourceCard>
     );
@@ -514,19 +509,14 @@ function Routines({ value, isMutating, mutate, read, openForm }: SectionProps) {
             <History size={15} />
             History
           </Button>
-          <Button
-            size="compact"
-            variant="danger"
-            onClick={() =>
-              openForm(
-                confirmForm('Delete routine?', 'Its run history will no longer be available here.', () =>
-                  mutate({ path: `/routines/${encodeURIComponent(id)}`, method: 'DELETE', success: 'Routine deleted.' })
-                )
-              )
-            }
-          >
-            Delete
-          </Button>
+          <DeleteResourceButton
+            title="Delete routine?"
+            description="Its run history will no longer be available here."
+            path={`/routines/${encodeURIComponent(id)}`}
+            success="Routine deleted."
+            openForm={openForm}
+            mutate={mutate}
+          />
         </CardActions>
         {histories[id] ? (
           <div {...stylex.props(styles.history)}>
@@ -547,7 +537,7 @@ function Routines({ value, isMutating, mutate, read, openForm }: SectionProps) {
   }
 }
 
-function Memories({ value, isMutating, mutate, read, openForm }: SectionProps) {
+function Memories({ value, mutate, read, openForm }: SectionProps) {
   const root = object(value);
   const items = itemArray(root.items ?? root.files ?? value);
   const preferences = object(root.preferences);
@@ -851,24 +841,15 @@ function Skills({
                     <Button size="compact" onClick={() => void editSkill(item)}>
                       Edit
                     </Button>
-                    <Button
-                      size="compact"
-                      variant="danger"
+                    <DeleteResourceButton
+                      title="Delete skill?"
+                      description="The selected skill will be removed."
+                      path={`/skills/${encodeURIComponent(path)}`}
+                      success="Skill deleted."
+                      openForm={openForm}
+                      mutate={mutate}
                       disabled={isMutating}
-                      onClick={() =>
-                        openForm(
-                          confirmForm('Delete skill?', 'The selected skill will be removed.', () =>
-                            mutate({
-                              path: `/skills/${encodeURIComponent(path)}`,
-                              method: 'DELETE',
-                              success: 'Skill deleted.'
-                            })
-                          )
-                        )
-                      }
-                    >
-                      Delete
-                    </Button>
+                    />
                   </>
                 ) : canCustomize ? (
                   <Button
@@ -947,7 +928,7 @@ function Skills({
   function renderCatalog() {
     if (!catalog) return;
     return (
-      <div {...stylex.props(styles.catalog)}>
+      <div {...stylex.props(styles.catalogGroup, styles.catalogMargin)}>
         <h4 {...stylex.props(styles.listTitle)}>Local catalog</h4>
         {Object.entries(object(catalog.groups)).map(([group, skills]) => {
           const entries = itemArray(skills);
@@ -1050,23 +1031,14 @@ function Connections({
                   >
                     {isConnected ? 'Disconnect' : 'Connect'}
                   </Button>
-                  <Button
-                    size="compact"
-                    variant="danger"
-                    onClick={() =>
-                      openForm(
-                        confirmForm('Delete connection?', 'The connection configuration will be removed.', () =>
-                          mutate({
-                            path: `/connections/${encodeURIComponent(name)}`,
-                            method: 'DELETE',
-                            success: 'Connection deleted.'
-                          })
-                        )
-                      )
-                    }
-                  >
-                    Delete
-                  </Button>
+                  <DeleteResourceButton
+                    title="Delete connection?"
+                    description="The connection configuration will be removed."
+                    path={`/connections/${encodeURIComponent(name)}`}
+                    success="Connection deleted."
+                    openForm={openForm}
+                    mutate={mutate}
+                  />
                 </CardActions>
               </ResourceCard>
             );
@@ -1280,24 +1252,15 @@ function ProviderCard({
           </Button>
         )}
         {isCustom && (
-          <Button
-            size="compact"
-            variant="danger"
+          <DeleteResourceButton
+            title="Delete provider?"
+            description="The custom provider configuration will be removed."
+            path={`/providers/custom/${encodeURIComponent(id)}`}
+            success="Provider deleted."
+            openForm={openForm}
+            mutate={mutate}
             disabled={isMutating}
-            onClick={() =>
-              openForm(
-                confirmForm('Delete provider?', 'The custom provider configuration will be removed.', () =>
-                  mutate({
-                    path: `/providers/custom/${encodeURIComponent(id)}`,
-                    method: 'DELETE',
-                    success: 'Provider deleted.'
-                  })
-                )
-              )
-            }
-          >
-            Delete
-          </Button>
+          />
         )}
       </CardActions>
     </ResourceCard>
@@ -1531,6 +1494,24 @@ type SectionProps = {
   openForm: (dialog: FormDialog) => void;
 };
 
+/** Use the same confirmation dialog and DELETE request for workspace resources. */
+function DeleteResourceButton({ title, description, path, success, openForm, mutate, disabled, showIcon }: Pick<SectionProps, 'openForm' | 'mutate'> & {
+  title: string;
+  description: string;
+  path: string;
+  success: string;
+  disabled?: boolean;
+  showIcon?: boolean;
+}) {
+  return (
+    <Button size="compact" variant="danger" disabled={disabled}
+      onClick={() => openForm(confirmForm(title, description, () => mutate({ path, method: 'DELETE', success })))}>
+      {showIcon && <Trash2 size={15} />}
+      Delete
+    </Button>
+  );
+}
+
 function SectionList({ title, actionLabel, onAction, secondaryAction, empty, children }: { title?: string; actionLabel?: string; onAction?: () => void; secondaryAction?: React.ReactNode; empty: string; children?: React.ReactNode }) {
   const hasChildren = Array.isArray(children) ? children.length > 0 : Boolean(children);
   return <section>{(title || actionLabel || secondaryAction) && <div {...stylex.props(styles.listHeader, !title && styles.listActions)}>{title && <h3 {...stylex.props(styles.listTitle)}>{title}</h3>}<div {...stylex.props(styles.inlineActions)}>{secondaryAction}{actionLabel && onAction ? <Button size="compact" variant="primary" onClick={onAction}><Plus size={16} strokeWidth={ICON_STROKE} aria-hidden="true" />{actionLabel}</Button> : undefined}</div></div>}{hasChildren ? children : <p {...stylex.props(styles.empty)}>{empty}</p>}</section>;
@@ -1635,7 +1616,7 @@ const styles = stylex.create({
   cardActions: { display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 7, marginTop: 12 },
   history: { display: 'flex', flexDirection: 'column', gap: 6, marginTop: 12, paddingTop: 10, borderTopWidth: 1, borderTopStyle: 'solid', borderTopColor: tokens.border },
   historyRow: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, minWidth: 0, fontSize: '.75rem', overflowWrap: 'anywhere' },
-  catalog: { display: 'flex', flexDirection: 'column', gap: 6, marginTop: 18 },
+  catalogMargin: { marginTop: 18 },
   catalogGroup: { display: 'flex', flexDirection: 'column', gap: 6 },
   catalogRow: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, minHeight: 38, padding: '4px 10px', borderRadius: 12, backgroundColor: tokens.surface, fontSize: '.8125rem' },
   chips: { display: 'flex', flexWrap: 'wrap', gap: 5, padding: '0 6px 6px' },

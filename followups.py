@@ -122,6 +122,11 @@ class FollowupQueue:
         if changed:
             self._save()
 
+    def _save_and_snapshot(self, session_id: str) -> dict:
+        """Persist a queue transition and return its snapshot under the same lock."""
+        self._save()
+        return self._public(session_id)
+
     def _save(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         temporary = self.path.with_suffix(f"{self.path.suffix}.tmp")
@@ -226,8 +231,7 @@ class FollowupQueue:
                 item["heldUntil"] = time.time() + EDIT_LEASE_SEC
             else:
                 item.pop("heldUntil", None)
-            self._save()
-            result = self._public(session_id)
+            result = self._save_and_snapshot(session_id)
         await self.queue_changed(session_id, result)
         if update is not None and self.native_queue is not None and "native" in original:
             try:
@@ -241,19 +245,15 @@ class FollowupQueue:
                             current = self._find(session_id, item_id)
                         except ItemNotFound:
                             return self._public(session_id)
-                        state["items"].remove(current)
-                        self._remember_completed(state, item_id)
-                        self._drop_empty(session_id)
-                        self._save()
-                        result = self._public(session_id)
+                        self._finish_item(session_id, state, current, item_id)
+                        result = self._save_and_snapshot(session_id)
                     await self.queue_changed(session_id, result)
                     return result
                 async with self._lock(session_id):
                     current = self._find(session_id, item_id)
                     current.clear()
                     current.update(original)
-                    self._save()
-                    result = self._public(session_id)
+                    result = self._save_and_snapshot(session_id)
                 await self.queue_changed(session_id, result)
                 raise
             async with self._lock(session_id):
@@ -264,8 +264,7 @@ class FollowupQueue:
                 current["native"] = native["native"]
                 current["nativePrompt"] = native["prompt"]
                 current["status"] = "queued"
-                self._save()
-                result = self._public(session_id)
+                result = self._save_and_snapshot(session_id)
             await self.queue_changed(session_id, result)
         self._wake.set()
         return result
@@ -281,11 +280,8 @@ class FollowupQueue:
                 raise ItemSending
             state = self._state(session_id)
             index = state["items"].index(item)
-            state["items"].remove(item)
-            self._remember_completed(state, item_id)
-            self._drop_empty(session_id)
-            self._save()
-            result = self._public(session_id)
+            self._finish_item(session_id, state, item, item_id)
+            result = self._save_and_snapshot(session_id)
         await self.queue_changed(session_id, result)
         if self.native_queue is not None and "native" in item:
             try:
@@ -299,8 +295,7 @@ class FollowupQueue:
                     state["items"].insert(min(index, len(state["items"])), item)
                     state["completedIds"] = [value for value in state["completedIds"]
                                              if value != item_id]
-                    self._save()
-                    result = self._public(session_id)
+                    result = self._save_and_snapshot(session_id)
                 await self.queue_changed(session_id, result)
                 raise
         return result
@@ -322,8 +317,7 @@ class FollowupQueue:
             item["status"] = "sending"
             item.pop("heldUntil", None)
             item.pop("error", None)
-            self._save()
-            sending = self._public(session_id)
+            sending = self._save_and_snapshot(session_id)
             delivery_item = dict(item)
         await self.queue_changed(session_id, sending)
         native_queue = self.native_queue
@@ -352,9 +346,7 @@ class FollowupQueue:
                 return self._public(session_id)
             is_native = "native" in item
             if is_delivered:
-                state["items"].remove(item)
-                self._remember_completed(state, item_id)
-                self._drop_empty(session_id)
+                self._finish_item(session_id, state, item, item_id)
             elif was_removed:
                 item.pop("native", None)
                 item.pop("nativePrompt", None)
@@ -372,8 +364,7 @@ class FollowupQueue:
                 item["status"] = "error"
                 item["error"] = "The message could not be delivered. Review it and resume the queue."
                 self._state(session_id)["paused"] = True
-            self._save()
-            result = self._public(session_id)
+            result = self._save_and_snapshot(session_id)
         await self.queue_changed(session_id, result)
         if delivery_error is not None and is_native_delivery:
             raise delivery_error
@@ -384,8 +375,7 @@ class FollowupQueue:
             state = self._sessions.get(session_id)
             if state and state["items"]:
                 state["paused"] = True
-                self._save()
-                result = self._public(session_id)
+                result = self._save_and_snapshot(session_id)
             else:
                 result = None
         if result:
@@ -400,8 +390,7 @@ class FollowupQueue:
                     item["status"] = "queued"
                     item.pop("error", None)
             self._drop_empty(session_id)
-            self._save()
-            result = self._public(session_id)
+            result = self._save_and_snapshot(session_id)
         await self.queue_changed(session_id, result)
         self._wake.set()
         return result
@@ -495,8 +484,7 @@ class FollowupQueue:
             pending = {**item, "status": "sending",
                        "nativePrompt": self.native_queue.prompt(item)}
             state["items"].append(pending)
-            self._save()
-            sending = self._public(session_id)
+            sending = self._save_and_snapshot(session_id)
         await self.queue_changed(session_id, sending)
         try:
             async with self._native_lock(session_id):
@@ -507,8 +495,7 @@ class FollowupQueue:
                 pending["status"] = "error"
                 pending["error"] = "The message could not be queued in Aside."
                 self._state(session_id)["paused"] = True
-                self._save()
-                result = self._public(session_id)
+                result = self._save_and_snapshot(session_id)
             await self.queue_changed(session_id, result)
             raise
         async with self._lock(session_id):
@@ -518,15 +505,12 @@ class FollowupQueue:
             except ItemNotFound:
                 return self._public(session_id)
             if native is None:
-                state["items"].remove(pending)
-                self._remember_completed(state, str(item["id"]))
-                self._drop_empty(session_id)
+                self._finish_item(session_id, state, pending, str(item["id"]))
             else:
                 pending["status"] = "queued"
                 pending["native"] = native["native"]
                 pending["nativePrompt"] = native["prompt"]
-            self._save()
-            result = self._public(session_id)
+            result = self._save_and_snapshot(session_id)
         await self.queue_changed(session_id, result)
         return result
 
@@ -596,8 +580,7 @@ class FollowupQueue:
                 changed = True
             self._drop_empty(session_id)
             if changed:
-                self._save()
-                result = self._public(session_id)
+                result = self._save_and_snapshot(session_id)
             else:
                 result = None
         if result is not None:
@@ -624,8 +607,7 @@ class FollowupQueue:
                     return
                 item.pop("heldUntil", None)
                 state["paused"] = True
-                self._save()
-                expired = self._public(session_id)
+                expired = self._save_and_snapshot(session_id)
             else:
                 expired = None
             if item["status"] != "queued":
@@ -653,8 +635,7 @@ class FollowupQueue:
                     return
                 item.pop("heldUntil", None)
                 state["paused"] = True
-                self._save()
-                expired = self._public(session_id)
+                expired = self._save_and_snapshot(session_id)
             else:
                 expired = None
             if expired:
@@ -663,8 +644,7 @@ class FollowupQueue:
             else:
                 item.pop("heldUntil", None)
                 item["status"] = "sending"
-                self._save()
-                sending = self._public(session_id)
+                sending = self._save_and_snapshot(session_id)
                 delivery_item = dict(item)
         if expired:
             await self.queue_changed(session_id, expired)
@@ -690,17 +670,13 @@ class FollowupQueue:
                 return
             if should_retry:
                 item["status"] = "queued"
-                self._save()
             elif is_started:
-                state["items"].remove(item)
-                self._remember_completed(state, item_id)
-                self._drop_empty(session_id)
+                self._finish_item(session_id, state, item, item_id)
             else:
                 item["status"] = "error"
                 item["error"] = "The message could not start. Review it and resume the queue."
                 state["paused"] = True
-            self._save()
-            result = self._public(session_id)
+            result = self._save_and_snapshot(session_id)
         await self.queue_changed(session_id, result)
 
     def _find(self, session_id: str, item_id: str) -> QueueItem:
@@ -715,6 +691,11 @@ class FollowupQueue:
         state = self._sessions.get(session_id)
         if state is not None and not state["items"] and not state["completedIds"]:
             self._sessions.pop(session_id, None)
+
+    def _finish_item(self, session_id: str, state: dict, item: dict, item_id: str) -> None:
+        state["items"].remove(item)
+        self._remember_completed(state, item_id)
+        self._drop_empty(session_id)
 
     @staticmethod
     def _remember_completed(state: dict, item_id: str) -> None:
