@@ -749,18 +749,38 @@ def _scan_index() -> list[tuple[int, str, int, Path | None]]:
     return rows
 
 
-def _get_index(force: bool = False) -> list[tuple[int, str, int, Path | None]]:
+def _index_stale(stamp, force: bool) -> bool:
+    return force or stamp != _index_stamp or time.time() - _index_at > _INDEX_TTL
+
+
+def _apply_index(rows: list[tuple[int, str, int, Path | None]], stamp) -> None:
     global _index, _index_at, _index_stamp, _index_generation
+    if rows != _index or stamp != _index_stamp:
+        _previews.clear()
+        _session_pages.clear()
+        _index = rows
+        _index_generation = object()
+    _index_stamp = stamp
+    _index_at = time.time()
+
+
+def _get_index(force: bool = False) -> list[tuple[int, str, int, Path | None]]:
     stamp = config.SESSIONS_DIR, _file_stamp(config.SESSIONS_DIR)
-    if force or stamp != _index_stamp or time.time() - _index_at > _INDEX_TTL:
-        rows = _scan_index()
-        if rows != _index or stamp != _index_stamp:
-            _previews.clear()
-            _session_pages.clear()
-            _index = rows
-            _index_generation = object()
-        _index_stamp = stamp
-        _index_at = time.time()
+    if _index_stale(stamp, force):
+        _apply_index(_scan_index(), stamp)
+    return _index
+
+
+async def _get_index_async(force: bool = False) -> list[tuple[int, str, int, Path | None]]:
+    """Refresh the session index with the directory scan off the event loop.
+
+    The scan lstats every session folder, so a slow disk would otherwise stall every request.
+    Cache state is still published on the loop thread.
+    """
+    stamp = config.SESSIONS_DIR, _file_stamp(config.SESSIONS_DIR)
+    if _index_stale(stamp, force):
+        rows = await asyncio.to_thread(_scan_index)
+        _apply_index(rows, stamp)
     return _index
 
 
@@ -877,7 +897,7 @@ async def list_sessions(client: httpx.AsyncClient, *, limit: int = 30,
                         cursor: str | None = None, q: str | None = None) -> dict:
     """키셋 페이지네이션. offset 이 아니라 (mtime, id) 로 잘라서,
     페이지를 넘기는 사이에 새 세션이 위에 끼어들어도 항목이 밀리거나 중복되지 않는다."""
-    index = _get_index()
+    index = await _get_index_async()
     index_generation = _index_generation
     needle = q.strip() if q and q.strip() else None
     key = daemon.call, daemon.request, _fetch_live, config.SESSIONS_DIR
