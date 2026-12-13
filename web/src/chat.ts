@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
-import { coalesce } from "./coalesce"
+import { coalesce, throttle } from "./coalesce"
 import { hasLiveActivity, isStoppedReason, parseLiveTodos, parseLiveTools } from "./quietChat"
 import { formatRequestError } from "./errors"
 import { useAutoRefresh } from "./useAutoRefresh"
@@ -39,6 +39,7 @@ const PAGE_SIZE = 30
 const MESSAGE_TAIL = 400
 const RUN_POLL_INTERVAL_MS = 6_000
 const SESSION_REFRESH_INTERVAL_MS = 5_000
+const MESSAGE_REFRESH_INTERVAL_MS = 1_000
 const QUEUE_REFRESH_INTERVAL_MS = 1_500
 const FOLLOWUP_REQUEST_TIMEOUT_MS = 60_000
 const RUN_REQUEST_RECOVERY_INTERVAL_MS = 750
@@ -607,6 +608,13 @@ export const useChat = (): UseChat => {
     [loadSessionPage],
   )
 
+  const refreshSessionsSoon = useMemo(
+    () => throttle(() => { void refreshSessions() }, MESSAGE_REFRESH_INTERVAL_MS),
+    [refreshSessions],
+  )
+
+  useEffect(() => () => refreshSessionsSoon.cancel(), [refreshSessionsSoon])
+
   const loadMore = useCallback(async () => {
     await loadSessionPage("more")
   }, [loadSessionPage])
@@ -955,7 +963,7 @@ export const useChat = (): UseChat => {
               ? { ...session, mtime: timestamp, updatedAt }
               : session,
           ).sort(compareSessions))
-          if (incomingMessage.role === "user") void refreshSessions()
+          if (incomingMessage.role === "user") refreshSessionsSoon()
         }
         if (payload.sessionId !== sessionIdRef.current) return
         if (incomingMessage.role === "user") {
@@ -979,7 +987,7 @@ export const useChat = (): UseChat => {
       if (payload.op === "run.done" && payload.sessionId && payload.runId) {
         const activeRunId = activeRunIdsRef.current.get(payload.sessionId)
         if (activeRunId && activeRunId !== payload.runId) {
-          void refreshSessions()
+          refreshSessionsSoon()
           return
         }
         activeRunIdsRef.current.delete(payload.sessionId)
@@ -1035,6 +1043,7 @@ export const useChat = (): UseChat => {
       reconcileLiveAssistant,
       rememberRetiredStream,
       refreshSessions,
+      refreshSessionsSoon,
       refreshQueue,
       restorePendingDraft,
       retireLiveAssistant,

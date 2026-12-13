@@ -106,6 +106,17 @@ export class MockAside {
     return pending.gate.release;
   }
 
+  /** Pushes one relay event to the page over the mocked socket. */
+  emit(payload: Record<string, unknown>) {
+    if (!this.socket) throw new Error('No socket is connected.');
+    this.socket.send(JSON.stringify(payload));
+  }
+
+  /** The number of chat list page requests the page has made so far. */
+  sessionListRequests() {
+    return this.calls.filter(call => call.method === 'GET' && call.path.split('?')[0] === '/api/sessions').length;
+  }
+
   allowConsoleError(pattern: RegExp) {
     this.allowedConsoleErrors.push(pattern);
   }

@@ -29,3 +29,36 @@ export function coalesce<A extends unknown[]>(task: (...args: A) => Promise<void
     return entry.done
   }
 }
+
+/** A throttled callback: call it as often as you like, cancel it to drop a pending trailing run. */
+export type Throttled = (() => void) & { cancel: () => void }
+
+/**
+ * Runs `task` at most once per `intervalMs`, however fast the calls arrive or the task finishes.
+ * The first call runs right away. Calls inside the window share one trailing run at its end,
+ * so the last call of a burst is never lost.
+ */
+export function throttle(task: () => void, intervalMs: number): Throttled {
+  let lastRun = Number.NEGATIVE_INFINITY
+  let timer: ReturnType<typeof setTimeout> | undefined
+
+  const fire = () => {
+    timer = undefined
+    lastRun = Date.now()
+    task()
+  }
+
+  const call = () => {
+    if (timer !== undefined) return
+    const wait = lastRun + intervalMs - Date.now()
+    if (wait <= 0) fire()
+    else timer = setTimeout(fire, wait)
+  }
+
+  return Object.assign(call, {
+    cancel: () => {
+      if (timer !== undefined) clearTimeout(timer)
+      timer = undefined
+    },
+  })
+}

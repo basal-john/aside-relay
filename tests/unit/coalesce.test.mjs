@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { coalesce } from '../../web/src/coalesce.ts'
+import { coalesce, throttle } from '../../web/src/coalesce.ts'
 
 function gate() {
   let open
@@ -42,4 +42,39 @@ test('a failed run does not block the trailing run', async () => {
   await assert.rejects(failing, /network/)
   await trailing
   assert.deepEqual(runs, ['fails', 'after'])
+})
+
+test('spaced message refreshes with fast responses run at most once per window plus one trailing run', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] })
+  let requests = 0
+  const refresh = coalesce(async () => { requests++ })
+  const refreshSoon = throttle(() => { void refresh() }, 1_000)
+  for (let index = 0; index < 60; index++) {
+    refreshSoon()
+    await Promise.resolve()
+    t.mock.timers.tick(100)
+  }
+  assert.ok(requests <= 7, `expected at most 7 list requests for a 6 s burst, got ${requests}`)
+  t.mock.timers.tick(1_000)
+  await Promise.resolve()
+  const settled = requests
+  t.mock.timers.tick(5_000)
+  assert.equal(requests, settled)
+  assert.ok(settled >= 6, `the burst must still refresh about once a second and once after it ends, got ${settled}`)
+})
+
+test('the first message refresh runs right away and cancel drops a pending trailing run', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] })
+  let runs = 0
+  const refreshSoon = throttle(() => { runs++ }, 1_000)
+  refreshSoon()
+  assert.equal(runs, 1)
+  refreshSoon()
+  refreshSoon()
+  assert.equal(runs, 1)
+  refreshSoon.cancel()
+  t.mock.timers.tick(2_000)
+  assert.equal(runs, 1)
+  refreshSoon()
+  assert.equal(runs, 2)
 })
