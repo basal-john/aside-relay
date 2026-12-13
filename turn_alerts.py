@@ -32,6 +32,7 @@ class Seen:
     run_id: object
     done: bool
     waiting: bool
+    wait_id: str | None
 
 
 def _timestamp(value) -> float | None:
@@ -91,6 +92,7 @@ class TurnWatcher:
         self.clock = clock
         self.started = clock()
         self.seen: OrderedDict[str, Seen] = OrderedDict()
+        self._wait_sequence = 0
         self.ready = False
         self._task: asyncio.Task | None = None
 
@@ -144,8 +146,12 @@ class TurnWatcher:
             done = (bool(run.get("finishedAt")) or bool(run.get("abortReason"))
                     or item.get("status") in ("errored", "interrupted"))
             waiting = run_alerts.waiting(item)
-            current = Seen(run_id, done, waiting)
             previous = self.seen.get(session_id)
+            new_turn = previous is None or previous.run_id != run_id
+            wait_id = run_alerts.waiting_identity(item) if waiting else None
+            if waiting and wait_id is None and not new_turn:
+                wait_id = previous.wait_id
+            current = Seen(run_id, done, waiting, wait_id)
             if not self.ready or previous == current:
                 self._remember(session_id, current)
                 continue
@@ -154,26 +160,34 @@ class TurnWatcher:
                 # An older chat re-entering the window, not a new turn.
                 self._remember(session_id, current)
                 continue
-            new_turn = previous is None or previous.run_id != run_id
             alert_wait = waiting and (new_turn or not previous.waiting)
+            if wait_id is not None and previous is not None and previous.wait_id is not None:
+                alert_wait = wait_id != previous.wait_id
             alert_done = done and (new_turn or not previous.done)
             if alert_wait or alert_done:
                 owner = self.owned(session_id, started_at)
                 if owner is None:
                     continue        # A relay run without a session id yet: decide on the next poll.
                 if not owner:
-                    self._notify(session_id, item, run, alert_wait, alert_done)
+                    self._notify(session_id, item, run, alert_wait, alert_done, wait_id)
                 else:
                     log.debug("Turn %s in %s belongs to a relay run.", run_id, session_id)
             self._remember(session_id, current)
         self.ready = True
 
-    def _notify(self, session_id: str, item: dict, run: dict, alert_wait: bool, alert_done: bool) -> None:
+    def _notify(self, session_id: str, item: dict, run: dict, alert_wait: bool, alert_done: bool,
+                wait_id: str | None) -> None:
         title = item.get("title") or "Conversation"
         turn = f"turn-{run.get('id')}"
         if alert_wait:
+            if wait_id is None:
+                self._wait_sequence += 1
+                event_id = f"waiting:{self._wait_sequence}"
+            else:
+                event_id = f"suspension:{wait_id}"
             log.info("Turn alert: Needs you (session=%s %s).", session_id, turn)
-            self.alerts.notify(session_id, turn, "Needs you", title, "Your input is needed.", event_id="waiting")
+            self.alerts.notify(session_id, turn, "Needs you", title, "Your input is needed.",
+                               event_id=event_id)
         if alert_done:
             result = outcome(item, run)
             if result is None:

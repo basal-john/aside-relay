@@ -77,6 +77,56 @@ class TurnWatcherTests(support.IsolatedBackendTest):
         self.assertEqual(self.deliveries(), [("Needs you: Travel", "Your input is needed.", "Needs you"),
                                              ("Done: Travel", "Booked", "Done")])
 
+    async def test_distinct_approval_id_alerts_within_the_same_turn(self):
+        awaiting = item(finished=False, status="running")
+        first = {**awaiting, "suspension": {"kind": "approval", "id": "first"}}
+        second = {**awaiting, "suspension": {"kind": "approval", "toolCallId": "second"}}
+        await self.see(awaiting)
+        await self.see(first)
+        await self.see(second)
+        await self.see(second)
+        self.assertEqual(self.deliveries(),
+                         [("Needs you: Travel", "Your input is needed.", "Needs you")] * 2)
+
+    async def test_approval_id_survives_a_suspended_poll_without_metadata(self):
+        running = item(finished=False, status="running")
+        suspended = item(finished=False, status="suspended")
+        approval = {"kind": "approval", "id": "same"}
+        await self.see(running)
+        await self.see({**suspended, "suspension": approval})
+        await self.see(suspended)
+        await self.see({**item(run_id=2, finished=False, status="suspended"), "suspension": approval})
+
+        self.assertEqual([call.kwargs["run_id"] for call in self.apns.send.await_args_list], ["turn-1"])
+
+    async def test_approval_metadata_arriving_during_a_wait_does_not_alert_again(self):
+        running = item(finished=False, status="running")
+        suspended = item(finished=False, status="suspended")
+        first = {**suspended, "suspension": {"kind": "approval", "id": "first"}}
+        second = {**suspended, "suspension": {"kind": "approval", "id": "second"}}
+        await self.see(running)
+        await self.see(suspended)
+        await self.see(first)
+
+        self.assertEqual([call.kwargs["run_id"] for call in self.apns.send.await_args_list], ["turn-1"])
+
+        await self.see(second)
+
+        self.assertEqual([call.kwargs["run_id"] for call in self.apns.send.await_args_list],
+                         ["turn-1", "turn-1"])
+
+    async def test_anonymous_wait_alerts_after_leaving_wait_and_on_a_new_turn(self):
+        running = item(finished=False, status="running")
+        awaiting = {**running, "waiting": True}
+        await self.see(running)
+        await self.see(awaiting)
+        await self.see(awaiting)
+        await self.see(running)
+        await self.see(awaiting)
+        await self.see(item(run_id=2, finished=False, status="running", waiting=True))
+        self.assertEqual([call.kwargs["run_id"] for call in self.apns.send.await_args_list],
+                         ["turn-1", "turn-1", "turn-2"])
+
     async def test_relay_runs_are_skipped_and_unknown_ownership_waits(self):
         await self.see(item(finished=False, status="running"), item("S2", 1, finished=False, status="running"))
         self.owned.side_effect = lambda session, _started: True if session == "S1" else None
@@ -138,6 +188,31 @@ class RelayOwnershipTests(support.IsolatedBackendTest):
     def test_unresolved_relay_run_defers(self):
         runner._orphans.append(runner.Run(None, "prompt", Mock(), -1, "unused"))
         self.assertIsNone(server._relay_owns_turn("any", time.time()))
+
+    def test_displaced_ownership_is_bounded_and_cleared_on_forget(self):
+        def finish(session_id, started):
+            runner._runs[session_id] = runner.Run(
+                session_id, "prompt", Mock(), -1, "unused", started_at=started, finished_at=started + 1,
+            )
+
+        sid = support.SESSION_ID
+        with patch.object(runner, "_RUN_HISTORY_PER_SESSION", 2), patch.object(runner, "_RUN_HISTORY_SESSIONS", 1):
+            for started in (10, 20, 30, 40):
+                finish(sid, started)
+            self.assertFalse(server._relay_owns_turn(sid, 10))
+            self.assertTrue(server._relay_owns_turn(sid, 20))
+            with patch.dict(runner._runs, clear=True):
+                self.assertFalse(server._relay_owns_turn(sid, 20))
+            self.assertFalse(server._relay_owns_turn(sid, 20))
+            self.assertTrue(server._relay_owns_turn(sid, 40))
+            finish(sid, 50)
+            finish("other", 60)
+            finish("other", 70)
+            self.assertFalse(server._relay_owns_turn(sid, 40))
+            self.assertTrue(server._relay_owns_turn("other", 60))
+            runner._runs.forget("other")
+            self.assertFalse(server._relay_owns_turn("other", 60))
+            self.assertFalse(server._relay_owns_turn("other", 70))
 
     async def test_relay_run_and_daemon_watcher_alert_once(self):
         """Hub alerts the relay run; the watcher sees the same daemon turn and stays quiet."""

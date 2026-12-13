@@ -595,28 +595,38 @@ class FollowupQueue:
                         exc_info=True)
             return True
 
+    def _check_edit_leases(self, session_id: str, state: dict) -> tuple[bool, dict | None]:
+        """Check edit leases under the session lock and persist a pause when one expires."""
+        now = time.time()
+        active = False
+        expired = False
+        for item in state["items"]:
+            held_until = item.get("heldUntil")
+            if isinstance(held_until, (int, float)):
+                if held_until <= now:
+                    item.pop("heldUntil")
+                    expired = True
+                elif held_until > now:
+                    active = True
+        if expired:
+            state["paused"] = True
+            return True, self._save_and_snapshot(session_id)
+        return active, None
+
     async def _drain_one(self, session_id: str) -> None:
         async with self._lock(session_id):
             state = self._sessions.get(session_id)
             if not state or state["paused"] or not state["items"]:
                 return
-            item = state["items"][0]
-            held_until = item.get("heldUntil")
-            if isinstance(held_until, (int, float)):
-                if held_until > time.time():
+            blocked, expired = self._check_edit_leases(session_id, state)
+            if not blocked:
+                item = state["items"][0]
+                if item["status"] != "queued" or "native" in item:
                     return
-                item.pop("heldUntil", None)
-                state["paused"] = True
-                expired = self._save_and_snapshot(session_id)
-            else:
-                expired = None
-            if item["status"] != "queued":
-                return
-            if "native" in item:
-                return
-            item_id = str(item["id"])
-        if expired:
-            await self.queue_changed(session_id, expired)
+                item_id = str(item["id"])
+        if blocked:
+            if expired is not None:
+                await self.queue_changed(session_id, expired)
             return
         if await self.is_running(session_id):
             return
@@ -624,30 +634,17 @@ class FollowupQueue:
             state = self._sessions.get(session_id)
             if not state or state["paused"] or not state["items"]:
                 return
-            item = state["items"][0]
-            held_until = item.get("heldUntil")
-            if item["id"] != item_id or item["status"] != "queued":
-                return
-            if "native" in item:
-                return
-            if isinstance(held_until, (int, float)):
-                if held_until > time.time():
+            blocked, expired = self._check_edit_leases(session_id, state)
+            if not blocked:
+                item = state["items"][0]
+                if item["id"] != item_id or item["status"] != "queued" or "native" in item:
                     return
-                item.pop("heldUntil", None)
-                state["paused"] = True
-                expired = self._save_and_snapshot(session_id)
-            else:
-                expired = None
-            if expired:
-                sending = None
-                delivery_item = None
-            else:
-                item.pop("heldUntil", None)
                 item["status"] = "sending"
                 sending = self._save_and_snapshot(session_id)
                 delivery_item = dict(item)
-        if expired:
-            await self.queue_changed(session_id, expired)
+        if blocked:
+            if expired is not None:
+                await self.queue_changed(session_id, expired)
             return
         await self.queue_changed(session_id, sending)
         try:

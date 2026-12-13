@@ -222,7 +222,8 @@ class PropertyRegressionTests(support.IsolatedBackendTest):
             sid = "-" + sid[1:]
             directory = sessions_root / f"2026-12-05_{sid}"
             directory.mkdir(exist_ok=True)
-            run = object()
+            previous = runner.Run(sid, "Previous", Mock(), -1, "unused", started_at=10, finished_at=20)
+            run = runner.Run(sid, "Current", Mock(), -1, "unused", started_at=30, finished_at=40)
 
             async def communicate():
                 if outcome == "already-removed":
@@ -236,12 +237,14 @@ class PropertyRegressionTests(support.IsolatedBackendTest):
             proc = SimpleNamespace(returncode=int(outcome in {"missing", "failure"}), communicate=communicate)
             with (patch.object(config, "SESSIONS_DIR", sessions_root),
                   patch.object(sessions, "session_dir", return_value=directory),
-                  patch.object(runner, "_runs", {sid: run}),
+                  patch.dict(runner._runs, {sid: previous}, clear=True),
                   patch.object(asyncio, "create_subprocess_exec", AsyncMock(return_value=proc)) as spawn):
+                runner._runs[sid] = run
                 self.assertIs(await runner.delete_session(sid), outcome != "failure")
                 self.assertEqual(spawn.await_args.args[-2:], ("--", sid))
                 self.assertIn("--yes", spawn.await_args.args)
                 self.assertIs(runner._runs.get(sid), run if outcome == "failure" else None)
+                self.assertEqual(runner.run_intervals(sid), ((10, 20), (30, 40)) if outcome == "failure" else ())
             self.assertEqual(directory.exists(), outcome == "failure")
 
         await self.check_async([session_ids(), sampled_from(["success", "already-removed", "missing", "failure"])],
@@ -517,7 +520,7 @@ class PropertyRegressionTests(support.IsolatedBackendTest):
                     if self.blocks_replay and seq == len(messages):
                         live.set()
 
-            async def tail(*_):
+            async def tail(*_, **_options):
                 await idle.wait()
                 yield next_message
 

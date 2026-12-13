@@ -32,6 +32,7 @@ import tempfile
 import termios
 import time
 import uuid
+from collections import OrderedDict, deque
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -74,12 +75,54 @@ class Run:
         return self.finished_at is None
 
 
-_runs: dict[str, Run] = {}          # session_id -> Run
+_RUN_HISTORY_PER_SESSION = 16
+_RUN_HISTORY_SESSIONS = 4096
+
+
+class _RunRegistry(dict[str, Run]):
+    """Keep the current runs and a bounded history of displaced ownership intervals."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._history: OrderedDict[str, deque[tuple[float, float]]] = OrderedDict()
+
+    def __setitem__(self, session_id: str, run: Run) -> None:
+        previous = self.get(session_id)
+        if previous is not None and previous is not run and previous.finished_at is not None:
+            history = self._history.get(session_id)
+            if history is None:
+                history = self._history[session_id] = deque(maxlen=_RUN_HISTORY_PER_SESSION)
+            history.append((previous.started_at, previous.finished_at))
+            self._history.move_to_end(session_id)
+            if len(self._history) > _RUN_HISTORY_SESSIONS:
+                self._history.popitem(last=False)
+        super().__setitem__(session_id, run)
+
+    def intervals(self, session_id: str) -> tuple[tuple[float, float | None], ...]:
+        current = self.get(session_id)
+        history = tuple(self._history.get(session_id, ()))
+        return (*history, (current.started_at, current.finished_at)) if current else history
+
+    def forget(self, session_id: str) -> None:
+        self.pop(session_id, None)
+        self._history.pop(session_id, None)
+
+    def clear(self) -> None:
+        super().clear()
+        self._history.clear()
+
+
+_runs = _RunRegistry()
 _orphans: list[Run] = []            # session_id 미확정 상태의 실행
 
 
 def get_run(session_id: str) -> Run | None:
     return _runs.get(session_id)
+
+
+def run_intervals(session_id: str) -> tuple[tuple[float, float | None], ...]:
+    """Return recent relay ownership intervals, including the current run."""
+    return _runs.intervals(session_id)
 
 
 def running_ids() -> list[str]:
@@ -932,7 +975,7 @@ async def delete_session(session_id: str) -> bool:
     except OSError:
         log.exception("session files deletion failed session=%s", session_id)
         return False
-    _runs.pop(session_id, None)
+    _runs.forget(session_id)
     sessions.invalidate_index()
     return True
 

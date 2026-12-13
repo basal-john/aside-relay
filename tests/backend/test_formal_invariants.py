@@ -1,4 +1,4 @@
-"""Lock bounded proof coverage, including minimal known discrepancies at the audited base."""
+"""Lock bounded proof coverage and the remaining minimal counterexamples."""
 
 import json
 from pathlib import Path
@@ -16,16 +16,12 @@ class FormalInvariants(unittest.TestCase):
         self.assertEqual(run.returncode, 0, run.stderr)
         report = json.loads(run.stdout)
         witnesses = {
-            "06": ([["hub", "next", "poll"], False], 6),
-            "08": ([1, 2], 2),
             "09b": (4096, 1),
-            "10b": ("second", 1),
             "12b": (256, 1),
             "18": (["unknown", None], 3),
             "19": ("a", 5),
             "20": ([["F", "V"], 0], 19),
             "21b": ([True, 0, 40000], 6),
-            "20c": (["subscribe-during", "assistant"], 2),
         }
         catalog = (suite.parents[2] / "docs" / "invariants.md").read_text()
         documented = {}

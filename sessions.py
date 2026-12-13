@@ -17,6 +17,8 @@ import os
 import re
 import stat
 import time
+from collections.abc import Awaitable, Callable
+from contextlib import nullcontext
 from datetime import datetime
 from pathlib import Path
 from typing import AsyncIterator
@@ -398,15 +400,19 @@ async def load_messages(session_id: str, *, tail: int | None = None) -> tuple[li
     return msgs, 0
 
 
-async def _tail_daemon(session_id: str, start_seq: int) -> AsyncIterator[dict]:
+async def _tail_daemon(session_id: str, start_seq: int, poll_lock: asyncio.Lock | None,
+                       on_rewind: Callable[[int], Awaitable[None]] | None) -> AsyncIterator[dict]:
     cursor = start_seq
     while True:
-        entries = await _daemon_transcript(session_id)
-        if entries is not None:
-            if len(entries) != cursor:
+        async with poll_lock if poll_lock is not None else nullcontext():
+            entries = await _daemon_transcript(session_id)
+            if entries is not None and len(entries) != cursor:
                 _invalidate_transcript(session_id)
-            if len(entries) < cursor:
-                cursor = len(entries)
+                if len(entries) < cursor:
+                    cursor = len(entries)
+                    if on_rewind is not None:
+                        await on_rewind(cursor)
+        if entries is not None:
             for m in _normalize_entries(entries, cursor):
                 yield m
             cursor = len(entries)
@@ -414,15 +420,16 @@ async def _tail_daemon(session_id: str, start_seq: int) -> AsyncIterator[dict]:
 
 
 async def tail_messages(session_id: str, start_offset: int = 0,
-                        start_seq: int = 0) -> AsyncIterator[dict]:
-    """messages.jsonl 에 새로 붙는 줄을 정규화해서 흘려보낸다."""
+                        start_seq: int = 0, *, daemon_poll_lock: asyncio.Lock | None = None,
+                        on_daemon_rewind: Callable[[int], Awaitable[None]] | None = None) -> AsyncIterator[dict]:
+    """Tail normalized messages and report daemon rewinds under the optional poll lock."""
     d = session_dir(session_id)
     deadline = time.time() + 30
     while d is None and time.time() < deadline:
         await asyncio.sleep(0.3)
         d = session_dir(session_id)
     if d is None or not (d / "messages.jsonl").exists():
-        async for m in _tail_daemon(session_id, start_seq):
+        async for m in _tail_daemon(session_id, start_seq, daemon_poll_lock, on_daemon_rewind):
             yield m
         return
     f = d / "messages.jsonl"

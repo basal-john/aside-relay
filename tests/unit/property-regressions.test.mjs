@@ -1267,16 +1267,18 @@ property('service worker routes navigation fallback and bypasses unrelated fetch
   assert.equal((await fetch('/c/' + id, 'navigate')).status, missing)
 })
 
-test('service worker does not replace API or WS navigation failures with HTML', {
-  todo: 'The current navigation handler also intercepts same-origin API and WebSocket paths.',
-}, async () => {
-  await forall('service worker endpoint navigation isolation', [session_ids(), sampled_from(['/api/', '/ws?'])], async (id, prefix) => {
-    const worker = serviceWorker()
-    worker.setStatus(502)
-    const request = { url: worker.origin + prefix + id, mode: 'navigate', method: 'GET' }
+property('service worker does not replace API or WS navigation failures with HTML', [session_ids()], () => async id => {
+  const worker = serviceWorker()
+  worker.setStatus(502)
+  for (const path of ['/api', '/api/' + id, '/ws?' + id, '/ws/' + id]) {
+    const request = { url: worker.origin + path, mode: 'navigate', method: 'GET' }
     const intercepted = await worker.event('fetch', { request })
     assert.equal(intercepted && `${intercepted.status} ${await intercepted.text()}`, undefined)
-  })
+  }
+  for (const path of ['/apiary/' + id, '/wspace/' + id]) {
+    const request = { url: worker.origin + path, mode: 'navigate', method: 'GET' }
+    assert.equal(await (await worker.event('fetch', { request })).text(), 'offline shell')
+  }
 })
 
 property('service worker safely routes malformed and valid notifications', [session_ids(), urls(), bools(), bools()], () => async (id, url, malformedJson, unsafeUrl) => {

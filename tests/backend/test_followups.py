@@ -135,6 +135,46 @@ class FollowupQueueTests(support.IsolatedBackendTest):
         self.assertFalse(released["items"][0]["isEditing"])
         self.assertEqual(len(self.deliveries), 1)
 
+    async def test_non_head_lease_acquired_during_running_check_blocks_delivery(self):
+        queue = self.make_queue()
+        await queue.enqueue(SESSION_ID, message("first"))
+        await queue.enqueue(SESSION_ID, message("second"))
+
+        async def hold_during_check(session_id):
+            await queue.edit(session_id, "second", None, True)
+            return False
+
+        queue.is_running.side_effect = hold_during_check
+        await queue._drain_one(SESSION_ID)
+        self.assertEqual(self.deliveries, [])
+        self.assertFalse((await queue.get(SESSION_ID))["isPaused"])
+
+        queue.is_running.side_effect = None
+        await queue.edit(SESSION_ID, "second", None, False)
+        await queue._drain_one(SESSION_ID)
+        self.assertEqual([item["id"] for _, item in self.deliveries], ["first"])
+
+    async def test_expired_non_head_leases_pause_and_preserve_an_active_lease(self):
+        queue = self.make_queue()
+        for item_id in ("first", "second", "third", "fourth"):
+            await queue.enqueue(SESSION_ID, message(item_id))
+        with patch.object(followups.time, "time", return_value=100):
+            await queue.edit(SESSION_ID, "second", None, True)
+            await queue.edit(SESSION_ID, "third", None, True)
+        with patch.object(followups.time, "time", return_value=200):
+            await queue.edit(SESSION_ID, "fourth", None, True)
+        self.events.clear()
+
+        with patch.object(followups.time, "time", return_value=100 + followups.EDIT_LEASE_SEC):
+            await queue._drain_one(SESSION_ID)
+            state = await queue.get(SESSION_ID)
+        self.assertEqual(self.deliveries, [])
+        self.assertEqual(self.events, [state])
+        self.assertTrue(state["isPaused"])
+        stored = json.loads(queue.path.read_text())["sessions"][SESSION_ID]
+        self.assertTrue(stored["paused"])
+        self.assertEqual([item["id"] for item in stored["items"] if "heldUntil" in item], ["fourth"])
+
     async def test_pause_resume_and_cancel_are_immediately_persisted(self):
         queue = self.make_queue(running=False)
         first, second = message(), message()

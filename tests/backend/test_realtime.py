@@ -153,12 +153,44 @@ class RealtimeWebSocketTests(support.IsolatedBackendTest):
 
 
 class HubStreamTests(support.IsolatedBackendTest):
+    async def test_unsubscribe_during_send_does_not_restore_watermark(self):
+        hub = server.Hub()
+        socket = FakeSocket()
+        sending = asyncio.Event()
+        resume_send = asyncio.Event()
+        send_text = socket.send_text
+
+        async def hold_send(text):
+            sending.set()
+            await resume_send.wait()
+            await send_text(text)
+
+        payload = {"op": "msg", "sessionId": SESSION_ID, "message": {"seq": 5}}
+        with patch.object(hub, "_pump", return_value=None):
+            await hub.subscribe(socket, SESSION_ID, 5, 0)
+            task = asyncio.create_task(hub.broadcast(SESSION_ID, payload))
+            with patch.object(socket, "send_text", side_effect=hold_send):
+                await asyncio.wait_for(sending.wait(), timeout=1)
+                hub.unsubscribe(socket, SESSION_ID)
+                resume_send.set()
+                await task
+            self.assertNotIn(SESSION_ID, hub._last_seq)
+
+            await hub.subscribe(socket, SESSION_ID, 5, 0)
+            await hub.broadcast(SESSION_ID, {**payload, "message": {"seq": 4}})
+            await hub.broadcast(SESSION_ID, payload)
+            await hub.broadcast(SESSION_ID, payload)
+            await hub.forget_session(SESSION_ID)
+
+        self.assertEqual(socket.payloads, [payload, payload])
+        self.assertNotIn(SESSION_ID, hub._last_seq)
+
     async def test_incremental_delta_precedes_canonical_and_committed_delta_is_suppressed(self):
         hub = server.Hub()
         socket = FakeSocket()
         canonical_ready = asyncio.Event()
 
-        async def tail_messages(_session_id, _offset, _seq):
+        async def tail_messages(_session_id, _offset, _seq, **_):
             await canonical_ready.wait()
             yield {
                 "role": "assistant", "seq": 3, "ts": 123,

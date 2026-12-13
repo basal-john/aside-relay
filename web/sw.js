@@ -22,6 +22,8 @@ self.addEventListener('fetch', event => {
   if (request.method !== 'GET') return;
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
+  if (url.pathname === '/api' || url.pathname.startsWith('/api/') ||
+      url.pathname === '/ws' || url.pathname.startsWith('/ws/')) return;
   if (request.mode === 'navigate') { event.respondWith(shellNavigation(request)); return; }
   if (url.pathname.startsWith('/assets/')) { event.respondWith(cachedAsset(request)); return; }
   if (SHELL_URLS.includes(url.pathname) && url.pathname !== '/') event.respondWith(freshOrCached(request, SHELL_CACHE));

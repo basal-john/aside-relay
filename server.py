@@ -25,6 +25,7 @@ import time
 import uuid
 from pathlib import Path
 from urllib.parse import urlsplit
+from weakref import WeakValueDictionary
 
 import httpx
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
@@ -1151,6 +1152,8 @@ class Hub:
         self._subs: dict[str, set[WebSocket]] = {}
         self._tasks: dict[str, asyncio.Task] = {}
         self._subscription_locks: dict[str, asyncio.Lock] = {}
+        self._transcript_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
+        self._last_seq: dict[str, dict[WebSocket, int]] = {}
         self._stream_tasks: dict[str, tuple[runner.Run, asyncio.Task]] = {}
         self._committed_assistants: dict[str, list[tuple[object, object]]] = {}
 
@@ -1163,69 +1166,107 @@ class Hub:
                 await ws.close(code=4401)
 
     async def subscribe(self, ws: WebSocket, session_id: str, from_seq: int, from_offset: int) -> None:
+        """Replay a snapshot in order with live broadcasts and daemon transcript rewinds."""
         is_dead = False
         lock = self._subscription_locks.setdefault(session_id, asyncio.Lock())
-        async with lock:
-            self._subs.setdefault(session_id, set()).add(ws)
+        transcript_lock = self._transcript_locks.setdefault(session_id, asyncio.Lock())
+        async with transcript_lock, lock:
+            subs = self._subs.setdefault(session_id, set())
+            subs.add(ws)
+            watermarks = self._last_seq.setdefault(session_id, {})
+            watermarks[ws] = from_seq - 1
             task = self._tasks.get(session_id)
             if task and not task.done():
                 messages, offset = await sessions.load_messages(session_id)
                 try:
                     for message in messages:
-                        if message["seq"] >= from_seq:
-                            await asyncio.wait_for(ws.send_text(json.dumps({
-                                "op": "msg", "sessionId": session_id, "message": message,
-                            }, ensure_ascii=False)), timeout=5)
+                        if ws not in subs:
+                            break
+                        if message["seq"] <= watermarks[ws]:
+                            continue
+                        await asyncio.wait_for(ws.send_text(json.dumps({
+                            "op": "msg", "sessionId": session_id, "message": message,
+                        }, ensure_ascii=False)), timeout=5)
+                        if ws in subs:
+                            watermarks[ws] = message["seq"]
                 except Exception:
                     is_dead = True
-                if task.done():
+                if subs and task.done():
                     next_seq = messages[-1]["seq"] + 1 if messages else 0
                     self._tasks[session_id] = asyncio.create_task(
                         self._pump(session_id, offset, next_seq))
             else:
                 self._tasks[session_id] = asyncio.create_task(
                     self._pump(session_id, from_offset, from_seq))
-        if is_dead:
-            self.unsubscribe(ws, session_id)
+            if is_dead:
+                self.unsubscribe(ws, session_id)
 
     def unsubscribe(self, ws: WebSocket, session_id: str | None = None) -> None:
+        """Remove subscriptions immediately, including while a socket send is pending."""
         targets = [session_id] if session_id else list(self._subs)
         for sid in targets:
             subs = self._subs.get(sid)
             if not subs:
                 continue
             subs.discard(ws)
+            watermarks = self._last_seq.get(sid)
+            if watermarks is not None:
+                watermarks.pop(ws, None)
             if not subs:
                 task = self._tasks.pop(sid, None)
                 if task:
                     task.cancel()
                 self._subs.pop(sid, None)
+                self._last_seq.pop(sid, None)
 
     async def broadcast(self, session_id: str, payload: dict) -> None:
         dead = []
+        message = payload.get("message") if payload.get("op") == "msg" else None
+        seq = message.get("seq") if isinstance(message, dict) else None
+        has_seq = type(seq) is int
         lock = self._subscription_locks.setdefault(session_id, asyncio.Lock())
         async with lock:
-            for ws in list(self._subs.get(session_id, ())):
+            subs = self._subs.get(session_id)
+            if not subs:
+                return
+            watermarks = self._last_seq.get(session_id, {})
+            for ws in list(subs):
+                if ws not in subs or (has_seq and watermarks.get(ws, -1) >= seq):
+                    continue
                 try:
                     await asyncio.wait_for(ws.send_text(json.dumps(payload, ensure_ascii=False)), timeout=5)
                 except Exception:
                     dead.append(ws)
-        for ws in dead:
-            self.unsubscribe(ws)
+                else:
+                    if has_seq and ws in subs:
+                        watermarks[ws] = seq
+            for ws in dead:
+                self.unsubscribe(ws)
 
     async def forget_session(self, session_id: str) -> None:
         for ws in list(self.clients):
             await _send(ws, {"op": "session.deleted", "sessionId": session_id})
         for ws in list(self._subs.get(session_id, ())):
             self.unsubscribe(ws, session_id)
+        self._last_seq.pop(session_id, None)
         self._committed_assistants.pop(session_id, None)
         stream = self._stream_tasks.pop(session_id, None)
         if stream is not None:
             stream[1].cancel()
 
     async def _pump(self, session_id: str, offset: int, seq: int) -> None:
+        async def rewind(next_seq: int) -> None:
+            async with self._subscription_locks[session_id]:
+                watermarks = self._last_seq.get(session_id, {})
+                for ws, delivered in watermarks.items():
+                    watermarks[ws] = min(delivered, next_seq - 1)
+
         try:
-            async for msg in sessions.tail_messages(session_id, offset, seq):
+            async for msg in sessions.tail_messages(
+                session_id, offset, seq,
+                daemon_poll_lock=self._transcript_locks.setdefault(session_id, asyncio.Lock()),
+                on_daemon_rewind=rewind,
+            ):
                 if msg.get("role") in ("user", "assistant"):
                     sessions.invalidate_index()
                 if msg.get("role") == "assistant":
@@ -1445,14 +1486,13 @@ def _relay_owns_turn(session_id: str, started_at: float | None) -> bool | None:
     """True when a relay run (alerted by Hub.watch_run) covers this daemon turn; None while unknown."""
     if any(run.running for run in runner._orphans):
         return None
-    run = runner.get_run(session_id)
-    if run is None:
-        return False
-    end = run.finished_at if run.finished_at is not None else time.time()
+    now = time.time()
+    intervals = runner.run_intervals(session_id)
     if started_at is None:
-        return time.time() - end < 60
+        return any(finished is None or now - finished < 60 for _, finished in intervals)
     slack = turn_alerts.OWNERSHIP_SLACK_SEC
-    return run.started_at - slack <= started_at <= end + slack
+    return any(started - slack <= started_at <= (finished if finished is not None else now) + slack
+               for started, finished in intervals)
 
 
 async def _list_turn_items(value: dict) -> list:

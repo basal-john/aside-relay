@@ -37,6 +37,15 @@ def waiting(session: dict | None) -> bool:
     )
 
 
+def waiting_identity(session: dict) -> str | None:
+    """Return the daemon's stable identity for a suspension when available."""
+    suspension = session.get("suspension")
+    if not isinstance(suspension, dict):
+        return None
+    identity = suspension.get("id") or suspension.get("toolCallId")
+    return str(identity) if identity else None
+
+
 class SuspensionTracker:
     """Distinguish a run's new input requests from the session state it inherited."""
 
@@ -52,11 +61,8 @@ class SuspensionTracker:
         if not isinstance(session, dict) or not session:
             return None
         if waiting(session):
-            suspension = session.get("suspension")
-            identity = None
-            if isinstance(suspension, dict):
-                identity = suspension.get("id") or suspension.get("toolCallId")
-            pending = f"suspension:{identity}" if identity else self.previous or "anonymous"
+            identity = waiting_identity(session)
+            pending = f"suspension:{identity}" if identity is not None else self.previous or "anonymous"
             if self.observed and pending != self.previous and self.previous != "anonymous":
                 self.sequence += 1
                 self.event_id = pending if pending != "anonymous" else f"transition:{self.sequence}"
