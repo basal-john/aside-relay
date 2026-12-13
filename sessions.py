@@ -681,6 +681,8 @@ _index: list[tuple[int, str, int, Path | None]] = []   # (activity_ns, id, size,
 _index_at = 0.0
 _index_stamp = None
 _index_generation = object()
+_index_epoch = 0
+_index_refresh: asyncio.Task | None = None
 _meta: dict[str, tuple[int, int, str, str]] = {}       # id -> (mtime_ns, size, title, preview)
 _activity: dict[str, tuple[int, int, int]] = {}  # File metadata invalidates cached message timestamps.
 _TAIL_BYTES = 96 * 1024
@@ -771,23 +773,41 @@ def _get_index(force: bool = False) -> list[tuple[int, str, int, Path | None]]:
     return _index
 
 
+async def _refresh_index(stamp, epoch: int) -> bool:
+    rows = await asyncio.to_thread(_scan_index)
+    if epoch != _index_epoch:
+        return False
+    _apply_index(rows, stamp)
+    return True
+
+
 async def _get_index_async(force: bool = False) -> list[tuple[int, str, int, Path | None]]:
     """Refresh the session index with the directory scan off the event loop.
 
     The scan lstats every session folder, so a slow disk would otherwise stall every request.
-    Cache state is still published on the loop thread.
+    Concurrent callers share one in-flight scan, cache state is published on the loop thread,
+    and a scan that started before invalidate_index() is discarded and run again.
     """
-    stamp = config.SESSIONS_DIR, _file_stamp(config.SESSIONS_DIR)
-    if _index_stale(stamp, force):
-        rows = await asyncio.to_thread(_scan_index)
-        _apply_index(rows, stamp)
+    global _index_refresh
+    for _ in range(3):
+        stamp = config.SESSIONS_DIR, _file_stamp(config.SESSIONS_DIR)
+        if not _index_stale(stamp, force):
+            break
+        task = _index_refresh
+        if task is None or task.done():
+            task = asyncio.ensure_future(_refresh_index(stamp, _index_epoch))
+            _index_refresh = task
+        if await asyncio.shield(task):
+            break
+        force = True
     return _index
 
 
 def invalidate_index() -> None:
     """실행 시작/종료처럼 목록이 즉시 바뀌어야 할 때 캐시를 버린다."""
-    global _index_at, _dir_index_at, _status_cache
+    global _index_at, _dir_index_at, _status_cache, _index_epoch
     _index_at = 0.0
+    _index_epoch += 1
     _meta.clear()
     _dir_index.clear()
     _dir_index_at = 0.0

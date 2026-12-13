@@ -2,6 +2,8 @@
 from tests.backend import support
 
 import asyncio
+import threading
+import time
 import unittest
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -372,3 +374,57 @@ class RelayReadCacheTests(support.IsolatedBackendTest):
         if procedure == "projects.listSkillsForSettings":
             raise native_workspace.HTTPException(501)
         return {} if procedure == "settings.getAll" else []
+
+
+class SessionIndexRefreshTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        sessions._index = []
+        sessions._index_at = 0.0
+        sessions._index_stamp = None
+        sessions._index_refresh = None
+
+    async def test_scan_started_before_invalidation_is_discarded_and_rerun(self):
+        old_rows = [(1, "old", 1, None)]
+        new_rows = [(2, "new", 1, None)]
+        loop = asyncio.get_running_loop()
+        started = asyncio.Event()
+        release = threading.Event()
+        results = iter([old_rows, new_rows])
+
+        def scan():
+            rows = next(results)
+            if rows is old_rows:
+                loop.call_soon_threadsafe(started.set)
+                release.wait(5)
+            return rows
+
+        with patch("sessions._scan_index", side_effect=scan), patch("sessions._file_stamp", return_value=(1, 1)):
+            waiter = asyncio.create_task(sessions._get_index_async())
+            await started.wait()
+            sessions.invalidate_index()
+            release.set()
+            self.assertEqual(await waiter, new_rows)
+        self.assertEqual(sessions._index, new_rows)
+
+    async def test_concurrent_callers_share_one_scan_off_the_loop(self):
+        rows = [(1, "a", 1, None)]
+        calls = []
+
+        def scan():
+            calls.append(1)
+            time.sleep(0.2)
+            return rows
+
+        ticks = 0
+
+        async def ticker():
+            nonlocal ticks
+            for _ in range(5):
+                await asyncio.sleep(0.02)
+                ticks += 1
+
+        with patch("sessions._scan_index", side_effect=scan), patch("sessions._file_stamp", return_value=(1, 1)):
+            results = await asyncio.gather(*(sessions._get_index_async() for _ in range(5)), ticker())
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(ticks, 5)
+        self.assertEqual(results[:5], [rows] * 5)
