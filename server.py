@@ -672,13 +672,26 @@ async def font_file(fid: str):
 
 
 # ------------------------------------------------------------------ 상태
+HEALTH_DAEMON_TIMEOUT = 3.0
+
+
 def _aside_app_running() -> bool:
     try:
         out = subprocess.run(["pgrep", "-f", "/Applications/Aside.app/Contents/MacOS/Aside"],
-                             capture_output=True, timeout=5)
+                             capture_output=True, timeout=3)
         return out.returncode == 0
     except Exception:
         return False
+
+
+async def _daemon_health() -> dict:
+    """Probe the Aside daemon with a hard deadline so /api/health stays inside the watchdog's 7 s window."""
+    try:
+        r = await asyncio.wait_for(_http.get(f"{config.DAEMON_URL}/health", timeout=HEALTH_DAEMON_TIMEOUT),
+                                   HEALTH_DAEMON_TIMEOUT)
+        return r.json()
+    except Exception as exc:
+        return {"error": str(exc) or type(exc).__name__}
 
 
 def _runtime_ok() -> bool:
@@ -689,18 +702,13 @@ def _runtime_ok() -> bool:
 
 @app.get("/api/health")
 async def health():
-    daemon = None
-    try:
-        r = await _http.get(f"{config.DAEMON_URL}/health", timeout=5)
-        daemon = r.json()
-    except Exception as exc:
-        daemon = {"error": str(exc)}
+    daemon, aside_app = await asyncio.gather(_daemon_health(), asyncio.to_thread(_aside_app_running))
     return {
         "ok": True,
         "runtimeOk": _runtime_ok(),
         "uptime": round(time.time() - STARTED_AT, 1),
         "daemon": daemon,
-        "asideApp": _aside_app_running(),
+        "asideApp": aside_app,
         "mcp": {
             "alive": mcp.alive,
             "ready": mcp.ready,
@@ -715,12 +723,12 @@ async def health():
 @app.post("/api/aside/launch", dependencies=[Auth])
 async def launch_aside():
     """Aside.app 이 꺼져 있으면 브라우저 툴이 전부 실패한다. 폰에서 깨울 수 있게."""
-    if _aside_app_running():
+    if await asyncio.to_thread(_aside_app_running):
         return {"ok": True, "already": True}
     subprocess.Popen(["open", "-g", "-a", "Aside"])
     for _ in range(20):
         await asyncio.sleep(0.5)
-        if _aside_app_running():
+        if await asyncio.to_thread(_aside_app_running):
             return {"ok": True, "already": False}
     return JSONResponse({"ok": False, "error": "Could not launch Aside.app"}, status_code=503)
 

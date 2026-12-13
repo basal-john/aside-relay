@@ -19,7 +19,7 @@ import stat
 import time
 from collections.abc import Awaitable, Callable
 from contextlib import nullcontext
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from typing import AsyncIterator
 from urllib.parse import urlparse
@@ -685,6 +685,9 @@ _index_epoch = 0
 _index_refresh: asyncio.Task | None = None
 _meta: dict[str, tuple[int, int, str, str]] = {}       # id -> (mtime_ns, size, title, preview)
 _activity: dict[str, tuple[int, int, int]] = {}  # File metadata invalidates cached message timestamps.
+_missing_transcripts: dict[str, float] = {}
+_MISSING_TRANSCRIPT_RECHECK_SEC = 600.0
+_RECENT_FOLDER_DAYS = 2
 _TAIL_BYTES = 96 * 1024
 
 _ATT_BLOCK = re.compile(r"^\[첨부 (?:이미지|파일)\]\n(?:- .*\n)+위 (?:이미지|파일)을?를?[^\n]*\n\n?")
@@ -714,6 +717,22 @@ def _last_message_ns(path: Path, size: int) -> int:
     return 0
 
 
+def _transcript_absence_is_settled(name: str, now: float, oldest_recent: int) -> bool:
+    """Tell whether a folder already seen without messages.jsonl can skip this scan.
+
+    Aside writes messages.jsonl right after it creates a session folder, so a folder dated
+    more than two days back that still has none will not gain one. Those folders are
+    rechecked every ten minutes instead of on every scan. Recent or undated folders always are.
+    """
+    checked = _missing_transcripts.get(name)
+    if checked is None or now - checked >= _MISSING_TRANSCRIPT_RECHECK_SEC:
+        return False
+    try:
+        return date.fromisoformat(name[:10]).toordinal() < oldest_recent
+    except ValueError:
+        return False
+
+
 def _scan_index() -> list[tuple[int, str, int, Path | None]]:
     rows: list[tuple[int, str, int, Path | None]] = []
     base = config.SESSIONS_DIR
@@ -723,16 +742,27 @@ def _scan_index() -> list[tuple[int, str, int, Path | None]]:
         it = os.scandir(base)
     except OSError:
         return rows
+    now = time.time()
+    oldest_recent = date.fromtimestamp(now).toordinal() - _RECENT_FOLDER_DAYS
+    present: set[str] = set()
     with it:
         for e in it:
             if "_" not in e.name:
+                continue
+            present.add(e.name)
+            if _transcript_absence_is_settled(e.name, now, oldest_recent):
                 continue
             try:
                 if not e.is_dir(follow_symlinks=False):
                     continue
                 path = Path(e.path)
                 file = path / "messages.jsonl"
-                st = file.lstat()
+                try:
+                    st = os.lstat(file)
+                except FileNotFoundError:
+                    _missing_transcripts[e.name] = now
+                    continue
+                _missing_transcripts.pop(e.name, None)
                 if not stat.S_ISREG(st.st_mode):
                     continue
                 sid = e.name.split("_", 1)[1]
@@ -745,6 +775,8 @@ def _scan_index() -> list[tuple[int, str, int, Path | None]]:
             except OSError:
                 continue
             rows.append((activity_ns, sid, st.st_size, path))
+    for name in _missing_transcripts.keys() - present:
+        del _missing_transcripts[name]
     if len(_activity) > 4000:
         _activity.clear()
     rows.sort(key=lambda r: (-r[0], r[1]))

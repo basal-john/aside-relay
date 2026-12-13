@@ -2,9 +2,13 @@
 from tests.backend import support
 
 import asyncio
+import datetime
+import os
+import tempfile
 import threading
 import time
 import unittest
+from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
@@ -428,3 +432,58 @@ class SessionIndexRefreshTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(calls), 1)
         self.assertEqual(ticks, 5)
         self.assertEqual(results[:5], [rows] * 5)
+
+
+class DeadSessionFolderScanTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.object(config, "SESSIONS_DIR", self.root))
+        sessions._missing_transcripts.clear()
+        self.today = datetime.date.today().isoformat()
+        for name in ("2026-01-01_oldDead", f"{self.today}_newDead"):
+            (self.root / name).mkdir()
+        live = self.root / "2026-01-02_oldLive"
+        live.mkdir()
+        (live / "messages.jsonl").write_text('{"role": "user", "timestamp": 1.0}\n')
+        self.clock = [time.time()]
+        self.enterContext(patch.object(sessions.time, "time", lambda: self.clock[0]))
+
+    def scan(self) -> tuple[list[str], list[str]]:
+        probed = []
+        real_lstat = os.lstat
+
+        def lstat(path, *args, **kwargs):
+            if str(path).endswith("messages.jsonl"):
+                probed.append(Path(path).parent.name.split("_", 1)[1])
+            return real_lstat(path, *args, **kwargs)
+
+        with patch.object(sessions.os, "lstat", lstat):
+            rows = sessions._scan_index()
+        return [row[1] for row in rows], sorted(probed)
+
+    def test_old_folder_without_transcript_is_skipped_until_its_recheck_is_due(self):
+        rows, probed = self.scan()
+        self.assertEqual(rows, ["oldLive"])
+        self.assertEqual(probed, sorted(["oldDead", "newDead", "oldLive"]))
+
+        self.clock[0] += 60
+        rows, probed = self.scan()
+        self.assertEqual(rows, ["oldLive"])
+        self.assertEqual(probed, sorted(["newDead", "oldLive"]))
+
+        self.clock[0] += sessions._MISSING_TRANSCRIPT_RECHECK_SEC
+        _, probed = self.scan()
+        self.assertIn("oldDead", probed)
+
+    def test_recent_folder_that_gains_a_transcript_is_listed_on_the_next_scan(self):
+        self.assertEqual(self.scan()[0], ["oldLive"])
+        (self.root / f"{self.today}_newDead" / "messages.jsonl").write_text('{"role": "user", "timestamp": 2.0}\n')
+        self.clock[0] += 1
+        self.assertEqual(sorted(self.scan()[0]), ["newDead", "oldLive"])
+
+    def test_removed_folder_is_forgotten(self):
+        self.scan()
+        (self.root / "2026-01-01_oldDead").rmdir()
+        self.clock[0] += 1
+        self.scan()
+        self.assertNotIn("2026-01-01_oldDead", sessions._missing_transcripts)

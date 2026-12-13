@@ -1,6 +1,7 @@
 """Regression tests for bridge readiness and runtime health."""
 import asyncio
 import sys
+import time
 from unittest.mock import AsyncMock, Mock, call, patch
 
 from tests.backend import support
@@ -102,6 +103,36 @@ for line in sys.stdin:
             await server._shutdown()
             client.close.assert_awaited_once()
             self.assertIsNone(server._warm_task)
+
+    async def test_health_answers_inside_watchdog_window_without_blocking_the_loop(self):
+        def slow_pgrep(*args, **kwargs):
+            time.sleep(0.5)
+            return Mock(returncode=0)
+
+        async def hung_daemon(*args, **kwargs):
+            await asyncio.sleep(30)
+
+        ticks = 0
+
+        async def ticker():
+            nonlocal ticks
+            while True:
+                await asyncio.sleep(0.01)
+                ticks += 1
+
+        client = Mock(alive=True, ready=True, session_pwd=None, restarts=0, last_ok=1)
+        with patch.object(server, "mcp", client), patch.object(server.subprocess, "run", slow_pgrep), \
+                patch.object(server, "HEALTH_DAEMON_TIMEOUT", 0.3), \
+                patch.object(server, "_http", Mock(get=hung_daemon)):
+            ticking = asyncio.create_task(ticker())
+            started = time.perf_counter()
+            health = await server.health()
+            elapsed = time.perf_counter() - started
+            ticking.cancel()
+        self.assertIs(health["asideApp"], True)
+        self.assertIn("error", health["daemon"])
+        self.assertLess(elapsed, 1.5)
+        self.assertGreater(ticks, 20)
 
     async def test_health_reports_runtime_files_and_mcp_readiness(self):
         missing = str(self.root / "deleted")
