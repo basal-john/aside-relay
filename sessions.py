@@ -848,6 +848,39 @@ def invalidate_index() -> None:
         cache.clear()
 
 
+_ACTIVITY_INTERVAL_SEC = 1.0
+_activity_marked_at = 0.0
+_activity_trailing: asyncio.TimerHandle | None = None
+
+
+def _mark_list_stale() -> None:
+    global _index_at, _index_epoch, _activity_marked_at, _activity_trailing
+    _activity_trailing = None
+    _activity_marked_at = time.monotonic()
+    _index_at = 0.0
+    _index_epoch += 1
+    _previews.clear()
+    _session_pages.clear()
+
+
+def note_session_activity() -> None:
+    """Mark the chat list stale after a new message, at most once per interval.
+
+    A burst of messages, such as a transcript replayed to a new subscriber, costs one
+    immediate mark and one trailing mark instead of an index rebuild and a full preview
+    refetch per message. Folder, transcript and status caches stay, because a message
+    does not change them.
+    """
+    global _activity_trailing
+    wait = _activity_marked_at + _ACTIVITY_INTERVAL_SEC - time.monotonic()
+    if wait <= 0:
+        if _activity_trailing is not None:
+            _activity_trailing.cancel()
+        _mark_list_stale()
+    elif _activity_trailing is None:
+        _activity_trailing = asyncio.get_running_loop().call_later(wait, _mark_list_stale)
+
+
 def _clean(t: str) -> str:
     t = _ATT_BLOCK.sub("", t or "")
     return _WHITESPACE.sub(" ", t).strip()

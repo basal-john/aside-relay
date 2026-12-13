@@ -1276,7 +1276,7 @@ class Hub:
                 on_daemon_rewind=rewind,
             ):
                 if msg.get("role") in ("user", "assistant"):
-                    sessions.invalidate_index()
+                    sessions.note_session_activity()
                 if msg.get("role") == "assistant":
                     committed = self._committed_assistants.setdefault(session_id, [])
                     committed.append((msg.get("ts"), msg.get("responseId")))

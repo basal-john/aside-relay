@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { coalesce } from "./coalesce"
 import { hasLiveActivity, isStoppedReason, parseLiveTodos, parseLiveTools } from "./quietChat"
 import { formatRequestError } from "./errors"
 import { useAutoRefresh } from "./useAutoRefresh"
@@ -601,9 +602,10 @@ export const useChat = (): UseChat => {
     [api, pushToast, updateSessions],
   )
 
-  const refreshSessions = useCallback(async (signal?: AbortSignal) => {
-    await loadSessionPage("refresh", signal)
-  }, [loadSessionPage])
+  const refreshSessions = useMemo(
+    () => coalesce((signal?: AbortSignal) => loadSessionPage("refresh", signal)),
+    [loadSessionPage],
+  )
 
   const loadMore = useCallback(async () => {
     await loadSessionPage("more")

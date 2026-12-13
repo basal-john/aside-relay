@@ -343,3 +343,50 @@ class HubStreamTests(support.IsolatedBackendTest):
         self.assertNotIn(SESSION_ID, hub._subs)
         self.assertNotIn(SESSION_ID, hub._tasks)
         self.assertTrue(cancelled.is_set())
+
+
+class ChatListActivityTests(support.IsolatedBackendTest):
+    def setUp(self):
+        super().setUp()
+        self.marks = []
+        self.enterContext(patch.object(server.sessions, "_ACTIVITY_INTERVAL_SEC", 0.2))
+        self.enterContext(patch.object(server.sessions, "_activity_marked_at", 0.0))
+        self.enterContext(patch.object(server.sessions, "_activity_trailing", None))
+
+    async def test_replayed_transcript_marks_the_list_stale_once_plus_one_trailing_mark(self):
+        hub = server.Hub()
+        socket = FakeSocket()
+
+        async def tail_messages(_session_id, _offset, _seq, **_):
+            for seq in range(60):
+                yield {"role": "user" if seq % 2 == 0 else "assistant", "seq": seq, "ts": seq,
+                       "blocks": [{"type": "text", "text": str(seq)}]}
+                await asyncio.sleep(0)
+
+        real_mark = server.sessions._mark_list_stale
+
+        def mark():
+            self.marks.append(asyncio.get_running_loop().time())
+            real_mark()
+
+        with patch("server.sessions.tail_messages", new=tail_messages), \
+                patch.object(server.sessions, "_mark_list_stale", mark), \
+                patch.object(server.sessions, "invalidate_index") as invalidate:
+            await hub.subscribe(socket, SESSION_ID, 0, 0)
+            await hub._tasks[SESSION_ID]
+            self.assertEqual(len(self.marks), 1)
+            await asyncio.sleep(0.35)
+        hub.unsubscribe(socket)
+        self.assertEqual(len([p for p in socket.payloads if p["op"] == "msg"]), 60)
+        self.assertEqual(len(self.marks), 2)
+        invalidate.assert_not_called()
+
+    async def test_activity_mark_keeps_folder_and_transcript_caches(self):
+        folder = self.root / "folder"
+        server.sessions._dir_index = {"kept": folder}
+        server.sessions._dir_index_at = 123.0
+        server.sessions._index_at = 50.0
+        server.sessions.note_session_activity()
+        self.assertEqual(server.sessions._dir_index, {"kept": folder})
+        self.assertEqual(server.sessions._dir_index_at, 123.0)
+        self.assertEqual(server.sessions._index_at, 0.0)
