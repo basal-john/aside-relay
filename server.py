@@ -858,7 +858,9 @@ async def api_continue(session_id: str, payload: dict):
     prompt = _with_attachments(payload)
     if not prompt:
         raise HTTPException(400, "prompt required")
-    if sessions.session_dir(session_id) is None:
+    if not sessions.SESSION_ID_RE.fullmatch(session_id) or (
+        sessions.session_dir(session_id) is None and not await asyncio.to_thread(daemondb.has_row, session_id)
+    ):
         raise HTTPException(404, "unknown session")
     existing = runner.get_run(session_id)
     if existing and existing.running:

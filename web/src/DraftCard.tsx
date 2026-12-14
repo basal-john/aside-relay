@@ -46,7 +46,7 @@ export function DraftCard({ language, data, source, notify, onAction, onPrefill 
 }
 
 const styles = stylex.create({
-  card: { minWidth: 0, maxWidth: '100%', borderRadius: 20, borderWidth: 1, borderStyle: 'solid', borderColor: tokens.border, overflow: 'hidden', marginTop: 16, marginBottom: 20, backgroundColor: tokens.surface },
+  card: { minWidth: 0, maxWidth: '100%', borderRadius: 20, borderWidth: 1, borderStyle: 'solid', borderColor: tokens.border, overflow: 'hidden', marginTop: 16, marginBottom: 20, padding: 4, borderTopWidth: 2.5, borderTopColor: tokens.primary, boxShadow: tokens.paperShadow, backgroundColor: tokens.surfaceElevated },
   header: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, padding: '8px 6px 4px 12px' },
   tile: { display: 'grid', placeItems: 'center', width: 28, height: 28, borderRadius: 8, color: '#ffffff', flexShrink: 0 },
   title: { display: 'inline-flex', alignItems: 'center', gap: 10, fontSize: '0.875rem', fontWeight: 650, color: tokens.text },

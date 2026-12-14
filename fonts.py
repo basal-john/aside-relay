@@ -38,6 +38,8 @@ FAMILIES: dict[str, str] = {
     "wanted-sans": WANTED_SANS_ROOT + "WantedSansVariable.min.css",
     **{font_id: "https://fonts.googleapis.com/css2?family=" + family + "&display=swap"
        for font_id, family in {
+           "newsreader": "Newsreader:ital,opsz,wght@0,6..72,400..600;1,6..72,400",
+           "instrument-serif": "Instrument+Serif:ital@0;1",
            "inter": "Inter:wght@100..900", "geist": "Geist:wght@100..900",
            "noto-sans-kr": "Noto+Sans+KR:wght@100..900", "noto-serif-kr": "Noto+Serif+KR:wght@200..900",
            "ibm-plex-sans": "IBM+Plex+Sans:wght@100..700", "jetbrains-mono": "JetBrains+Mono:wght@100..800",
@@ -47,7 +49,7 @@ FAMILIES: dict[str, str] = {
 
 _FONT_ROOTS = (WANTED_SANS_ROOT, *(
     "https://fonts.gstatic.com/s/" + name + "/"
-    for name in ("inter", "geist", "notosanskr", "notoserifkr", "ibmplexsans", "jetbrainsmono", "firacode", "geistmono")
+    for name in ("inter", "geist", "notosanskr", "notoserifkr", "ibmplexsans", "jetbrainsmono", "firacode", "geistmono", "newsreader", "instrumentserif")
 ))
 _FONT_HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36"}
 _URL_RE = re.compile(r"url\((https://[^)]+)\)")

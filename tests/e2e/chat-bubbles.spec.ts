@@ -3,7 +3,7 @@ import { test, expect, SESSION_A, type MockAside } from './fixture';
 
 declare const process: { env: Record<string, string | undefined> };
 
-const themeText = { light: 'rgb(23, 23, 23)', dark: 'rgb(255, 255, 255)' };
+const themeText = { light: 'rgb(27, 25, 22)', dark: 'rgb(240, 235, 225)' };
 
 async function expectProse(prose: Locator, color: string) {
   await expect(prose).toHaveCSS('color', color);
@@ -293,11 +293,12 @@ for (const [provider, label] of [['claude-code', 'Claude'], ['google', 'Gemini']
     });
     await page.goto(`/c/${SESSION_A}`);
     const history = page.getByRole('region', { name: 'Conversation', exact: true });
-    await expect(history.getByText('Read a file', { exact: true })).toBeVisible();
+    await expect(history.getByRole('tab', { name: 'Answer' })).toHaveAttribute('aria-selected', 'true');
+    await expect(history.getByRole('tab', { name: 'Run log (1)' })).toBeVisible();
     await expect(history.getByRole('article', { name: 'Response' })).toHaveCount(2);
     await expect(history.getByText('Aside', { exact: true })).toHaveCount(1);
-    const labels = history.getByText(/^(Claude|Read a file|Gemini)$/);
-    await expect(labels).toHaveText(label === 'Claude' ? ['Claude', 'Read a file'] : ['Claude', 'Read a file', 'Gemini']);
+    const labels = history.getByText(/^(Claude|Gemini)$/);
+    await expect(labels).toHaveText(label === 'Claude' ? ['Claude'] : ['Claude', 'Gemini']);
   });
 }
 
@@ -328,7 +329,7 @@ test('a live reply uses the selected provider while history keeps its own', asyn
     }));
   });
   await page.goto(`/c/${SESSION_A}`);
-  await page.getByRole('button', { name: 'Model, GPT-6.1 Sol · High' }).click();
+  await page.getByRole('button', { name: 'Model, GPT-6.1 Sol · High', exact: true }).click();
   await page.getByRole('button', { name: 'Claude Opus 5.5, claude-code' }).click();
   await expect(page.getByRole('button', { name: /Model, Claude Opus/ })).toBeVisible();
   stream!();

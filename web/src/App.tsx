@@ -6,7 +6,6 @@ import { ArrowDown, Check, ChevronDown, CircleAlert, EyeOff, PanelLeft, SquarePe
 import { AnimatePresence, MotionConfig, motion, usePresence, useReducedMotion } from 'motion/react';
 import { getRouteSessionId, panelsByPath, useChat, validSessionId, type Panel } from './chat';
 import { readComposerDraft, saveComposerDraft } from './composerDraft';
-import { isRecord } from './responses';
 import { usePushNotifications } from './notifications';
 import type { BrowserTab, ChatSession, Toast, RunOptions } from './types';
 import { HomeOverview, Playbooks, recentTicket, WORK_STARTERS, PERSONAL_STARTERS, type StarterCard } from './Home';
@@ -29,9 +28,10 @@ import { TabContext, type Tab, useIsPhone } from './TabBar';
 import { SessionWorkspace, type SessionWorkspaceState } from './SessionWorkspace';
 import { RenameConversation, SessionMenu, type SessionMenuTarget } from './SessionMenu';
 import { applyTheme, loadThemeMode, resolveTheme, loadAppearance, APPEARANCE_STORAGE_KEY, type Appearance, type ThemeMode, THEME_STORAGE_KEY, applyTextSize, loadTextSize, TEXT_SIZE_STORAGE_KEY, type Theme } from './theme';
-import { ICON_STROKE, SESSION_MENU_LABEL, DELETE_CONVERSATION_TITLE, OPEN_DIALOG_SELECTOR, Sheet, DialogBackdropReset, IconButton, BrowserIcon, focusDialogSurface, resolveDialogReturnFocus, trapDialogFocus, styles as ui } from './ui';
+import { ICON_STROKE, SESSION_MENU_LABEL, DELETE_CONVERSATION_TITLE, OPEN_DIALOG_SELECTOR, Sheet, DialogBackdropReset, IconButton, BrowserIcon, focusDialogSurface, resolveDialogReturnFocus, trapDialogFocus, observeLayout, styles as ui } from './ui';
 
 const Messages = lazy(() => import('./Messages').then(module => ({ default: module.Messages })));
+const SideChatSplit = lazy(() => import('./SideChatSplit').then(module => ({ default: module.SideChatSplit })));
 const Workspace = lazy(() => import('./Workspace').then(module => ({ default: module.Workspace })));
 const Artifacts = lazy(() => import('./Artifacts').then(module => ({ default: module.Artifacts })));
 const ZOOM_GESTURE_EVENTS = ['gesturestart', 'gesturechange'];
@@ -92,9 +92,8 @@ export function App() {
     setProjectName(undefined);
   }, [chat.sessionId]);
   const [workspaceState, setWorkspaceState] = useState<SessionWorkspaceState>();
-  const [sidechat, setSidechat] = useState<{ messageId: string; text: string }>();
-  const [sidechatPrompt, setSidechatPrompt] = useState('');
-  const [isStartingSidechat, setStartingSidechat] = useState(false);
+  const [sidechat, setSidechat] = useState<{ parentId: string; title: string; quote: string; returnFocus: HTMLElement | null }>();
+  useEffect(() => { setSidechat(current => current?.parentId === chat.sessionId ? current : undefined); }, [chat.sessionId]);
   const [browserTarget, setBrowserTarget] = useState<string>();
   const [deleteTarget, setDeleteTarget] = useState<Pick<ChatSession, 'id' | 'title'>>();
   const [clearConfirm, setClearConfirm] = useState(false);
@@ -274,21 +273,22 @@ export function App() {
   function closePanel() { setPanel(undefined); setBrowserTarget(undefined); setBrowserDetail(false); history.replaceState({}, '', chat.sessionId ? '/c/' + encodeURIComponent(chat.sessionId) : '/'); }
   function prefill(text: string) { setDraft(text); requestAnimationFrame(() => { const area = document.querySelector<HTMLTextAreaElement>('#draft'); area?.focus({ preventScroll: true }); area?.setSelectionRange(text.length, text.length); }); }
   function composeContext({ text }: { messageId: string; text: string }) { setDraft(current => `${text.split('\n').map(line => '> ' + line).join('\n')}\n\n${current}`); requestAnimationFrame(() => document.querySelector<HTMLTextAreaElement>('#draft')?.focus({ preventScroll: true })); }
-  function askSidechat(context: { messageId: string; text: string }) { setSidechatPrompt(''); setSidechat(context); }
-  async function startSidechat() {
-    if (!sidechat || !chat.sessionId || !sidechatPrompt.trim() || isStartingSidechat) return;
-    setStartingSidechat(true);
-    try {
-      const response = await chat.request(`/api/native/sessions/${encodeURIComponent(chat.sessionId)}/command`, {
-        method: 'POST', body: JSON.stringify({ command: 'sidechat', prompt: sidechatPrompt.trim(), quote: sidechat.text }),
-      });
-      const value: unknown = await response.json();
-      const result = isRecord(value) && isRecord(value.result) ? value.result : undefined;
-      const id = result && typeof result.id === 'string' ? result.id : undefined;
-      if (!id) throw new Error('Aside did not return a side chat.');
-      setSidechat(undefined); setSidechatPrompt(''); openSession(id); void chat.refreshSessions();
-    } catch { notify('Could not start the side chat. Your message is still here.', 'error'); }
-    finally { setStartingSidechat(false); }
+  function askSidechat({ messageId, text }: { messageId: string; text: string }) {
+    if (!chat.sessionId) return;
+    const active = document.activeElement;
+    const source = document.querySelector<HTMLElement>(`article[data-message-id="${CSS.escape(messageId)}"], article[data-native-message-id="${CSS.escape(messageId)}"]`);
+    const activeInTurn = source?.contains(active) || source?.nextElementSibling?.contains(active);
+    const returnFocus = active instanceof HTMLElement && activeInTurn ? active : source;
+    setSidechat({ parentId: chat.sessionId, title: sessionTitle, quote: text, returnFocus });
+  }
+  function insertSidechatDraft(text: string) {
+    setDraft(current => current ? `${current}\n\n${text}` : text);
+    setSidechat(undefined);
+    requestAnimationFrame(() => {
+      const area = document.querySelector<HTMLTextAreaElement>('#draft');
+      area?.focus({ preventScroll: true });
+      area?.setSelectionRange(area.value.length, area.value.length);
+    });
   }
 
   useEffect(() => { if (chat.recoveredDraft !== undefined) { setDraft(current => current ? current + '\n\n' + chat.recoveredDraft : chat.recoveredDraft || ''); chat.clearRecoveredDraft(); } }, [chat.recoveredDraft, chat.clearRecoveredDraft]);
@@ -415,17 +415,14 @@ export function App() {
       parent.style.setProperty('--header-height', `calc(${inner}px + 4px + var(--safe-top))`);
     };
     updateHeight();
-    const frame = requestAnimationFrame(updateHeight);
-    const observer = new ResizeObserver(updateHeight);
-    try { observer.observe(header, { box: 'border-box' }); } catch { observer.observe(header); }
+    const stopObserving = observeLayout(header, updateHeight);
     window.addEventListener('resize', updateHeight);
     window.addEventListener('orientationchange', updateHeight);
     window.addEventListener('pageshow', updateHeight);
     window.visualViewport?.addEventListener('resize', updateHeight);
     document.fonts?.addEventListener('loadingdone', updateHeight);
     return () => {
-      cancelAnimationFrame(frame);
-      observer.disconnect();
+      stopObserving();
       window.removeEventListener('resize', updateHeight);
       window.removeEventListener('orientationchange', updateHeight);
       window.removeEventListener('pageshow', updateHeight);
@@ -516,7 +513,7 @@ export function App() {
       <div className="sr-only" role="status" aria-atomic="true">{announcement}</div>
       <header ref={headerRef} id="header" {...stylex.props(styles.header, hasSessionMenu && styles.conversationHeader)}>
         {mobileHome ? <>
-          <button type="button" className="mac-pill" aria-label="Open conversations" title={connected ? 'Mac connected' : 'Mac offline'} aria-haspopup="dialog" aria-expanded={isDrawer} onClick={showDrawer}><svg width={13} height={13} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2.1} strokeLinecap="round" aria-hidden="true"><line x1="4" y1="8" x2="20" y2="8" /><line x1="4" y1="16" x2="15" y2="16" /></svg><i data-connected={!!connected} /><span>{connected ? 'MAC' : 'OFFLINE'}</span></button>
+          <button type="button" className="mac-pill" aria-label="Open conversations" title={connected ? 'Mac connected' : 'Mac offline'} aria-haspopup="dialog" aria-expanded={isDrawer} onClick={showDrawer}><svg width={13} height={13} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2.1} strokeLinecap="round" aria-hidden="true"><line x1="4" y1="8" x2="20" y2="8" /><line x1="4" y1="16" x2="15" y2="16" /></svg><span>Chats</span><i data-connected={!!connected} title={connected ? 'Mac connected' : 'Mac offline'} /></button>
           <div className="home-segment" role="group" aria-label="Playbook set">
             {(['Work', 'Personal'] as const).map(set => <button key={set} type="button" aria-pressed={set === playbookSet} onClick={() => chooseSet(set)}>{set}</button>)}
           </div>
@@ -531,10 +528,10 @@ export function App() {
               else if (chat.sessionId) setMenuSession({ id: chat.sessionId, title: sessionTitle, anchor: event.currentTarget });
             }}><span {...stylex.props(styles.title)}>{isPhone ? sessionTitle : headerStatus || sessionTitle}</span></button>
           </>}
-          {isPhone ? <span {...stylex.props(styles.subtitle)}>{modelLabel(modelSelection)}</span> : <button type="button" aria-label={'Model, ' + modelLabel(modelSelection)} aria-haspopup="dialog" aria-expanded={isChoosingModel} disabled={!!chat.authError} {...stylex.props(styles.titleButton, hasSessionMenu ? styles.modelSubtitle : styles.homeModel)} onClick={chooseModel}>
+          <button type="button" aria-label={(isPhone ? 'Change model, ' : 'Model, ') + modelLabel(modelSelection)} aria-haspopup="dialog" aria-expanded={isChoosingModel} disabled={!!chat.authError} {...stylex.props(styles.titleButton, hasSessionMenu ? styles.modelSubtitle : styles.homeModel)} onClick={chooseModel}>
             <span {...stylex.props(hasSessionMenu ? styles.subtitle : styles.title)}>{hasSessionMenu ? modelLabel(modelSelection) : modelName(modelSelection) ?? 'Aside'}</span>
             <ChevronDown size={12} strokeWidth={ICON_STROKE} aria-hidden="true" {...stylex.props(styles.titleChevron)} />
-          </button>}
+          </button>
           {(!hasSessionMenu || isPhone) && headerStatus && <span {...stylex.props(styles.subtitle)}>{headerStatus}</span>}
         </div>
         <div {...stylex.props(styles.headerSide, styles.headerActions)}>{isPhone && <IconButton label="Open browser" isGlass aria-haspopup="dialog" onClick={() => openPanel('browser')}><BrowserIcon size={20} /></IconButton>}<IconButton label="New chat" isGlass onClick={newChat}><SquarePen size={19} strokeWidth={ICON_STROKE} aria-hidden="true" /></IconButton></div>
@@ -558,7 +555,7 @@ export function App() {
     </TabContext.Provider>
     {menuSession && !chat.authError && <SessionMenu key={menuSession.id} target={menuSession} chat={chat} onClose={() => setMenuSession(undefined)} notify={notify} onRename={setRenameTarget} onDelete={setDeleteTarget} onFiles={id => openPanel('files', id)} onModel={menuSession.id === chat.sessionId ? chooseModel : undefined} />}
     <AnimatePresence>{isChoosingModel && <ModelSheet selection={modelSelection} disabled={!chat.isReady || chat.isOpening || chat.isSending || !!chat.authError} isRunning={chat.isRunning} onClose={() => setChoosingModel(false)} />}</AnimatePresence>
-    <AnimatePresence>{sidechat && <Dialog key="sidechat" title="Ask in side chat" onClose={() => { if (!isStartingSidechat) setSidechat(undefined); }}><blockquote {...stylex.props(styles.sidechatQuote)}>{sidechat.text}</blockquote><label {...stylex.props(styles.sidechatLabel)}>Message<textarea autoFocus rows={3} value={sidechatPrompt} disabled={isStartingSidechat} onChange={event => setSidechatPrompt(event.currentTarget.value)} {...stylex.props(ui.field)} /></label><DialogActions><Button disabled={isStartingSidechat} onClick={() => setSidechat(undefined)}>Cancel</Button><Button variant="primary" disabled={isStartingSidechat || !sidechatPrompt.trim()} onClick={() => { void startSidechat(); }}>{isStartingSidechat ? 'Starting…' : 'Send'}</Button></DialogActions></Dialog>}</AnimatePresence>
+    {sidechat && sidechat.parentId === chat.sessionId && <Suspense fallback={null}><SideChatSplit key={sidechat.parentId} parentId={sidechat.parentId} title={sidechat.title} quote={sidechat.quote} returnFocus={sidechat.returnFocus} request={chat.request} refreshSessions={chat.refreshSessions} notify={notify} onZoom={setZoom} onClose={() => setSidechat(undefined)} onOpenFullThread={id => { setSidechat(undefined); openSession(id); }} onInsertDraft={insertSidechatDraft} /></Suspense>}
     <AnimatePresence>{renameTarget && <RenameConversation key={renameTarget.id} session={renameTarget} chat={chat} onClose={() => setRenameTarget(undefined)} />}</AnimatePresence>
     <AnimatePresence>{clearConfirm && <Dialog key="clear-chat" title="Clear chat?" initialFocus={() => document.querySelector<HTMLElement>('[data-app-dialog] button[data-cancel]')} onClose={() => { if (!isClearing) setClearConfirm(false); }}><DialogDescription>This will permanently delete all messages in this chat.</DialogDescription><DialogActions><Button data-cancel="" disabled={isClearing} onClick={() => setClearConfirm(false)}>Cancel</Button><Button variant="danger" disabled={isClearing} onClick={() => { void clearChatMessages(); }}>{isClearing ? 'Clearing…' : 'Clear'}</Button></DialogActions></Dialog>}</AnimatePresence>
     <AnimatePresence>{deleteTarget && <Dialog key={deleteTarget.id} title={DELETE_CONVERSATION_TITLE} initialFocus={() => document.querySelector<HTMLElement>('[data-app-dialog] button[data-cancel]')} onClose={() => setDeleteTarget(undefined)}><p {...stylex.props(styles.deleteTitle)}>{deleteTarget.title}</p><DialogDescription>This also deletes the original conversation and its files in Aside. This cannot be undone.</DialogDescription><DialogActions><Button data-cancel="" onClick={() => setDeleteTarget(undefined)}>Cancel</Button><Button variant="danger" onClick={() => { setDeleteTarget(undefined); setDrawer(false); void chat.deleteSession(deleteTarget.id); }}>Delete</Button></DialogActions></Dialog>}</AnimatePresence>
@@ -637,8 +634,6 @@ function Drawer({ children, onClose, instantRef }: { children: React.ReactNode; 
 }
 
 const styles = stylex.create({
-  sidechatQuote: { margin: '0 0 14px', borderLeftWidth: 2, borderLeftStyle: 'solid', borderLeftColor: tokens.border, padding: '4px 12px', maxHeight: '25svh', overflowY: 'auto', color: tokens.muted, fontSize: '.875rem', lineHeight: 1.5, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' },
-  sidechatLabel: { display: 'flex', flexDirection: 'column', gap: 8, fontSize: '.875rem' },
   app: { display: 'flex', width: '100%', height: '100dvh', overflow: 'hidden', position: 'fixed', top: 0, left: 0, color: tokens.text, backgroundColor: tokens.canvas },
   desktopSidebar: { width: 288, flexShrink: 0, height: '100%', borderRightWidth: 1, borderRightStyle: 'solid', borderRightColor: tokens.border, '@media (max-width: 820px)': { display: 'none' } },
   main: { display: 'flex', flexDirection: 'column', position: 'relative', height: '100%', minHeight: 0, minWidth: 0, flex: 1 },

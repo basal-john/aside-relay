@@ -107,6 +107,7 @@ test('activity keeps distinct stable subagent identities and meaningful web, cod
   await page.goto(`/c/${SESSION_A}`);
   await minimizeBrowserPreview(page);
   await expect(page.getByRole('button', { name: 'Open agents, 1 active, 1 complete, 0 failed' })).toBeVisible();
+  await expect(page.getByRole('tablist', { name: 'Turn view' })).toHaveCount(0);
   const activitySummary = page.getByText('Used subagents, browsed the web, ran actions +1 more', { exact: true });
   await activitySummary.click();
 
@@ -173,7 +174,7 @@ test('completed replies fold only trailing provenance and keep the full text sel
   await minimizeBrowserPreview(page);
   const title = page.locator('#header button[aria-haspopup="menu"]');
   await expect(title).toHaveText('Alpha conversation');
-  const model = page.getByRole('button', { name: 'Model, GPT-6.1 Sol · High' });
+  const model = page.getByRole('button', { name: 'Model, GPT-6.1 Sol · High', exact: true });
   await expect(model).toHaveText('GPT-6.1 Sol · High');
   expect((await title.boundingBox())!.y).toBeLessThan((await model.boundingBox())!.y);
   const response = page.locator('article[data-message-id="1"]');
@@ -196,7 +197,7 @@ test('completed replies fold only trailing provenance and keep the full text sel
   await expect.poll(() => page.evaluate(() => window.getSelection()?.toString().trim())).toBe(reply);
 });
 
-test('settled thoughts come before activity and 100x provenance keeps the original footer', async ({ page, mockAside }) => {
+test('settled thoughts and file changes move into the run log and 100x provenance stays in the answer', async ({ page, mockAside }) => {
   const ts = Date.now();
   const footer = '**10x:** Checked the changes.\n\n**100x:** Reused the test runner.';
   mockAside.messages.set(SESSION_A, [
@@ -208,21 +209,29 @@ test('settled thoughts come before activity and 100x provenance keeps the origin
     { seq: 2, role: 'assistant', ts, blocks: [{ type: 'text', text: 'Updated the script.\n\n' + footer }] },
   ]);
   await page.goto('/c/' + SESSION_A);
-  const thought = page.getByText('thought ▾', { exact: true });
-  const activity = page.getByText('Edited a file', { exact: true });
-  const diff = page.getByLabel('Diff for script.py, 1 added, 1 removed', { exact: true });
+  await minimizeBrowserPreview(page);
+  const answer = page.getByRole('tabpanel', { name: 'Answer' });
+  const provenance = answer.locator('summary');
+  await expect(provenance).toHaveText('100x');
+  await provenance.click();
+  expect(await answer.locator('details > div').textContent()).toBe(footer);
+  await provenance.click();
+
+  const runLogTab = page.getByRole('tab', { name: 'Run log (1)' });
+  await runLogTab.click();
+  const log = page.getByRole('tabpanel', { name: 'Run log (1)' });
+  const thought = log.getByText('thought ▾', { exact: true });
+  const activity = log.getByText('Edited a file', { exact: true });
+  const diff = log.getByLabel('Diff for script.py, 1 added, 1 removed', { exact: true });
+  await expect(answer).toBeHidden();
   await expect(thought).toBeVisible();
   await expect(activity).toBeVisible();
   await expect(diff).toBeVisible();
-  expect((await thought.boundingBox())!.y).toBeLessThan((await activity.boundingBox())!.y);
-  expect((await activity.boundingBox())!.y).toBeLessThan((await diff.boundingBox())!.y);
+  expect((await thought.boundingBox())!.y).toBeLessThan((await diff.boundingBox())!.y);
+  expect((await diff.boundingBox())!.y).toBeLessThan((await activity.boundingBox())!.y);
   await thought.click();
   await expect(page.getByText('Planning', { exact: true })).toBeVisible();
   await expect(page.getByText('**Planning**', { exact: false })).toHaveCount(0);
-  const response = page.locator('article[data-message-id="2"]');
-  await expect(response.locator('summary')).toHaveText('100x');
-  await response.locator('summary').click();
-  expect(await response.locator('details > div').textContent()).toBe(footer);
 });
 
 test('at 390px a long diff filename leaves room for large counts and changed lines keep their colors', async ({ page, mockAside }) => {
@@ -239,6 +248,8 @@ test('at 390px a long diff filename leaves room for large counts and changed lin
     { seq: 2, role: 'assistant', ts, blocks: [{ type: 'text', text: 'Updated the checklist.' }] },
   ]);
   await page.goto('/c/' + SESSION_A);
+  await minimizeBrowserPreview(page);
+  await page.getByRole('tab', { name: 'Run log (1)' }).click();
   const summary = page.getByLabel('Diff for ' + file + ', 1000 added, 500 removed', { exact: true });
   await expect(summary).toBeVisible();
   const fits = await summary.evaluate(element => {
@@ -270,9 +281,12 @@ test('streamed footers remain inline until the response is complete', async ({ p
   await expect(page.getByRole('article', { name: 'Response' })).toBeVisible();
   stream!(false);
   const live = page.locator('article[data-message-id="live-footer"]');
+  const liveActions = live.locator('..').getByRole('group', { name: 'Response actions' });
   await expect(live).toHaveAttribute('aria-busy', 'true');
   await expect(live).toContainText('UNVERIFIED from memory.');
   await expect(live.locator('summary')).toHaveCount(0);
+  await expect(liveActions).toHaveCount(0);
   stream!(true);
   await expect(live.locator('summary')).toHaveText('0 sources · 1 skill');
+  await expect(liveActions.getByRole('button', { name: 'Side chat' })).toBeVisible();
 });

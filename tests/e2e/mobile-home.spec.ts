@@ -1,6 +1,6 @@
 import { test, expect, BROWSER_TAB_TITLE, SESSION_A, SESSION_B } from './fixture';
 
-for (const [width, height] of [[375, 667], [390, 844], [430, 932]]) {
+for (const [width, height] of [[320, 640], [375, 667], [390, 844], [430, 932]]) {
   test(`mobile Home and drawer fit ${width}x${height}`, async ({ page, mockAside }, testInfo) => {
     test.skip(testInfo.project.name !== 'mobile-webkit', 'Mobile WebKit layout');
     await page.setViewportSize({ width, height });
@@ -26,6 +26,10 @@ for (const [width, height] of [[375, 667], [390, 844], [430, 932]]) {
       await expect(page.getByRole('region', { name: 'Live & Ready' }).getByRole('button')).toHaveCount(2);
       await expect(page.locator('#composer').getByRole('button', { name: 'Usage, 42% 5h' })).toBeVisible();
       await expect(dock).toHaveCount(0);
+      const greeting = page.getByRole('heading', { name: /^Good (morning|afternoon|evening), Basal\.$/ });
+      await expect(greeting).toBeInViewport();
+      expect(await greeting.evaluate(el => getComputedStyle(el).fontFamily)).toContain(theme === 'light' ? 'Newsreader' : 'Instrument Serif');
+      expect(await page.locator('html').evaluate(el => getComputedStyle(el).getPropertyValue('--canvas').trim())).toBe(theme === 'light' ? '#f9f7f2' : '#141210');
       const work = page.getByRole('button', { name: 'Work', exact: true });
       expect(await work.evaluate(button => {
         const box = button.getBoundingClientRect();
@@ -57,10 +61,12 @@ for (const [width, height] of [[375, 667], [390, 844], [430, 932]]) {
     await page.getByRole('dialog', { name: 'Conversation menu' }).getByRole('button', { name: 'Home', exact: true }).click();
     await expect(page.getByRole('dialog', { name: 'Conversation menu' })).toHaveCount(0);
     await expect(dock).toHaveCount(0);
-    await page.getByRole('button', { name: /Bravo conversation.*ACT/ }).click();
+    await page.getByRole('button', { name: /Bravo conversation.*Review/ }).click();
     await expect(page).toHaveURL(new RegExp(SESSION_B + '$'));
     await expect(dock).toHaveCount(0);
     await expect(page.locator('#composer').getByRole('button', { name: /^Model,/ })).toBeVisible();
+    await page.getByRole('button', { name: /^Change model,/ }).click();
+    await expect(page.getByRole('heading', { name: 'Models' })).toBeVisible();
     expect(mockAside.socketMessages.filter(message => message.op === 'run')).toHaveLength(0);
   });
 }

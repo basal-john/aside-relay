@@ -16,6 +16,17 @@ export const OPEN_DIALOG_SELECTOR = 'dialog[open], [data-app-dialog][data-open]'
 const DIALOG_EASE = [0.22, 1, 0.36, 1] as const;
 const SHEET_CLOSED_Y = '100%';
 
+/** Measures layout on the next frame so its writes cannot resize an element during observer delivery. */
+export function observeLayout(element: Element, measure: () => void) {
+  let frame = requestAnimationFrame(measure);
+  const observer = new ResizeObserver(() => {
+    cancelAnimationFrame(frame);
+    frame = requestAnimationFrame(measure);
+  });
+  try { observer.observe(element, { box: 'border-box' }); } catch { observer.observe(element); }
+  return () => { observer.disconnect(); cancelAnimationFrame(frame); };
+}
+
 export function IconButton({ label, children, isOutlined = false, isGlass = false, isSurface = false, ...props }: HTMLMotionProps<'button'> & { label: string; children: ReactNode; isOutlined?: boolean; isGlass?: boolean; isSurface?: boolean }) {
   const shouldReduceMotion = useReducedMotion();
   return <motion.button {...stylex.props(styles.iconButton, isOutlined && styles.outlined, isSurface && styles.surfaceButton, isGlass && styles.glassButton)} type="button" aria-label={label} title={label} whileTap={shouldReduceMotion ? undefined : { scale: .92 }} {...props}>{children}</motion.button>;

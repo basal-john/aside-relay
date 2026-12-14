@@ -1,4 +1,5 @@
 import { liveAndReady, type PlaybookSet } from './homeState';
+import { USER_NAME } from './persona';
 import type { ChatSession } from './types';
 
 export type StarterCard = { title: string; detail: string; text: string; skill?: string };
@@ -24,6 +25,7 @@ export function recentTicket(sessions: ChatSession[]) {
   }
 }
 
+/** Renders the four starter prompts for the selected playbook. */
 export function Playbooks({ set, sessions, onChoose }: {
   set: PlaybookSet; sessions: ChatSession[]; onChoose: (card: StarterCard) => void;
 }) {
@@ -31,29 +33,33 @@ export function Playbooks({ set, sessions, onChoose }: {
   const preset = set === 'Work' ? WORK_STARTERS : PERSONAL_STARTERS;
   const cards = ticket ? [{ title: ticket, detail: 'Continue on ticket', text: `Continue on ${ticket}: ` }, ...preset.slice(0, 3)] : preset;
   return <section className="playbooks">
-    <h2 className="home-caption">Playbooks · {set}</h2>
+    <h2 className="home-caption">Workflows · {set}</h2>
     <div className="home-grid" role="group" aria-label="Starter prompts">
-      {cards.map((card, index) => <button key={card.title} className="playbook-tile" type="button" aria-label={card.title} onClick={() => onChoose(card)}>
-        <small>0{index + 1}</small><strong>{card.title === '1:1' ? '1:1 prep' : card.title}</strong><span>{card.detail}</span>
+      {cards.map(card => <button key={card.title} className="playbook-tile" type="button" aria-label={card.title} onClick={() => onChoose(card)}>
+        <strong>{card.title === '1:1' ? '1:1 prep' : card.title}</strong><span>{card.detail}</span>
       </button>)}
     </div>
   </section>;
 }
 
+/** Summarizes the conversations that have updates or need attention. */
 export function HomeOverview({ sessions, openSession }: {
   sessions: ChatSession[]; openSession: (id: string) => void;
 }) {
   const attention = liveAndReady(sessions);
+  const hour = new Date().getHours();
+  const period = hour < 12 ? 'morning' : hour < 18 ? 'afternoon' : 'evening';
+  const waiting = attention.filter(item => item.badge !== 'LIVE').length;
   return <div className="home-overview">
-    <h1 className={attention.length ? 'sr-only' : 'home-greeting'}>What can I help with?</h1>
+    <header><h1 className="home-greeting">Good {period}, {USER_NAME}.</h1><p className="home-subtitle">{waiting ? `${waiting} item${waiting === 1 ? '' : 's'} waiting on you.` : 'Ready on your Mac.'}</p></header>
     {attention.length > 0 && <section aria-label="Live & Ready">
-      <h2 className="home-caption">Live &amp; Ready <span>{attention.length} active</span></h2>
+      <h2 className="home-caption">Waiting on you</h2>
       <div className="home-grid live-grid">{attention.slice(0, 2).map(({ session, badge }) =>
         <button key={session.id} type="button" className="live-card" onClick={() => openSession(session.id)}>
           <i className={badge === 'LIVE' ? 'status-ring running' : 'status-ring unread'} aria-hidden="true" />
           <span className="live-copy"><strong>{session.title || session.lastPrompt || 'Untitled chat'}</strong>
-            <small>{badge === 'ACT' ? 'Waiting for you' : badge === 'READY' ? 'Unread reply' : 'Running'}</small></span>
-          <b className="run-badge" data-status={badge}>{badge}</b>
+            <small>{session.preview || session.lastPrompt || session.statusLabel}</small></span>
+          <b className="run-badge" data-status={badge}>{badge === 'ACT' ? 'Review' : badge === 'LIVE' ? 'Running' : 'Unread'}</b>
         </button>)}</div>
     </section>}
   </div>;

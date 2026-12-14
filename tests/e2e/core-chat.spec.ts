@@ -58,12 +58,12 @@ test('failed delivery restores the exact multiline draft', async ({ page, mockAs
 });
 
 test('model choice is persisted through the session model API', async ({ page, mockAside }) => {
-  await page.getByRole('button', { name: 'Model, GPT-6.1 Sol · High' }).click();
+  await page.getByRole('button', { name: 'Model, GPT-6.1 Sol · High', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: 'Models' });
   await expect(dialog).toBeVisible();
   await dialog.getByRole('button', { name: 'GPT-6 Luna, openai-codex' }).click();
   await expect(dialog).toHaveCount(0);
 
-  await expect(page.getByRole('button', { name: 'Model, GPT-6 Luna · Low' })).toContainText('GPT-6 Luna');
+  await expect(page.getByRole('button', { name: 'Model, GPT-6 Luna · Low', exact: true })).toContainText('GPT-6 Luna');
   expect(mockAside.calls.some(call => call.method === 'PUT' && call.path === `/api/sessions/${SESSION_A}/model` && Reflect.get(call.body as object, 'modelId') === 'gpt-6-luna')).toBe(true);
 });

@@ -17,7 +17,7 @@ async function setVisibility(page: Page, state: 'hidden' | 'visible') {
 }
 
 async function expectBlankChat(page: Page) {
-  await expect(page.getByRole('heading', { name: 'What can I help with?' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: /^(What can I help with\?|Good (morning|afternoon|evening), Basal\.)$/ })).toBeVisible();
   await expect(page.getByRole('article', { name: 'Response' })).toHaveCount(0);
   await expect(page).toHaveURL(/\/$/);
 }
@@ -74,11 +74,11 @@ test.describe('smoke', () => {
     const cards = page.getByRole('group', { name: 'Starter prompts' });
     await expect(cards.getByRole('button')).toHaveCount(4);
     await cards.getByRole('button', { name: 'Review link', exact: true }).click();
-    await expect(page.getByRole('button', { name: 'Model, Claude Opus 5.5 · High' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Model, Claude Opus 5.5 · High', exact: true })).toBeVisible();
     await expect(page.getByRole('button', { name: /^(Work|Personal)$/ })).toHaveCount(isPhone(testInfo.project.name) ? 2 : 0);
     await openWorkHome(page);
     await cards.getByRole('button', { name: 'Slack', exact: true }).click();
-    await expect(page.getByRole('button', { name: 'Model, Claude Opus 5.5 · High' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Model, Claude Opus 5.5 · High', exact: true })).toBeVisible();
   });
 
   test('a shared URL opens an editable unsent draft in a new chat', async ({ page, mockAside }) => {
@@ -93,7 +93,7 @@ test.describe('smoke', () => {
   test('a chat link still opens that chat', async ({ page }) => {
     await page.goto(`/c/${SESSION_A}`);
     await expect(page.getByRole('article', { name: 'Response' })).toContainText('Hello from the assistant.');
-    await expect(page.getByRole('heading', { name: 'What can I help with?' })).toHaveCount(0);
+    await expect(page.getByRole('heading', { name: /^(What can I help with\?|Good (morning|afternoon|evening), Basal\.)$/ })).toHaveCount(0);
   });
 
   test('a starter fills the composer, keeps the cursor at the end and sends nothing', async ({ page, mockAside }) => {
@@ -131,7 +131,7 @@ test.describe('smoke', () => {
     await expect(picker.getByPlaceholder('Search tabs, files, and skills')).toBeVisible();
     await page.keyboard.press('Escape');
     await expect(picker).toHaveCount(0);
-    await page.getByRole('button', { name: 'Model, GPT-6.1 Sol · High' }).click();
+    await page.getByRole('button', { name: 'Model, GPT-6.1 Sol · High', exact: true }).click();
     const dialog = page.locator('[data-app-dialog]');
     await expect(dialog.getByRole('heading', { name: 'Models' })).toBeVisible();
     await expect(dialog).toHaveAttribute('data-dialog-variant', isPhone(testInfo.project.name) ? 'sheet' : 'card');
@@ -142,7 +142,7 @@ test.describe('smoke', () => {
     await expect(page.locator('[data-app-dialog]').getByRole('heading', { name: 'Models' })).toBeVisible();
     await page.keyboard.press('Escape');
     await expect(page.locator('[data-app-dialog]')).toHaveCount(0);
-    await expect(page.getByRole('button', { name: 'Model, GPT-6.1 Sol · High' })).toContainText('GPT-6.1 Sol');
+    await expect(page.getByRole('button', { name: 'Model, GPT-6.1 Sol · High', exact: true })).toContainText('GPT-6.1 Sol');
   });
 
   test('a menu item still works after the phantom pointerdown iOS fires before a tap', async ({ page }) => {
@@ -156,7 +156,7 @@ test.describe('smoke', () => {
   test('a new chat uses the model chosen last time', async ({ page }) => {
     await page.addInitScript(() => { localStorage.setItem('asideModel', 'openai-codex/gpt-6-luna'); localStorage.setItem('asideThinkingLevel', 'low'); });
     await page.goto('/');
-    await expect(page.getByRole('button', { name: 'Model, GPT-6 Luna · Low' })).toContainText('GPT-6 Luna');
+    await expect(page.getByRole('button', { name: 'Model, GPT-6 Luna · Low', exact: true })).toContainText('GPT-6 Luna');
   });
 
   test('the drawer header navigates to Home, Settings and Tabs', async ({ page }, testInfo) => {

@@ -523,7 +523,7 @@ property('slash skills parse complete tokens and preserve ordinary text', [word,
 property('theme validation rejects CSS values and only shares safe local font metadata', [text(), word, bools(), ints(0, 100), bools()], t => {
   const window = withDom(t)
   const style = document.createElement('style')
-  style.textContent = 'html[data-theme="light"] { --canvas: #ffffff } html[data-theme="dark"] { --canvas: #000000 }'
+  style.textContent = 'html[data-theme="light"] { --canvas: #f9f7f2 } html[data-theme="dark"] { --canvas: #141210 }'
   document.head.append(style)
   return (noise, label, dark, index, wallpaper) => {
     const theme = dark ? 'dark' : 'light'
@@ -537,7 +537,7 @@ property('theme validation rejects CSS values and only shares safe local font me
     const presets = THEME_PRESETS.filter(item => item.scheme === theme)
     const chosen = presets[index % presets.length]
     const preset = wallpaper ? undefined : chosen
-    const canvas = preset?.background ?? (dark ? '#000000' : '#ffffff')
+    const canvas = preset?.background ?? (dark ? '#141210' : '#f9f7f2')
     const nativeMessages = []
     window.webkit = { messageHandlers: { asideNative: { postMessage: message => nativeMessages.push(message) } } }
     localStorage.setItem('asideRelayAppearance', JSON.stringify({
@@ -554,7 +554,7 @@ property('theme validation rejects CSS values and only shares safe local font me
     const expectedColor = document.createElement('span').style
     expectedColor.backgroundColor = canvas
     assert.equal(document.querySelector('meta[name="color-scheme"]').content, theme)
-    assert.equal(root.style.getPropertyValue('--primary'), preset?.accent ?? (dark ? '#ffffff' : '#111111'))
+    assert.equal(root.style.getPropertyValue('--primary'), preset?.accent ?? (dark ? '#d9a052' : '#1f5c43'))
     assert.equal(meta.content, canvas)
     assert.equal(meta.hasAttribute('media'), false)
     assert.equal(root.style.backgroundColor, expectedColor.backgroundColor)

@@ -233,11 +233,11 @@ test('all 29 preset families apply their palette and restore default without lea
     }
     applyTheme('light', loadAppearance());
     assert.equal(document.documentElement.style.getPropertyValue('--canvas'), '');
-    assert.equal(document.documentElement.style.getPropertyValue('--primary'), '#111111');
-    assert.equal(document.documentElement.style.getPropertyValue('--primary-foreground'), '#ffffff');
+    assert.equal(document.documentElement.style.getPropertyValue('--primary'), '#1f5c43');
+    assert.equal(document.documentElement.style.getPropertyValue('--primary-foreground'), '#fdfcf9');
     applyTheme('dark', loadAppearance());
-    assert.equal(document.documentElement.style.getPropertyValue('--primary'), '#ffffff');
-    assert.equal(document.documentElement.style.getPropertyValue('--primary-foreground'), '#000000');
+    assert.equal(document.documentElement.style.getPropertyValue('--primary'), '#d9a052');
+    assert.equal(document.documentElement.style.getPropertyValue('--primary-foreground'), '#141210');
   } finally { environment.restore(); }
 });
 

@@ -21,6 +21,7 @@ import { useIsPhone } from './TabBar';
 import { Activity } from './Activity';
 import { QuietFeed, QuietLiveFeed, StoppedTurn } from './QuietFeed';
 import { committedQuietFeed, hasLiveActivity, isStoppedReason } from './quietChat';
+import { TurnActions, TurnRunLog } from './TurnRunLog';
 import { useMessageMenu } from './useMessageMenu';
 import { QueuedBubble } from './QueuedMessages';
 import { Button } from './Button';
@@ -56,9 +57,20 @@ function CopyButton({ text, notify }: { text: string; notify: (text: string, kin
   const [isCopied, setCopied] = useState(false);
   useEffect(() => { if (!isCopied) return; const timer = setTimeout(() => setCopied(false), 1800); return () => clearTimeout(timer); }, [isCopied]);
   return <IconButton label={isCopied ? 'Copied' : 'Copy'} onClick={async () => {
-    try { await navigator.clipboard.writeText(text); setCopied(true); notify('Copied to clipboard', 'success'); }
-    catch { notify('Could not copy. Select the text to copy it.', 'error'); }
+    if (await copyText(text, notify)) setCopied(true);
   }}>{isCopied ? <Check size={18} strokeWidth={ICON_STROKE} /> : <Copy size={18} strokeWidth={ICON_STROKE} />}</IconButton>;
+}
+
+/** Copies the same complete text and reports the result for each copy control. */
+async function copyText(text: string, notify: (text: string, kind?: 'success' | 'error') => void) {
+  try {
+    await navigator.clipboard.writeText(text);
+    notify('Copied to clipboard', 'success');
+    return true;
+  } catch {
+    notify('Could not copy. Select the text to copy it.', 'error');
+    return false;
+  }
 }
 
 function CodeBlock({ children, notify, isIncomplete, onAction, onPrefill }: { children: ReactNode; notify: (text: string, kind?: 'success' | 'error') => void; isIncomplete: boolean; onAction?: (text: string) => void; onPrefill?: (text: string) => void }) {
@@ -177,37 +189,54 @@ export function Messages({ chat, userPhoto, selectedModel, modelCatalog, listRef
   }, [pendingPrompt, chat.queuedMessages.length, listRef]);
   const results = new Map(messages.flatMap(message => message.role === 'toolResult' && message.toolCallId ? [[message.toolCallId, message] as const] : []));
   const callIds = new Set(messages.flatMap(message => message.blocks.flatMap(block => block.type === 'toolCall' && block.id ? [block.id] : [])));
-  const groups: ({ kind: 'message'; message: ChatMessage } | { kind: 'activity'; messages: ChatMessage[] } | { kind: 'pending' | 'live' | 'working' | 'paused' | 'stopped' } | { kind: 'committed-stop'; seq: number } | { kind: 'queue'; index: number })[] = [];
+  const transcript: ({ kind: 'message'; message: ChatMessage; activityMessages?: ChatMessage[] } | { kind: 'activity'; messages: ChatMessage[] } | { kind: 'pending' | 'live' | 'working' | 'paused' | 'stopped' } | { kind: 'committed-stop'; seq: number } | { kind: 'queue'; index: number })[] = [];
   const showLive = !!liveAssistant?.text || hasLiveActivity(liveAssistant);
-  let liveBeforeReply = false;
-  let lastUserIndex = -1;
+  let lastUser: ChatMessage | undefined;
   messages.forEach(message => {
     if (message.role === 'user') {
-      lastUserIndex = groups.length;
-      groups.push({ kind: 'message', message });
+      lastUser = message;
+      transcript.push({ kind: 'message', message });
       return;
     }
     if (message.role === 'toolResult' && message.toolCallId && callIds.has(message.toolCallId)) return;
     const textBlocks = message.blocks.filter(block => block.type === 'text' || block.type === 'image');
     const activities = message.role === 'toolResult' || message.role === 'system' ? message.blocks : message.blocks.filter(block => block.type !== 'text' && block.type !== 'image');
     if (activities.length) {
-      const previous = groups.at(-1); const activity = { ...message, blocks: activities };
-      if (previous?.kind === 'activity') previous.messages.push(activity); else groups.push({ kind: 'activity', messages: [activity] });
+      const previous = transcript.at(-1); const activity = { ...message, blocks: activities };
+      if (previous?.kind === 'activity') previous.messages.push(activity); else transcript.push({ kind: 'activity', messages: [activity] });
     }
     if (textBlocks.length && message.role !== 'toolResult' && message.role !== 'system') {
-      if (showLive && liveAssistant?.done && liveAssistant.committedSeq === message.seq) {
-        groups.push({ kind: 'live' });
-        liveBeforeReply = true;
-      }
-      groups.push({ kind: 'message', message: { ...message, blocks: textBlocks } });
+      transcript.push({ kind: 'message', message: { ...message, blocks: textBlocks } });
     }
-    if (message.role === 'assistant' && isStoppedReason(message.stopReason)) groups.push({ kind: 'committed-stop', seq: message.seq });
+    if (message.role === 'assistant' && isStoppedReason(message.stopReason)) transcript.push({ kind: 'committed-stop', seq: message.seq });
   });
-  const currentTurn = groups.slice(lastUserIndex + 1);
+  const userIndex = transcript.findIndex(group => group.kind === 'message' && group.message === lastUser);
+  const currentTurn = transcript.slice(userIndex + 1);
   const canonicalStopped = currentTurn.some(group => group.kind === 'committed-stop');
   const desktopActivity = isRunning && !showLive && pendingPrompt === undefined
     ? currentTurn.reverse().find(group => group.kind === 'activity')
     : undefined;
+  const groups: typeof transcript = [];
+  let liveBeforeReply = false;
+  for (const [index, group] of transcript.entries()) {
+    if (group.kind === 'message' && group.message.role === 'assistant') {
+      const previous = groups.at(-1);
+      const activeTurn = isRunning && pendingPrompt === undefined && index > userIndex;
+      const completed = !activeTurn && !group.message.isError && !isStoppedReason(group.message.stopReason);
+      if (showLive && liveAssistant?.committedSeq === group.message.seq) {
+        if (liveAssistant.done) {
+          groups.push({ kind: 'live' });
+          liveBeforeReply = true;
+        }
+      } else if (completed && previous?.kind === 'activity' && messageText(group.message).trim()) {
+        groups.pop();
+        groups.push({ ...group, activityMessages: previous.messages });
+        continue;
+      }
+    }
+    groups.push(group);
+  }
+  const lastUserIndex = groups.findIndex(group => group.kind === 'message' && group.message === lastUser);
   if (pendingPrompt !== undefined) groups.push({ kind: 'pending' });
   if (showLive && !liveBeforeReply) groups.push({ kind: 'live' });
   else if (!showLive && isRunning) groups.push({ kind: 'working' });
@@ -276,8 +305,7 @@ export function Messages({ chat, userPhoto, selectedModel, modelCatalog, listRef
       const live = group === desktopActivity;
       const representedByStream = pendingPrompt === undefined && index > lastUserIndex && hasLiveActivity(liveAssistant);
       const feed = representedByStream ? undefined : committedQuietFeed(group.messages, results, live);
-      const activity = <Activity messages={group.messages} results={results} onZoom={onZoom} expanded={expanded} onExpandedChange={changeExpanded} onOpenSession={onOpenSession} agentIds={agentIds} />;
-      return <QuietFeed thinkingPhases={feed?.thinkingPhases} tools={feed?.tools} progress={live ? feed?.progress : undefined} live={live} afterReasoning={activity} />;
+      return <QuietFeed thinkingPhases={feed?.thinkingPhases} tools={feed?.tools} progress={live ? feed?.progress : undefined} live={live} afterReasoning={renderActivity(group.messages)} />;
     }
     if (group.kind === 'committed-stop') return index <= lastUserIndex || !isStoppedReason(liveAssistant?.stopReason) ? <StoppedTurn /> : null;
     if (group.kind === 'stopped') return <StoppedTurn />;
@@ -285,6 +313,7 @@ export function Messages({ chat, userPhoto, selectedModel, modelCatalog, listRef
     if (group.kind === 'live' && liveAssistant) return <>
       <QuietLiveFeed assistant={liveAssistant} isRunning={isRunning} />
       {liveAssistant.text && <article data-message-id={liveAssistant.streamId} data-message-role="assistant" data-selectable={selectableId === liveAssistant.streamId} tabIndex={0} aria-haspopup="menu" aria-keyshortcuts="Shift+F10" aria-label="Response" aria-busy={!liveAssistant.done} data-streaming={!liveAssistant.done} {...stylex.props(styles.message)}><ResponseMarkdown text={liveAssistant.text} sources={sources} sessionId={chat.sessionId} isStreaming={!liveAssistant.done} notify={notify} onZoom={onZoom} onAction={liveAssistant.done ? onDraftAction : undefined} /></article>}
+      {liveAssistant.done && liveAssistant.text.trim() && renderTurnActions(liveAssistant.streamId, liveAssistant.text)}
     </>;
     if (group.kind === 'working') return <div role="status" aria-label={ASSISTANT_NAME + ' is typing…'} {...stylex.props(styles.assistantHeader, styles.typing)}>
       {runSender(groups[index - 1]) !== 'assistant' && (isPhone ? <i className="assistant-dot" aria-hidden="true" /> : <Avatar name={ASSISTANT_NAME} photo={portraitUrl} />)}
@@ -304,11 +333,28 @@ export function Messages({ chat, userPhoto, selectedModel, modelCatalog, listRef
     const attachmentMatch = raw.match(attachmentPrompt);
     const text = message.role === 'user' && attachmentMatch ? raw.slice(attachmentMatch[0].length) : raw;
     const attachments = attachmentMatch ? attachmentMatch[1].trim().split('\n').flatMap(line => { const match = line.match(/^- (.*) → (.+\/([^/]+))$/); return match ? [{ name: match[1], src: '/api/upload/' + encodeURIComponent(match[3]) }] : []; }) : [];
-    return <article key={message.seq} data-message-id={message.seq} data-message-role={message.role} data-turn-index={index} data-selectable={selectableId === String(message.seq)} tabIndex={text ? 0 : undefined} aria-haspopup={text ? 'menu' : undefined} aria-keyshortcuts={text ? 'Shift+F10' : undefined} aria-label={message.role === 'user' ? 'Your message' : 'Response'} {...stylex.props(styles.message, message.role === 'user' && styles.user)}>
+    const article = <article key={message.seq} data-message-id={message.seq} data-message-role={message.role} data-turn-index={index} data-selectable={selectableId === String(message.seq)} tabIndex={text ? 0 : undefined} aria-haspopup={text ? 'menu' : undefined} aria-keyshortcuts={text ? 'Shift+F10' : undefined} aria-label={message.role === 'user' ? 'Your message' : 'Response'} {...stylex.props(styles.message, message.role === 'user' && styles.user)}>
       {attachments.map(attachment => /\.(?:png|jpe?g|gif|webp|avif)$/i.test(attachment.src) ? <button key={attachment.src} {...stylex.props(styles.imageButton)} onClick={() => onZoom(attachment.src)}><img src={attachment.src} alt={attachment.name} {...stylex.props(styles.image)} /></button> : <a key={attachment.src} href={attachment.src} target="_blank" rel="noopener noreferrer" {...stylex.props(styles.fileAttachment, message.role === 'assistant' && styles.fullWidthAttachment)}><FileText size={20} strokeWidth={ICON_STROKE} aria-hidden="true" /><span>{attachment.name}</span></a>)}
       {message.role === 'user' ? <div {...stylex.props(styles.userText)}>{text}</div> : <ResponseMarkdown text={text} sources={sources} sessionId={chat.sessionId} notify={notify} onZoom={onZoom} onAction={!liveAssistant?.text && message.seq === lastConversationMessage?.seq ? onDraftAction : undefined} onPrefill={!liveAssistant?.text && message.seq === lastConversationMessage?.seq ? onPrefill : undefined} />}
       {message.blocks.filter(block => block.type === 'image').map((block, index) => block.type === 'image' ? <button key={index} {...stylex.props(styles.imageButton)} onClick={() => onZoom('/api/media/' + block.mediaId)}><img src={'/api/media/' + block.mediaId} alt="Attachment" loading="lazy" {...stylex.props(styles.image)} /></button> : undefined)}
     </article>;
+    if (message.role !== 'assistant' || !text.trim()) return article;
+    const actions = (isRunning && pendingPrompt === undefined && index > lastUserIndex) || (liveAssistant?.committedSeq === message.seq && !liveAssistant.done)
+      ? undefined
+      : renderTurnActions(String(message.seq), text);
+    const answer = <>{article}{actions}</>;
+    if (!group.activityMessages?.length) return answer;
+    return <TurnRunLog feed={committedQuietFeed(group.activityMessages, results, false)} rawActivity={renderActivity(group.activityMessages)}
+      onViewChange={() => { isFollowingRef.current = false; }}>{answer}</TurnRunLog>;
+  }
+
+  function renderActivity(activityMessages: ChatMessage[]) {
+    return <Activity messages={activityMessages} results={results} onZoom={onZoom} expanded={expanded} onExpandedChange={changeExpanded} onOpenSession={onOpenSession} agentIds={agentIds} />;
+  }
+
+  function renderTurnActions(messageId: string, text: string) {
+    const fullText = () => fullResponseText(text, sources);
+    return <TurnActions onSideChat={() => onAskSidechat({ messageId, text: fullText() })} onCopy={() => { void copyText(fullText(), notify); }} />;
   }
 }
 
@@ -367,7 +413,8 @@ function fullResponseText(text: string, sources: CitationSource[], isStreaming =
   return !isStreaming && trailingProvenance(text) ? text : formatCitations({ text, sources, isStreaming });
 }
 
-function ResponseMarkdown({ text, sources, sessionId, notify, onZoom, onAction, onPrefill, isStreaming = false }: { text: string; sources: CitationSource[]; sessionId?: string; notify: (text: string, kind?: 'success' | 'error') => void; onZoom: (src: string) => void; onAction?: (text: string) => void; onPrefill?: (text: string) => void; isStreaming?: boolean }) {
+/** Renders a session reply with its citations, files and folded provenance. */
+export function ResponseMarkdown({ text, sources, sessionId, notify, onZoom, onAction, onPrefill, isStreaming = false }: { text: string; sources: CitationSource[]; sessionId?: string; notify: (text: string, kind?: 'success' | 'error') => void; onZoom: (src: string) => void; onAction?: (text: string) => void; onPrefill?: (text: string) => void; isStreaming?: boolean }) {
   const provenance = useMemo(() => isStreaming ? undefined : trailingProvenance(text), [isStreaming, text]);
   const body = formatCitations({ text: provenance?.body ?? text, sources, isStreaming });
   return <MarkdownContext value={{ text: body, sessionId, notify, onZoom, onAction, onPrefill, isStreaming }}>

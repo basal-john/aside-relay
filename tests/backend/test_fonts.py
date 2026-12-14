@@ -39,6 +39,27 @@ class FontsTest(support.IsolatedBackendTest):
                 self.assertEqual(len(calls), 2)
         asyncio.run(run())
 
+    def test_editorial_families_serve_from_the_local_font_proxy(self):
+        async def run(family, root):
+            url = f"https://fonts.gstatic.com/s/{root}/v1/latin.woff2"
+
+            def handle(request):
+                if request.url.host == "fonts.googleapis.com":
+                    self.assertIn("family=", request.url.query.decode())
+                    return httpx.Response(200, text=f"@font-face{{src:url({url})}}")
+                self.assertEqual(str(request.url), url)
+                return httpx.Response(200, content=b"wOF2")
+
+            async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+                css = await fonts.css(client, family)
+                fid = next(key for key, value in fonts._index.items() if value == url)
+                self.assertIn(f"url(/api/font/file/{fid})", css)
+                self.assertEqual(await fonts.file(client, fid), (b"wOF2", "font/woff2"))
+
+        for family, root in (("newsreader", "newsreader"), ("instrument-serif", "instrumentserif")):
+            with self.subTest(family=family):
+                asyncio.run(run(family, root))
+
     def test_unknown_fonts_and_untrusted_registered_urls_never_fetch(self):
         def handle(request):
             self.fail(f"Unexpected font request: {request.url}")

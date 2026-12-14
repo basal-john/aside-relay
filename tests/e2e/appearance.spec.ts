@@ -13,9 +13,9 @@ test('light usage details show the fill and elapsed-time marker against the pane
   await page.getByRole('button', { name: 'Usage, 25% 5h' }).click();
   const panel = page.getByRole('dialog', { name: 'Usage details' });
   const tick = panel.getByTitle(/of this window's time has gone/);
-  await expect(panel).toHaveCSS('background-color', 'rgb(247, 247, 247)');
-  await expect(tick).toHaveCSS('background-color', 'rgb(23, 23, 23)');
-  expect(await tick.evaluate(marker => getComputedStyle(marker.previousElementSibling!).backgroundColor)).toBe('rgb(102, 102, 102)');
+  await expect(panel).toHaveCSS('background-color', 'rgb(253, 252, 249)');
+  await expect(tick).toHaveCSS('background-color', 'rgb(27, 25, 22)');
+  expect(await tick.evaluate(marker => getComputedStyle(marker.previousElementSibling!).backgroundColor)).toBe('rgb(108, 102, 93)');
 });
 
 test('appearance responds immediately, persists fonts and colors and syncs the HTML preview', async ({ page, mockAside }) => {
@@ -27,10 +27,10 @@ test('appearance responds immediately, persists fonts and colors and syncs the H
   if (await drawer.isVisible()) await drawer.click();
   await page.getByRole('button', { name: /Settings/ }).click();
   const settings = page.getByRole('dialog', { name: 'Settings' });
-  await expect(settings.getByLabel('Primary color', { exact: true })).toHaveValue('#111111');
-  await expect(settings.getByRole('button', { name: 'Primary color #111111' })).toBeVisible();
+  await expect(settings.getByLabel('Primary color', { exact: true })).toHaveValue('#1f5c43');
+  await expect(settings.getByRole('button', { name: 'Primary color #1f5c43' })).toBeVisible();
   await settings.getByRole('radiogroup', { name: 'Theme mode' }).getByRole('radio', { name: 'Dark' }).click();
-  await expect(settings.getByLabel('Primary color', { exact: true })).toHaveValue('#ffffff');
+  await expect(settings.getByLabel('Primary color', { exact: true })).toHaveValue('#d9a052');
   await settings.getByLabel('Dark theme', { exact: true }).selectOption('dracula-dark');
   await settings.getByRole('button', { name: 'Primary color #f0b429', exact: true }).click();
   await settings.getByLabel('UI font', { exact: true }).selectOption('inter');
@@ -55,21 +55,21 @@ test('appearance responds immediately, persists fonts and colors and syncs the H
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 });
 
-test('Relay dark paints the OLED palette and a monochrome composer', async ({ page }, testInfo) => {
+test('Nocturne uses warm ink, paper and an amber Send button', async ({ page }, testInfo) => {
   await page.addInitScript(() => localStorage.setItem('asideTheme', 'dark'));
   await page.goto('/');
   const form = page.locator('#composer form');
-  await expect(form).toHaveCSS('background-color', testInfo.project.name === 'mobile-webkit' ? 'rgb(14, 14, 14)' : 'rgb(20, 20, 20)');
+  await expect(form).toHaveCSS('background-color', testInfo.project.name === 'mobile-webkit' ? 'rgb(38, 34, 29)' : 'rgb(30, 27, 24)');
   await expect(form).toHaveCSS('border-radius', '28px');
-  await expect(page.locator('body')).toHaveCSS('background-color', 'rgb(0, 0, 0)');
-  await expect(page.getByRole('heading', { name: 'What can I help with?' })).toHaveCSS('color', 'rgb(255, 255, 255)');
-  await expect(page.locator('.home-caption').first().or(page.getByText('Tell me what you want me to get done.'))).toHaveCSS('color', 'rgb(154, 154, 154)');
-  await expect(page.locator('#send')).toHaveCSS('background-color', 'rgb(36, 36, 36)');
+  await expect(page.locator('body')).toHaveCSS('background-color', 'rgb(20, 18, 16)');
+  await expect(page.getByRole('heading', { name: /^(What can I help with\?|Good (morning|afternoon|evening), Basal\.)$/ })).toHaveCSS('color', 'rgb(240, 235, 225)');
+  await expect(page.locator('.home-caption').first().or(page.getByText('Tell me what you want me to get done.'))).toHaveCSS('color', 'rgb(161, 153, 140)');
+  await expect(page.locator('#send')).toHaveCSS('background-color', 'rgb(44, 40, 34)');
   await page.getByRole('textbox', { name: 'Message' }).fill('Hello');
-  await expect(page.locator('#send')).toHaveCSS('background-color', 'rgb(255, 255, 255)');
-  await expect(page.locator('#send')).toHaveCSS('color', 'rgb(0, 0, 0)');
+  await expect(page.locator('#send')).toHaveCSS('background-color', 'rgb(217, 160, 82)');
+  await expect(page.locator('#send')).toHaveCSS('color', 'rgb(20, 18, 16)');
   await page.getByRole('button', { name: 'Add to message' }).click();
   const surface = page.getByRole('dialog', { name: 'Add to message' }).locator('[data-dialog-surface]');
-  await expect(surface).toHaveCSS('background-color', 'rgb(18, 18, 18)');
-  await expect(surface).toHaveCSS('border-top-color', 'rgba(255, 255, 255, 0.1)');
+  await expect(surface).toHaveCSS('background-color', 'rgb(28, 25, 22)');
+  await expect(surface).toHaveCSS('border-top-color', 'rgba(240, 235, 225, 0.11)');
 });

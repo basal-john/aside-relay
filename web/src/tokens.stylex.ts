@@ -1,6 +1,10 @@
 import * as stylex from '@stylexjs/stylex';
 
 export const tokens = stylex.defineVars({
+  fontDisplay: 'var(--font-display)',
+  accentText: 'var(--accent-text)',
+  accentSoft: 'var(--accent-soft)',
+  paperShadow: 'var(--paper-shadow)',
   canvas: 'var(--canvas)',
   sidebar: 'var(--sidebar)',
   surfaceElevated: 'var(--surface-elevated)',

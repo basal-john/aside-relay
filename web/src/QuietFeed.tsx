@@ -98,7 +98,7 @@ function ToolStep({ step }: { step: LiveToolStep }) {
 }
 
 /** Displays one compact file card with a unified preview when supplied. */
-function DiffCard({ diff }: { diff: NonNullable<LiveToolStep['diff']> }) {
+export function DiffCard({ diff }: { diff: NonNullable<LiveToolStep['diff']> }) {
   const file = diff.path.split('/').filter(Boolean).at(-1) ?? diff.path;
   const directory = shortDiffDir(diff.path);
   const chip = <>

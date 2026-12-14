@@ -3,7 +3,7 @@ import * as stylex from '@stylexjs/stylex';
 import { ArrowUp, ChevronDown, FileText, Folder, Globe2, Plus, Sparkles, Square, X, type LucideIcon } from 'lucide-react';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { tokens } from './tokens.stylex';
-import { ICON_STROKE, OPEN_DIALOG_SELECTOR, BrowserIcon, IconButton, styles as ui } from './ui';
+import { ICON_STROKE, OPEN_DIALOG_SELECTOR, BrowserIcon, IconButton, observeLayout, styles as ui } from './ui';
 import type { BrowserTab, RunOptions, UploadAttachment, UseChat } from './types';
 import { modelLabel, modelName, type useModelSelection } from './ModelPicker';
 import { UsageBadge } from './UsageBadge';
@@ -129,17 +129,14 @@ export function Composer({ ref, chat, modelSelection, starter, onChooseModel, on
       parent.style.setProperty('--composer-height', `calc(${inner}px + var(--composer-bottom-padding, max(12px, var(--safe-bottom))))`);
     };
     updateHeight();
-    const frame = requestAnimationFrame(updateHeight);
-    const observer = new ResizeObserver(updateHeight);
-    try { observer.observe(footer, { box: 'border-box' }); } catch { observer.observe(footer); }
+    const stopObserving = observeLayout(footer, updateHeight);
     window.addEventListener('resize', updateHeight);
     window.addEventListener('orientationchange', updateHeight);
     window.addEventListener('pageshow', updateHeight);
     window.visualViewport?.addEventListener('resize', updateHeight);
     document.fonts?.addEventListener('loadingdone', updateHeight);
     return () => {
-      cancelAnimationFrame(frame);
-      observer.disconnect();
+      stopObserving();
       window.removeEventListener('resize', updateHeight);
       window.removeEventListener('orientationchange', updateHeight);
       window.removeEventListener('pageshow', updateHeight);
@@ -150,10 +147,9 @@ export function Composer({ ref, chat, modelSelection, starter, onChooseModel, on
   useEffect(() => {
     const area = input.current; if (!area) return;
     let width = area.clientWidth;
-    const observer = new ResizeObserver(() => { if (area.clientWidth !== width) { width = area.clientWidth; resizeInput(); } });
-    observer.observe(area);
+    const stopObserving = observeLayout(area, () => { if (area.clientWidth !== width) { width = area.clientWidth; resizeInput(); } });
     document.fonts.addEventListener('loadingdone', resizeInput);
-    return () => { observer.disconnect(); document.fonts.removeEventListener('loadingdone', resizeInput); };
+    return () => { stopObserving(); document.fonts.removeEventListener('loadingdone', resizeInput); };
   }, [isExpanded]);
   const hasUploadPending = attachments.some(attachment => !attachment.upload && !attachment.hasError);
   const hasInput = draft.length > 0 || attachments.length > 0 || contextChips.length > 0;
@@ -443,7 +439,7 @@ const styles = stylex.create({
   slashOpenFooter: { zIndex: 8 },
   expandedFooter: { paddingLeft: 'max(12px, var(--safe-left))', paddingRight: 'max(12px, var(--safe-right))' },
   tools: { display: 'var(--composer-tools-display, none)', alignItems: 'center', justifyContent: 'center', gap: 8, marginBottom: 10, minWidth: 0 },
-  composer: { position: 'relative', display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) auto', alignItems: 'center', width: '100%', maxWidth: 768, margin: '0 auto', borderRadius: 28, padding: '6px 6px 3px', minWidth: 0, borderWidth: 1, borderStyle: 'solid', borderColor: 'var(--composer-border, var(--control-border))', backgroundColor: 'var(--composer-bg, var(--surface))', backdropFilter: 'blur(18px) saturate(1.2)', WebkitBackdropFilter: 'blur(18px) saturate(1.2)' },
+  composer: { position: 'relative', display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) auto', alignItems: 'center', width: '100%', maxWidth: 768, margin: '0 auto', borderRadius: 28, padding: '6px 6px 3px', minWidth: 0, borderWidth: 1, borderStyle: 'solid', boxShadow: tokens.paperShadow, borderColor: 'var(--composer-border, var(--control-border))', backgroundColor: 'var(--composer-bg, var(--surface))', backdropFilter: 'blur(18px) saturate(1.2)', WebkitBackdropFilter: 'blur(18px) saturate(1.2)' },
   expandedComposer: {},
   input: { display: 'block', width: '100%', resize: 'none', borderWidth: 0, backgroundColor: 'transparent', color: tokens.text, fontSize: '1rem', lineHeight: 1.5, minHeight: COMPACT_DRAFT_HEIGHT, maxHeight: MAX_DRAFT_HEIGHT, overflowY: 'auto', overflowWrap: 'anywhere', order: -1, gridColumn: '1 / -1', padding: '6px 12px 4px', '::placeholder': { color: tokens.muted } },
   expandedInput: { minHeight: 44, padding: '6px 12px 8px' },
@@ -451,7 +447,7 @@ const styles = stylex.create({
   inputActions: { display: 'flex', alignItems: 'center', gap: 0, minWidth: 0 },
   submitActions: { display: 'flex', gridColumn: 2, alignItems: 'center', gap: 4, minWidth: 0 },
   stop: { position: 'relative', width: 44, height: 44, padding: 5, backgroundClip: 'content-box', borderRadius: '50%', display: 'flex', alignItems: 'center', justifyContent: 'center', borderWidth: 0, backgroundColor: tokens.text, color: tokens.canvas, flexShrink: 0 },
-  send: { position: 'relative', width: 44, height: 44, padding: 5, backgroundClip: 'content-box', borderRadius: '50%', display: 'flex', alignItems: 'center', justifyContent: 'center', borderWidth: 0, backgroundColor: { default: tokens.text, ':disabled': tokens.hover }, color: { default: tokens.canvas, ':disabled': tokens.muted }, opacity: 1, flexShrink: 0 },
+  send: { position: 'relative', width: 44, height: 44, padding: 5, backgroundClip: 'content-box', borderRadius: '50%', display: 'flex', alignItems: 'center', justifyContent: 'center', borderWidth: 0, backgroundColor: { default: tokens.primary, ':disabled': tokens.hover }, color: { default: tokens.primaryForeground, ':disabled': tokens.muted }, opacity: 1, flexShrink: 0 },
   contextChips: { order: -3, gridColumn: '1 / -1', display: 'flex', flexWrap: 'wrap', gap: 8, padding: '4px 10px 8px', maxWidth: '100%', minWidth: 0 },
   contextChip: { display: 'inline-flex', alignItems: 'center', gap: 6, maxWidth: '100%', minHeight: 32, padding: '4px 6px 4px 10px', borderRadius: 999, backgroundColor: tokens.canvas, color: tokens.text, borderWidth: 1, borderStyle: 'solid', borderColor: tokens.border },
   contextChipLabel: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontSize: '.8125rem', fontWeight: 550 },

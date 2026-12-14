@@ -106,6 +106,17 @@ class ApiTests(support.IsolatedBackendTest):
                     self.assertEqual(response.status_code, 409)
         start.assert_not_awaited()
 
+    async def test_follow_up_can_resume_a_native_side_chat_without_a_session_directory(self):
+        run = SimpleNamespace(session_id=support.SESSION_ID, stream_id="side-run", running=True)
+        with patch("server.sessions.session_dir", return_value=None), \
+                patch("server.daemondb.has_row", return_value=True), \
+                patch("server.runner.continue_run", new=AsyncMock(return_value=run)) as resume, \
+                patch.object(server.hub, "monitor_run"):
+            async with support.api_client() as client:
+                response = await client.post(f"/api/sessions/{support.SESSION_ID}/messages", json={"prompt": "One more question"})
+        self.assertEqual(response.status_code, 202)
+        resume.assert_awaited_once_with(support.SESSION_ID, "One more question")
+
     async def test_abort_rejects_invalid_id_before_pausing_or_stopping(self):
         pause = self.enterContext(patch.object(server.followup_queue, "pause", new_callable=AsyncMock))
         abort = self.enterContext(patch("server.runner.abort", new=AsyncMock(return_value=True)))

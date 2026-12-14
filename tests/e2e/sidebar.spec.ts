@@ -212,7 +212,7 @@ test('phone Chats keeps Mac status and Home, Tabs and Settings in the header', a
   expect(header.x).toBeGreaterThanOrEqual(0);
   expect(header.x + header.width).toBeLessThanOrEqual((await nav.boundingBox())!.x);
   await expect(sidebar.getByRole('status').filter({ hasText: /^Mac$/ })).toBeVisible();
-  const pin = sidebar.locator(`[data-session-id="${SESSION_A}"]`);
+  const pin = sidebar.getByRole('region', { name: 'Pinned conversations' }).getByRole('button', { name: 'Alpha conversation', exact: true });
   await expect(pin.getByRole('img', { name: 'Pinned' })).toBeVisible();
   await expect(pin).not.toContainText('Pinned', { useInnerText: true });
   await expect(pin.locator('time')).toBeVisible();

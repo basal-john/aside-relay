@@ -1,0 +1,147 @@
+.turn-log,
+.turn-log-panel,
+.turn-log-raw {
+  min-width: 0;
+}
+
+.turn-log-tabs,
+.turn-log-filters,
+.turn-log-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 8px;
+}
+
+.turn-log-tabs {
+  gap: 0 18px;
+  margin-bottom: 12px;
+  border-bottom: 1px solid var(--hairline);
+}
+
+.turn-log-tab,
+.turn-log-filter,
+.turn-log-action {
+  box-sizing: border-box;
+  min-height: 44px;
+  min-width: 44px;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: .8125rem;
+  cursor: pointer;
+}
+
+.turn-log-tab {
+  padding: 0 4px;
+  margin-bottom: -1px;
+  border-bottom: 2px solid transparent;
+  font-weight: 600;
+}
+
+.turn-log-tab[aria-selected="true"] {
+  border-bottom-color: var(--primary);
+  color: var(--text);
+}
+
+.turn-log-panel {
+  max-width: 100%;
+}
+
+.turn-log-filter {
+  padding: 0 2px;
+}
+
+.turn-log-filter span {
+  display: block;
+  padding: 4px 10px;
+  border: 1px solid var(--control-border);
+  border-radius: 999px;
+}
+
+.turn-log-filter[aria-pressed="true"] span {
+  background: var(--accent-soft);
+  color: var(--accent-text, var(--primary));
+}
+
+.turn-log-steps {
+  display: grid;
+  gap: 6px;
+  margin: 8px 0;
+  padding: 0;
+  list-style: none;
+}
+
+.turn-log-step {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  padding: 9px 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-elevated);
+  font-size: .8125rem;
+}
+
+.turn-log-step-label {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+  min-width: 0;
+}
+
+.turn-log-status {
+  font: 600 .6875rem var(--font-code);
+  color: var(--quiet-green);
+}
+
+.turn-log-status[data-status="Recovered"] {
+  color: var(--quiet-amber);
+}
+
+.turn-log-target,
+.turn-log-error {
+  min-width: 0;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.turn-log-target[data-mono="true"] {
+  font-family: var(--font-code);
+}
+
+.turn-log-error {
+  margin: 0;
+  font-size: .75rem;
+}
+
+.turn-log-panel summary {
+  min-height: 44px;
+}
+
+.turn-log-actions {
+  margin-top: 6px;
+}
+
+.turn-log-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 8px;
+  border-radius: 8px;
+}
+
+.turn-log-action:hover {
+  color: var(--text);
+  background: var(--hover);
+}
+
+.turn-log-tab:focus-visible,
+.turn-log-filter:focus-visible,
+.turn-log-action:focus-visible,
+.turn-log-panel:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: -2px;
+}

@@ -100,7 +100,7 @@ relayTest('Home ranks local starters, focuses a fresh draft and fits a 320px pho
   expect(await draft.evaluate(node => (node as HTMLTextAreaElement).selectionStart)).toBe('Continue on QE-4978: '.length);
   await group.getByRole('button', { name: '1:1' }).click();
   await expect(page.getByRole('button', { name: 'Remove one-on-one-prep' })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Model, Claude Opus 5.5 · High' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Model, Claude Opus 5.5 · High', exact: true })).toBeVisible();
   expect(mockAside.socketMessages.filter(message => message.op === 'run')).toHaveLength(0);
 });
 

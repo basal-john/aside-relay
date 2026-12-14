@@ -22,7 +22,7 @@ export function applyTheme(theme: Theme, appearance = loadAppearance()) {
   const root = document.documentElement;
   root.dataset.theme = theme;
   applyAppearance(theme, appearance);
-  const background = getComputedStyle(root).getPropertyValue('--canvas').trim();
+  const background = getComputedStyle(root).getPropertyValue('--canvas').trim() || (theme === 'light' ? '#f9f7f2' : '#141210');
   root.style.backgroundColor = background;
   root.style.colorScheme = theme;
   document.body.style.backgroundColor = background;
@@ -33,7 +33,7 @@ export function applyTheme(theme: Theme, appearance = loadAppearance()) {
 
 export type ThemeMode = Theme | 'system';
 export const APPEARANCE_STORAGE_KEY = 'asideRelayAppearance';
-export const DEFAULT_ACCENT = { light: '#111111', dark: '#ffffff' };
+export const DEFAULT_ACCENT = { light: '#1f5c43', dark: '#d9a052' };
 export const ACCENT_COLORS = ['#a34dff', '#3a83f7', '#00a240', '#f0b429', '#f97316', '#ef476f', '#00a6a6', '#888888'];
 export const UI_FONTS = [
   { id: 'wanted-sans', name: 'Wanted Sans', family: '"Wanted Sans Variable", "Wanted Sans", sans-serif' },
@@ -98,6 +98,8 @@ function applyAppearance(theme: Theme, appearance: Appearance) {
   const preset = THEME_PRESETS.find(item => item.id === (theme === 'light' ? appearance.lightPreset : appearance.darkPreset) && item.scheme === theme);
   const values: Record<string, string> = preset ? {
     '--sheet': 'var(--surface)', '--tile': 'var(--bubble)',
+    '--sidebar': 'var(--canvas)', '--surface-elevated': 'var(--surface)', '--active-row': 'var(--hover)',
+    '--hairline': 'color-mix(in srgb, var(--text) 9%, transparent)',
     '--canvas': preset.background, '--text': preset.foreground,
     '--surface': 'color-mix(in srgb, var(--canvas) 94%, var(--text))',
     '--bubble': 'color-mix(in srgb, var(--canvas) 90%, var(--text))',
@@ -106,10 +108,12 @@ function applyAppearance(theme: Theme, appearance: Appearance) {
     '--hover': 'color-mix(in srgb, var(--canvas) 86%, var(--text))',
     '--control-border': 'var(--border)', '--glass': 'color-mix(in srgb, var(--surface) 85%, transparent)',
   } : {};
-  for (const key of ['--sheet', '--tile', '--canvas', '--text', '--surface', '--bubble', '--muted', '--border', '--hover', '--control-border', '--glass']) root.style.removeProperty(key);
+  for (const key of ['--sheet', '--tile', '--canvas', '--text', '--surface', '--bubble', '--muted', '--border', '--hover', '--control-border', '--glass', '--sidebar', '--surface-elevated', '--active-row', '--hairline', '--accent-soft']) root.style.removeProperty(key);
   const accent = appearance.accent || preset?.accent || DEFAULT_ACCENT[theme];
   values['--primary'] = accent;
-  values['--primary-foreground'] = contrastForeground(accent);
+  values['--accent-text'] = preset || appearance.accent ? 'var(--text)' : 'var(--primary)';
+  if (preset || appearance.accent) values['--accent-soft'] = 'color-mix(in srgb, var(--primary) 14%, transparent)';
+  values['--primary-foreground'] = appearance.accent || preset ? contrastForeground(accent) : theme === 'light' ? '#fdfcf9' : '#141210';
   values['--font-sans'] = (UI_FONTS.find(font => font.id === appearance.uiFont) ?? UI_FONTS[0]).family;
   values['--font-content'] = (UI_FONTS.find(font => font.id === appearance.contentFont) ?? UI_FONTS[0]).family;
   values['--font-code'] = (CODE_FONTS.find(font => font.id === appearance.codeFont) ?? CODE_FONTS[0]).family;

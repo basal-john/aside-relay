@@ -5,6 +5,8 @@ import { startInstallSupport } from './install';
 import { startHaptics } from './haptics';
 import { dismissBootScreen } from './boot';
 import './global.css';
+import './SideChatSplit.css';
+import './turn-run-log.css';
 
 startInstallSupport();
 applyTheme(loadTheme());
