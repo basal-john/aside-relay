@@ -70,7 +70,8 @@ for (const [width, height] of [[320, 640], [375, 667], [390, 844], [430, 932]]) 
     await expect(page).toHaveURL(new RegExp(SESSION_B + '$'));
     await expect(dock).toHaveCount(0);
     await expect(page.locator('#composer').getByRole('button', { name: /^Model,/ })).toBeVisible();
-    await page.getByRole('button', { name: /^Change model,/ }).click();
+    await page.locator('#header').getByRole('button', { name: /Session options/ }).click();
+    await page.getByRole('menuitem', { name: 'Change model' }).click();
     await expect(page.getByRole('heading', { name: 'Models' })).toBeVisible();
     expect(mockAside.socketMessages.filter(message => message.op === 'run')).toHaveLength(0);
   });

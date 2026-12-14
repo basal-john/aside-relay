@@ -1,5 +1,5 @@
 import type { Locator, Page } from '@playwright/test';
-import { expect, SESSION_A, SESSION_B, test, minimizeBrowserPreview } from './fixture';
+import { expect, SESSION_A, SESSION_B, test, minimizeBrowserPreview, isPhoneLayout } from './fixture';
 
 test.use({ serviceWorkers: 'block' });
 
@@ -173,10 +173,13 @@ test('completed replies fold only trailing provenance and keep the full text sel
   await page.goto(`/c/${SESSION_A}`);
   await minimizeBrowserPreview(page);
   const title = page.locator('#header button[aria-haspopup="menu"]');
-  await expect(title).toHaveText('Alpha conversation');
-  const model = page.getByRole('button', { name: 'Model, GPT-6.1 Sol · High', exact: true });
-  await expect(model).toHaveText('GPT-6.1 Sol · High');
-  expect((await title.boundingBox())!.y).toBeLessThan((await model.boundingBox())!.y);
+  if (await isPhoneLayout(page)) await expect(title).toHaveText('Alpha conversationGPT-6.1 Sol · High');
+  else {
+    await expect(title).toHaveText('Alpha conversation');
+    const model = page.locator('#header').getByRole('button', { name: 'Model, GPT-6.1 Sol · High', exact: true });
+    await expect(model).toHaveText('GPT-6.1 Sol · High');
+    expect((await title.boundingBox())!.y).toBeLessThan((await model.boundingBox())!.y);
+  }
   const response = page.locator('article[data-message-id="1"]');
   await expect(page.locator('article[data-message-id="0"] details')).toHaveCount(0);
   await expect(response.getByRole('link', { name: 'report.zip' })).toHaveAttribute('href', `/api/sessions/${SESSION_A}/file/outputs/report.zip`);

@@ -517,22 +517,25 @@ export function App() {
           </div>
           <button type="button" className="incognito-toggle" aria-label="Incognito" aria-pressed={runOptions?.mode === 'incognito'} onClick={() => setRunOptions(current => ({ ...current, mode: current?.mode === 'incognito' ? 'default' : 'incognito' }))}><EyeOff size={18} /></button>
         </> : <>
-        <div {...stylex.props(styles.headerSide)}><span {...stylex.props(styles.mobileMenu)}><IconButton label="Open conversations" isGlass aria-haspopup="dialog" aria-expanded={isDrawer} onClick={showDrawer}><PanelLeft size={20} strokeWidth={ICON_STROKE} aria-hidden="true" /></IconButton></span></div>
+        <div {...stylex.props(styles.headerSide)}><span {...stylex.props(styles.mobileMenu)}><IconButton label="Open conversations" aria-haspopup="dialog" aria-expanded={isDrawer} onClick={showDrawer}><PanelLeft size={20} strokeWidth={ICON_STROKE} aria-hidden="true" /></IconButton></span></div>
         <div {...stylex.props(styles.heading)}>
           {hasSessionMenu && <>
             <h1 className="sr-only">{sessionTitle}</h1>
-            <button type="button" title={SESSION_MENU_LABEL} aria-label={SESSION_MENU_LABEL} aria-haspopup="menu" aria-expanded={menuSession?.id === chat.sessionId} disabled={!chat.isReady || chat.isOpening} {...stylex.props(styles.titleButton, styles.sessionButton)} onClick={event => {
+            <button type="button" title={SESSION_MENU_LABEL} aria-label={isPhone ? `${sessionTitle}, ${headerStatus || modelLabel(modelSelection)}, ${SESSION_MENU_LABEL}` : SESSION_MENU_LABEL} aria-haspopup="menu" aria-expanded={menuSession?.id === chat.sessionId} disabled={!chat.isReady || chat.isOpening} {...stylex.props(styles.titleButton, isPhone ? styles.phoneTitleButton : styles.sessionButton)} onClick={event => {
               if (menuSession) setMenuSession(undefined);
               else if (chat.sessionId) setMenuSession({ id: chat.sessionId, title: sessionTitle, anchor: event.currentTarget });
-            }}><span {...stylex.props(styles.title)}>{isPhone ? sessionTitle : headerStatus || sessionTitle}</span></button>
+            }}>{isPhone ? <>
+              <span {...stylex.props(styles.title, styles.displayTitle)}>{sessionTitle}</span>
+              <span {...stylex.props(styles.titleMeta)}><span {...stylex.props(styles.metaText)}>{headerStatus || modelLabel(modelSelection)}</span><ChevronDown size={12} strokeWidth={ICON_STROKE} aria-hidden="true" {...stylex.props(styles.titleChevron)} /></span>
+            </> : <span {...stylex.props(styles.title)}>{headerStatus || sessionTitle}</span>}</button>
           </>}
-          <button type="button" aria-label={(isPhone ? 'Change model, ' : 'Model, ') + modelLabel(modelSelection)} aria-haspopup="dialog" aria-expanded={isChoosingModel} disabled={!!chat.authError} {...stylex.props(styles.titleButton, hasSessionMenu ? styles.modelSubtitle : styles.homeModel)} onClick={chooseModel}>
+          {!(hasSessionMenu && isPhone) && <button type="button" aria-label={'Model, ' + modelLabel(modelSelection)} aria-haspopup="dialog" aria-expanded={isChoosingModel} disabled={!!chat.authError} {...stylex.props(styles.titleButton, hasSessionMenu ? styles.modelSubtitle : styles.homeModel)} onClick={chooseModel}>
             <span {...stylex.props(hasSessionMenu ? styles.subtitle : styles.title)}>{hasSessionMenu ? modelLabel(modelSelection) : modelName(modelSelection) ?? 'Aside'}</span>
             <ChevronDown size={12} strokeWidth={ICON_STROKE} aria-hidden="true" {...stylex.props(styles.titleChevron)} />
-          </button>
-          {(!hasSessionMenu || isPhone) && headerStatus && <span {...stylex.props(styles.subtitle)}>{headerStatus}</span>}
+          </button>}
+          {!hasSessionMenu && headerStatus && <span {...stylex.props(styles.subtitle)}>{headerStatus}</span>}
         </div>
-        <div {...stylex.props(styles.headerSide, styles.headerActions)}>{isPhone && <IconButton label="Open browser" isGlass aria-haspopup="dialog" onClick={() => openPanel('browser')}><BrowserIcon size={20} /></IconButton>}<IconButton label="New chat" isGlass onClick={newChat}><SquarePen size={19} strokeWidth={ICON_STROKE} aria-hidden="true" /></IconButton></div>
+        <div {...stylex.props(styles.headerSide, styles.headerActions)}>{isPhone && <IconButton label="Open browser" aria-haspopup="dialog" onClick={() => openPanel('browser')}><BrowserIcon size={20} /></IconButton>}<IconButton label="New chat" isGlass={!isPhone} onClick={newChat}><SquarePen size={19} strokeWidth={ICON_STROKE} aria-hidden="true" /></IconButton></div>
         </>}
       </header>
       {chat.authError && <div role="alert" {...stylex.props(styles.notice)}><span>Connect to load your conversations.</span><button {...stylex.props(styles.noticeAction)} onClick={() => openPanel('settings')}>Settings</button></div>}
@@ -645,6 +648,10 @@ const styles = stylex.create({
   homeModel: { borderRadius: 999 },
   sessionButton: { alignItems: 'flex-end', paddingBottom: 2 },
   modelSubtitle: { alignItems: 'flex-start', paddingTop: 2 },
+  phoneTitleButton: { flexDirection: 'column', justifyContent: 'center', gap: 0 },
+  displayTitle: { fontFamily: tokens.fontDisplay, fontSize: '1.45rem', fontWeight: 400, letterSpacing: '-.025em', lineHeight: 1.1 },
+  titleMeta: { display: 'flex', alignItems: 'center', gap: 4, maxWidth: '100%', minWidth: 0 },
+  metaText: { color: tokens.muted, fontSize: '.75rem', lineHeight: 1.2, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', minWidth: 0 },
   title: { margin: 0, maxWidth: '100%', fontSize: '1.0625rem', fontWeight: 650, letterSpacing: '-.2px', lineHeight: 1.3, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' },
   mobileMenu: { display: 'none', '@media (max-width: 820px)': { display: 'inline-flex' } },
   subtitle: { color: tokens.muted, fontSize: '.75rem', lineHeight: 1.2, marginTop: 1, paddingBottom: 2, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: '100%' },
