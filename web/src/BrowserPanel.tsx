@@ -12,7 +12,6 @@ import {
   Globe2,
   History,
   Maximize2,
-  PanelLeft,
   Search,
   Send,
   Trash2,
@@ -24,7 +23,7 @@ import { formatRequestError } from "./errors"
 
 import { tokens } from "./tokens.stylex"
 import { focusDialogSurface, styles as ui } from "./ui"
-import { useIsPhone } from "./TabBar"
+import { tabSelection, useIsPhone } from "./TabBar"
 import { useAutoRefresh } from "./useAutoRefresh"
 import type { BrowserTab, UseChat } from "./types"
 import { escapeTabField, getWebsiteUrl, tabDomain, isTabResponse, OPEN_IN_BROWSER_LABEL, parseBrowserLibrary, type BrowserControl, type BrowserLibraryItem } from "./browser"
@@ -44,7 +43,6 @@ type BrowserPanelProps = {
   request: UseChat['request']
   notify: (message: string, kind?: "error" | "success") => void
   onCountChange?: (count: number) => void
-  onDetailChange?: (isDetail: boolean) => void
   onStart: (prompt: string) => void
   onClose: () => void
   sessionId?: string
@@ -54,7 +52,7 @@ type BrowserPanelProps = {
 
 type PreviewStatus = "idle" | "loading" | "ready" | "asleep" | "missing" | "error"
 
-export function BrowserPanel({ request, notify, onStart, onClose, sessionId, initialTargetId, onCountChange, onDetailChange, headerMeta }: BrowserPanelProps) {
+export function BrowserPanel({ request, notify, onStart, onClose, sessionId, initialTargetId, onCountChange, headerMeta }: BrowserPanelProps) {
   const isPhone = useIsPhone()
   const [isShowingAllTabs, setShowingAllTabs] = useState(false)
   const sessionQuery = sessionId ? `&session=${encodeURIComponent(sessionId)}${isShowingAllTabs ? '&all=true' : ''}` : ""
@@ -62,10 +60,6 @@ export function BrowserPanel({ request, notify, onStart, onClose, sessionId, ini
   const [tabs, setTabs] = useState<BrowserTab[]>([])
   useEffect(() => { onCountChange?.(tabs.length) }, [tabs.length, onCountChange])
   const [selectedTab, setSelectedTab] = useState<BrowserTab>()
-  useEffect(() => {
-    onDetailChange?.(!!selectedTab)
-    return () => onDetailChange?.(false)
-  }, [selectedTab, onDetailChange])
   const [query, setQuery] = useState("")
   const [isLoadingTabs, setIsLoadingTabs] = useState(true)
   const [listError, setListError] = useState<string>()
@@ -398,7 +392,7 @@ export function BrowserPanel({ request, notify, onStart, onClose, sessionId, ini
     void sendControl({ action: "type", text }).then(isSent => { if (isSent) setControlText(current => current === text ? "" : current) })
   }}>
     <input {...stylex.props(styles.typeInput)} value={controlText} placeholder="Type into the focused field" aria-label="Text to type in browser" onChange={event => setControlText(event.target.value)} />
-    <button {...stylex.props(styles.typeSubmit, styles.selectedSegment)} type="submit" disabled={!controlText || !!busyAction}>Type</button>
+    <button {...stylex.props(styles.typeSubmit, styles.primaryAction)} type="submit" disabled={!controlText || !!busyAction}>Type</button>
     <button type="button" {...stylex.props(styles.smallIconButton)} aria-label="Press Enter" disabled={!!busyAction} onClick={() => void sendControl({ action: "key", key: "Enter" })}><CornerDownLeft size={18} strokeWidth={ICON_STROKE} /></button>
   </form>
 
@@ -411,17 +405,13 @@ export function BrowserPanel({ request, notify, onStart, onClose, sessionId, ini
         actionsButtonRef.current?.focus()
       }
     }}>
-      {isPhone && !selectedTab ? <>
-        <div {...stylex.props(styles.phoneBar)}>
-          <button {...stylex.props(styles.iconButton, styles.drawerAction)} type="button" aria-label="Close browser" onClick={onClose}>
-            <PanelLeft size={ICON_SIZE} strokeWidth={ICON_STROKE} aria-hidden="true" />
-          </button>
-        </div>
-        <div {...stylex.props(styles.phoneTitleRow)}>
-          <h2 {...stylex.props(styles.phoneHeading)}>Tabs</h2>
-          {headerMeta}
-        </div>
-      </> : <header {...stylex.props(styles.header, selectedTab && styles.detailHeader)}>
+      {isPhone && !selectedTab ? <header {...stylex.props(ui.pageHeader)}>
+        <h2 {...stylex.props(ui.pageTitle, styles.phoneHeading)}>Tabs</h2>
+        {headerMeta}
+        <button {...stylex.props(styles.iconButton)} type="button" aria-label="Close browser" onClick={onClose}>
+          <X size={ICON_SIZE} strokeWidth={ICON_STROKE} aria-hidden="true" />
+        </button>
+      </header> : <header {...stylex.props(styles.header, selectedTab && styles.detailHeader, isPhone && styles.phoneDetailHeader)}>
         {selectedTab ? <button
           ref={backButtonRef}
           {...stylex.props(styles.iconButton)}
@@ -488,7 +478,7 @@ export function BrowserPanel({ request, notify, onStart, onClose, sessionId, ini
                 onStart(`Use browser tab targetId=${escapeTabField(selectedTab.targetId)} (${escapeTabField(selectedTab.title)}, ${escapeTabField(selectedTab.url)}) and follow these instructions:\n\n${instruction.trim()}`)
             }}>
               <input {...stylex.props(styles.typeInput)} value={instruction} aria-label="Instructions for this tab" placeholder="Ask Aside about this page..." onChange={event => setInstruction(event.target.value)} />
-              <button type="submit" {...stylex.props(styles.smallIconButton, styles.selectedSegment)} aria-label="Start in chat"
+              <button type="submit" {...stylex.props(styles.smallIconButton, styles.primaryAction)} aria-label="Start in chat"
                 disabled={!instruction.trim() || !!busyAction || !canControl || previewStatus === "asleep" || previewStatus === "missing"}><Send size={18} /></button>
             </form>}
           </div>}
@@ -497,7 +487,7 @@ export function BrowserPanel({ request, notify, onStart, onClose, sessionId, ini
         <div {...stylex.props(styles.listView)}>
           <div role="group" aria-label="Browser library" {...stylex.props(styles.modeTabs)}>
             {(["tabs", "history", "bookmarks"] as const).map(mode => <button key={mode} type="button" aria-pressed={listMode === mode}
-              {...stylex.props(styles.segment, listMode === mode && styles.selectedSegment)} onClick={() => setListMode(mode)}>
+              {...stylex.props(styles.segment, listMode === mode && tabSelection.active)} onClick={() => setListMode(mode)}>
               {mode === "tabs" ? "Tabs" : mode === "history" ? "History" : "Bookmarks"}
             </button>)}
           </div>
@@ -632,29 +622,27 @@ function getErrorMessage(error: unknown) {
 const styles = stylex.create({
   panel: { display: "flex", flexDirection: "column", width: "100%", height: "min(708px, calc(100dvh - 60px - var(--safe-bottom)))", minWidth: 0, overflow: "hidden", backgroundColor: tokens.canvas, color: tokens.text, fontFamily: tokens.font },
   phonePanel: { flex: 1, height: "100%", minHeight: 0 },
-  phoneBar: { display: "flex", alignItems: "center", justifyContent: "space-between", minHeight: 52, padding: "4px 12px 6px max(12px, var(--safe-left))", flexShrink: 0 },
-  drawerAction: { borderWidth: 1, borderStyle: "solid", borderColor: tokens.controlBorder, backgroundColor: { default: tokens.surfaceElevated, ":hover": tokens.hover } },
-  phoneTitleRow: { display: "flex", alignItems: "center", justifyContent: "space-between", padding: "0 16px 8px max(16px, var(--safe-left))", flexShrink: 0 },
-  phoneHeading: { margin: 0, fontSize: "1.35rem", fontWeight: 700, letterSpacing: "-.6px", lineHeight: 1.15 },
+  phoneHeading: { flex: 1, minWidth: 0 },
+  phoneDetailHeader: { padding: "calc(var(--safe-top) + 8px) max(12px, var(--safe-right)) 7px max(12px, var(--safe-left))" },
   header: { minHeight: 58, display: "grid", gridTemplateColumns: "44px 1fr 44px", alignItems: "center", padding: "7px 12px", borderBottomWidth: 1, borderBottomStyle: "solid", borderBottomColor: tokens.border },
   heading: { margin: 0, textAlign: "center", fontSize: '1.0625rem', lineHeight: 1.2, fontWeight: 650 },
-  iconButton: { width: 44, height: 44, padding: 0, borderWidth: 0, borderRadius: 999, display: "inline-flex", alignItems: "center", justifyContent: "center", color: tokens.text, backgroundColor: { default: "transparent", ":hover": tokens.hover } },
+  iconButton: { width: 44, height: 44, padding: 0, flexShrink: 0, borderWidth: 0, borderRadius: 999, display: "inline-flex", alignItems: "center", justifyContent: "center", color: tokens.text, backgroundColor: { default: "transparent", ":hover": tokens.hover } },
   listView: { display: "flex", flexDirection: "column", minHeight: 0, flex: 1 },
   searchRow: { display: "flex", gap: 8, padding: "14px 16px 8px" },
-  modeTabs: { display: "flex", padding: 3, margin: "10px 12px 0", borderRadius: 24, backgroundColor: tokens.surface },
+  modeTabs: { display: "flex", padding: 3, margin: "10px 12px 0", borderRadius: 24, backgroundColor: tokens.surface, borderWidth: 1, borderStyle: "solid", borderColor: tokens.border },
   segment: { flex: 1, minHeight: 44, minWidth: 44, borderWidth: 0, borderRadius: 22, padding: "0 6px", color: tokens.muted, backgroundColor: "transparent", fontWeight: 600 },
   typeSubmit: { minWidth: 44, minHeight: 44, borderWidth: 0, borderRadius: 22, padding: "0 8px" },
-  selectedSegment: { color: tokens.primaryForeground, backgroundColor: tokens.primary },
+  primaryAction: { color: tokens.primaryForeground, backgroundColor: tokens.primary },
   searchBox: { minWidth: 0, flex: 1, height: 44, display: "flex", alignItems: "center", gap: 9, padding: "0 13px", borderRadius: 14, backgroundColor: tokens.surface, color: tokens.muted },
   searchInput: { minWidth: 0, width: "100%", height: "100%", padding: 0, borderWidth: 0, outline: 0, backgroundColor: "transparent", color: tokens.text, fontFamily: tokens.font, fontSize: '1rem' },
   meta: { padding: "2px 18px 9px", color: tokens.muted, fontSize: '0.75rem' },
   list: { minHeight: 0, flex: 1, overflowY: "auto", overscrollBehavior: "contain", padding: "0 10px 18px" },
   tabRow: { width: "100%", minHeight: 76, display: "flex", alignItems: "center", gap: 12, padding: "9px 8px", borderWidth: 0, borderRadius: 14, textAlign: "left", backgroundColor: { default: "transparent", ":hover": tokens.surface }, color: tokens.text, fontFamily: tokens.font },
   tabGrid: { display: "grid", gridTemplateColumns: { default: "repeat(auto-fill, minmax(150px, 1fr))", "@media (max-width: 700px)": "repeat(2, minmax(0, 1fr))" }, gap: 12, padding: "4px 2px 12px" },
-  tabCardWrap: { minWidth: 0, alignSelf: "start", overflow: "hidden", borderWidth: 1, borderStyle: "solid", borderColor: tokens.border, borderRadius: 16, backgroundColor: tokens.surface },
+  tabCardWrap: { minWidth: 0, alignSelf: "start", overflow: "hidden", borderWidth: 1, borderStyle: "solid", borderColor: tokens.border, borderRadius: 16, backgroundColor: tokens.surfaceElevated, boxShadow: tokens.paperShadow },
   tabCardClose: { width: 44, height: 44, flexShrink: 0, display: "grid", placeItems: "center", borderWidth: 0, borderLeftWidth: 1, borderLeftStyle: "solid", borderLeftColor: tokens.border, backgroundColor: "transparent", color: tokens.muted },
   tabCard: { display: "block", width: "100%", padding: 0, borderWidth: 0, backgroundColor: tokens.surface },
-  activeTabCard: { borderColor: tokens.primary, boxShadow: "0 0 0 1px var(--primary)" },
+  activeTabCard: { borderColor: tokens.primary, boxShadow: "0 0 0 1px var(--primary), var(--paper-shadow)" },
   cardFooter: { display: "flex", alignItems: "center", minHeight: 48 },
   tabCardCopy: { flex: 1, minWidth: 0, display: "grid", gap: 2, padding: "4px 8px" },
   cardTitle: { WebkitLineClamp: 1, fontSize: '0.8125rem', fontWeight: 650 },

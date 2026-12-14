@@ -1,5 +1,6 @@
 import type { Page, Route } from '@playwright/test';
 import { BROWSER_TAB_ID as TAB_ID, BROWSER_TAB_TITLE as TAB_TITLE, BROWSER_TAB_URL as TAB_URL, expect, SESSION_A, test } from './fixture';
+import { APPEARANCE_STORAGE_KEY, THEME_STORAGE_KEY } from '../../web/src/theme';
 
 test.use({ serviceWorkers: 'block' });
 
@@ -130,6 +131,56 @@ test('history and bookmarks open the chosen destination', async ({ page, mockAsi
     { url: HISTORY_URL },
     { url: BOOKMARK_URL },
   ]);
+});
+
+test('a stored gray accent distinguishes selection and preserves browser action colors', async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== 'mobile-webkit', 'The phone dock is part of this regression');
+  await page.addInitScript(({ appearanceKey, themeKey }) => {
+    localStorage.setItem(appearanceKey, JSON.stringify({ accent: '#888888' }));
+    localStorage.setItem(themeKey, 'dark');
+  }, { appearanceKey: APPEARANCE_STORAGE_KEY, themeKey: THEME_STORAGE_KEY });
+  await page.route('**/api/native/browser/library?*', route => route.fulfill({ json: { items: [] } }));
+  const sheet = await openBrowserSheet(page);
+  const colors = await sheet.evaluate(element => {
+    const swatch = element.appendChild(document.createElement('span'));
+    swatch.style.backgroundColor = 'var(--accent-soft)';
+    swatch.style.color = 'var(--accent-text)';
+    const { backgroundColor: selectionFill, color: selectionText } = getComputedStyle(swatch);
+    swatch.style.color = 'var(--primary-foreground)';
+    const primaryText = getComputedStyle(swatch).color;
+    swatch.remove();
+    return { selectionFill, selectionText, primaryText };
+  });
+
+  const dock = sheet.getByRole('navigation', { name: 'App' });
+  const dockTabs = dock.getByRole('button', { name: /^Tabs/ });
+  await expect(dockTabs).toHaveAttribute('aria-current', 'page');
+  const library = sheet.getByRole('group', { name: 'Browser library' });
+  const history = library.getByRole('button', { name: 'History', exact: true });
+  const tabs = library.getByRole('button', { name: 'Tabs', exact: true });
+  await history.click();
+  await expect(history).toHaveAttribute('aria-pressed', 'true');
+  for (const [selected, unselected] of [[history, tabs], [dockTabs, dock.getByRole('button', { name: 'Settings', exact: true })]]) {
+    await expect(selected).toHaveCSS('background-color', colors.selectionFill);
+    await expect(selected).toHaveCSS('color', colors.selectionText);
+    await expect(selected).toHaveCSS('box-shadow', /\binset\b/);
+    await expect(unselected).not.toHaveCSS('background-color', colors.selectionFill);
+    await expect(unselected).toHaveCSS('box-shadow', 'none');
+  }
+
+  await tabs.click();
+  await sheet.getByRole('button', { name: new RegExp(TAB_TITLE) }).click();
+  await sheet.getByRole('textbox', { name: 'Instructions for this tab' }).fill('Summarize this page.');
+  const start = sheet.getByRole('button', { name: 'Start in chat' });
+  await expect(start).toBeEnabled();
+  await expect(start).toHaveCSS('background-color', 'rgb(136, 136, 136)');
+  await expect(start).toHaveCSS('color', colors.primaryText);
+  await sheet.getByRole('button', { name: 'Switch to Type in page' }).click();
+  await sheet.getByRole('textbox', { name: 'Text to type in browser' }).fill(BROWSER_INPUT);
+  const type = sheet.getByRole('button', { name: 'Type', exact: true });
+  await expect(type).toBeEnabled();
+  await expect(type).toHaveCSS('background-color', 'rgb(136, 136, 136)');
+  await expect(type).toHaveCSS('color', colors.primaryText);
 });
 
 test('four loaded targets each render one card with a fresh thumbnail', async ({ page, mockAside }) => {

@@ -38,7 +38,7 @@ export function TabBar() {
     {TABS.map(tab => {
       const isCurrent = tab.id === tabs.current;
       const count = tab.id === 'chats' ? tabs.chatCount : tab.id === 'browser' ? tabs.tabCount : undefined;
-      return <button key={tab.id} type="button" aria-label={count === undefined ? undefined : tab.label + ' ' + count} aria-current={isCurrent ? 'page' : undefined} {...stylex.props(styles.tab, isCurrent && styles.current)} onClick={event => {
+      return <button key={tab.id} type="button" aria-label={count === undefined ? undefined : tab.label + ' ' + count} aria-current={isCurrent ? 'page' : undefined} {...stylex.props(styles.tab, isCurrent && tabSelection.active)} onClick={event => {
         if (isCurrent) return;
         if (isHapticTrigger(event.target)) window.setTimeout(() => tabs.select(tab.id), 0);
         else tabs.select(tab.id);
@@ -50,8 +50,11 @@ export function TabBar() {
 }
 
 const styles = stylex.create({
-  dock: { flexShrink: 0, zIndex: 4, backgroundColor: tokens.canvas, borderTopWidth: 1, borderTopStyle: 'solid', borderTopColor: tokens.hairline, padding: '8px 10px max(10px, var(--safe-bottom)) max(10px, var(--safe-left))' },
-  bar: { display: 'flex', alignItems: 'center', height: 54, padding: 3, borderRadius: 999, backgroundColor: tokens.surfaceElevated, borderWidth: 1, borderStyle: 'solid', borderColor: tokens.controlBorder },
+  dock: { flexShrink: 0, zIndex: 4, backgroundColor: tokens.canvas, borderTopWidth: 1, borderTopStyle: 'solid', borderTopColor: tokens.hairline, padding: '8px max(12px, var(--safe-right)) max(10px, var(--safe-bottom)) max(12px, var(--safe-left))' },
+  bar: { display: 'flex', alignItems: 'center', height: 54, padding: 3, borderRadius: 999, backgroundColor: tokens.surfaceElevated, borderWidth: 1, borderStyle: 'solid', borderColor: tokens.controlBorder, boxShadow: tokens.paperShadow },
   tab: { flex: 1, height: '100%', minWidth: 0, borderWidth: 0, borderRadius: 999, padding: '0 4px', backgroundColor: 'transparent', color: tokens.muted, fontSize: { default: '.75rem', '@media (max-width: 360px)': '.6875rem' }, fontWeight: 600, whiteSpace: 'nowrap' },
-  current: { color: tokens.canvas, backgroundColor: tokens.text },
+});
+
+export const tabSelection = stylex.create({
+  active: { color: tokens.accentText, backgroundColor: tokens.accentSoft, boxShadow: 'inset 0 0 0 1px color-mix(in srgb, currentColor 45%, transparent)' },
 });

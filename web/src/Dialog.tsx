@@ -2,9 +2,9 @@ import type { ComponentProps, ReactNode } from 'react';
 import { useContext, useLayoutEffect, useRef, useState } from 'react';
 import { Dialog as BaseDialog } from '@base-ui/react/dialog';
 import * as stylex from '@stylexjs/stylex';
-import { ChevronLeft, PanelLeft, X } from 'lucide-react';
+import { ChevronLeft, X } from 'lucide-react';
 import { usePresence } from 'motion/react';
-import { IconButton, ICON_STROKE, resolveDialogReturnFocus } from './ui';
+import { IconButton, ICON_STROKE, resolveDialogReturnFocus, styles as ui } from './ui';
 import { tokens } from './tokens.stylex';
 import { TabBar, TabContext, useIsPhone } from './TabBar';
 
@@ -80,8 +80,15 @@ export function Dialog({ title, description, back, headerMeta, children, onClose
           return resolveDialogReturnFocus(returnFocus, title);
         }}>
           {isSheet && <div data-sheet-grip="" aria-hidden="true" {...stylex.props(styles.grip)}><span {...stylex.props(styles.gripBar)} /></div>}
-          {isPage && !back && <div {...stylex.props(styles.pageBar)}><BaseDialog.Close render={<IconButton label="Close" isSurface><PanelLeft size={20} strokeWidth={ICON_STROKE} aria-hidden="true" /></IconButton>} /></div>}
-          <div ref={headerRef} data-app-dialog-header="" data-sheet-grip={isSheet ? '' : undefined} {...stylex.props(styles.header, isSheet && styles.sheetHeader, isPage && styles.pageHeader)}>{back && <IconButton label={back.label} onClick={back.onClick}><ChevronLeft size={22} strokeWidth={ICON_STROKE} aria-hidden="true" /></IconButton>}<div {...stylex.props(styles.heading)}><BaseDialog.Title data-dialog-title="" tabIndex={-1} {...stylex.props(styles.title, isPage && !back && styles.largeTitle)}>{title}</BaseDialog.Title>{description && <BaseDialog.Description {...stylex.props(styles.subtitle)}>{description}</BaseDialog.Description>}</div>{isPage && headerMeta}{(!isPage || back) && <BaseDialog.Close render={<IconButton label="Close" {...stylex.props(isPage && styles.pageClose)}><X size={22} strokeWidth={ICON_STROKE} aria-hidden="true" /></IconButton>} />}</div>
+          <div ref={headerRef} data-app-dialog-header="" data-sheet-grip={isSheet ? '' : undefined} {...stylex.props(isPage ? ui.pageHeader : styles.header, isSheet && styles.sheetHeader)}>
+            {back && <IconButton label={back.label} onClick={back.onClick}><ChevronLeft size={22} strokeWidth={ICON_STROKE} aria-hidden="true" /></IconButton>}
+            <div {...stylex.props(styles.heading)}>
+              <BaseDialog.Title data-dialog-title="" tabIndex={-1} {...stylex.props(isPage ? ui.pageTitle : styles.title)}>{title}</BaseDialog.Title>
+              {description && <BaseDialog.Description {...stylex.props(styles.subtitle)}>{description}</BaseDialog.Description>}
+            </div>
+            {isPage && headerMeta}
+            <BaseDialog.Close render={<IconButton label="Close"><X size={22} strokeWidth={ICON_STROKE} aria-hidden="true" /></IconButton>} />
+          </div>
           <div key={title} data-app-dialog-body="" {...stylex.props(styles.body, isPage && styles.pageBody)}><TabContext.Provider value={undefined}>{children}</TabContext.Provider></div>
           {isPage && <TabBar />}
         </BaseDialog.Popup>
@@ -117,12 +124,8 @@ const styles = stylex.create({
   grip: { display: 'flex', justifyContent: 'center', alignItems: 'center', height: 22, flexShrink: 0, touchAction: 'none', cursor: 'grab' },
   gripBar: { width: 36, height: 5, borderRadius: 999, backgroundColor: tokens.controlBorder },
   sheetHeader: { paddingTop: 4, touchAction: 'none' },
-  pageViewport: { padding: 0, top: 0, height: '100dvh', justifyContent: 'flex-start' },
-  pagePopup: { position: 'relative', maxWidth: 'min(88vw, 360px)', width: 'min(88vw, 360px)', height: '100%', maxHeight: 'none', borderRadius: 0, borderWidth: 0, borderRightWidth: 1, borderRightStyle: 'solid', borderRightColor: tokens.controlBorder, boxShadow: 'none', backgroundColor: tokens.canvas },
-  pageBar: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', minHeight: 52, padding: 'calc(4px + var(--safe-top)) 12px 6px max(12px, var(--safe-left))', flexShrink: 0 },
-  pageHeader: { padding: '0 16px 10px max(16px, var(--safe-left))' },
-  largeTitle: { fontSize: '1.35rem', fontWeight: 700, letterSpacing: '-.6px', lineHeight: 1.15 },
-  pageClose: { display: 'none' },
-  pageBody: { flex: 1, padding: '0 14px 16px max(14px, var(--safe-left))' },
+  pageViewport: { padding: 0, top: 0, height: '100dvh' },
+  pagePopup: { position: 'relative', width: '100%', maxWidth: 'none', height: '100%', maxHeight: 'none', borderRadius: 0, borderWidth: 0, boxShadow: 'none', backgroundColor: tokens.canvas },
+  pageBody: { flex: 1, padding: '0 max(14px, var(--safe-right)) 16px max(14px, var(--safe-left))' },
   actions: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'flex-end', gap: 8, marginTop: 20 },
 });
