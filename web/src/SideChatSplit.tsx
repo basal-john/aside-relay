@@ -1,5 +1,8 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, ArrowUp, X } from 'lucide-react';
+import { fromMarkdown } from 'mdast-util-from-markdown';
+import type { Nodes } from 'mdast';
+import { DRAFT_LANGUAGES, describeDraft, parseDraft } from './drafts';
 import { validSessionId } from './chat';
 import { messageText, ResponseMarkdown } from './Messages';
 import { isRecord, parseMessagesResponse } from './responses';
@@ -26,6 +29,27 @@ type SideChatProps = Pick<UseChat, 'request' | 'refreshSessions'> & {
 
 type PendingTurn = { prompt: string; fromSeq: number; sessionId?: string };
 
+/** Substitutes readable draft previews while preserving the original Markdown around each fence. */
+function displayPassage(quote: string) {
+  if (!quote.includes('```') && !quote.includes('~~~')) return quote;
+  const parts: string[] = [];
+  let cursor = 0;
+  function visit(node: Nodes) {
+    if ('children' in node) node.children.forEach(visit);
+    if (node.type !== 'code' || !node.lang || !DRAFT_LANGUAGES.has(node.lang)) return;
+    const start = node.position?.start.offset;
+    const end = node.position?.end.offset;
+    const data = parseDraft(node.value);
+    if (!data || start === undefined || end === undefined) return;
+    const draft = describeDraft(node.lang, data);
+    const summary = draft.body || draft.fields.filter(([, value]) => value).map(([label, value]) => `${label}: ${value}`).join('\n') || draft.label;
+    parts.push(quote.slice(cursor, start), summary);
+    cursor = end;
+  }
+  visit(fromMarkdown(quote));
+  return parts.join('') + quote.slice(cursor);
+}
+
 /** Associates a reply with its committed prompt, even when two turns use the same text. */
 function readTurn(messages: ChatMessage[], turn: PendingTurn) {
   const index = messages.findIndex(message => message.seq >= turn.fromSeq && message.role === 'user');
@@ -38,6 +62,7 @@ function readTurn(messages: ChatMessage[], turn: PendingTurn) {
 
 /** Keeps the anchored passage visible while a separate conversation runs beside it. */
 export function SideChatSplit({ parentId, title, quote, returnFocus, request, refreshSessions, notify, onZoom, onClose, onOpenFullThread, onInsertDraft }: SideChatProps) {
+  const passage = useMemo(() => displayPassage(quote), [quote]);
   const [sessionId, setSessionId] = useState<string>();
   const [draft, setDraft] = useState('');
   const [turn, setTurn] = useState<PendingTurn>();
@@ -198,7 +223,7 @@ export function SideChatSplit({ parentId, title, quote, returnFocus, request, re
       </header>
       <div className="sidechat-passage">
         <div id="sidechat-passage-label">Anchored passage</div>
-        <blockquote tabIndex={0} aria-labelledby="sidechat-passage-label">{quote}</blockquote>
+        <blockquote tabIndex={0} aria-labelledby="sidechat-passage-label">{passage}</blockquote>
       </div>
     </section>
     <section className="sidechat-thread" aria-labelledby="sidechat-title">

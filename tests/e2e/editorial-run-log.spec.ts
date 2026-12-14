@@ -122,7 +122,13 @@ test('thinking-only replies have an unnumbered run log and prior tool-only turns
   await page.getByRole('tab', { name: 'Run log', exact: true }).click();
   const log = page.getByRole('tabpanel', { name: 'Run log' });
   await expect(log.getByRole('group', { name: 'Run log filters' })).toHaveCount(0);
-  await log.getByText('thought ▾', { exact: true }).click();
+  const thought = log.getByText('thought ▾', { exact: true });
+  const pill = (await thought.boundingBox())!;
+  expect(pill.height).toBeLessThanOrEqual(32);
+  expect(pill.width).toBeGreaterThan(pill.height * 2);
+  const target = thought.locator('..');
+  expect((await target.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  await target.click();
   await expect(log.getByText('Summary', { exact: true })).toBeVisible();
 });
 

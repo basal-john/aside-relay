@@ -490,7 +490,7 @@ const styles = stylex.create({
   pageList: { padding: '0 8px 0', maskImage: 'linear-gradient(to bottom, #000 calc(100% - 28px), transparent)', WebkitMaskImage: 'linear-gradient(to bottom, #000 calc(100% - 28px), transparent)' },
   scrollableProjects: { overflow: 'hidden auto', paddingBottom: 28 },
   pageHeader: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: { default: 8, [NARROW_DRAWER]: 4 }, minHeight: 56, padding: { default: '6px 10px 6px max(16px, var(--safe-left))', [NARROW_DRAWER]: '6px max(4px, var(--safe-right)) 6px max(10px, var(--safe-left))' }, flexShrink: 0 },
-  titleBlock: { display: 'flex', alignItems: { default: 'baseline', [NARROW_DRAWER]: 'flex-start' }, flexDirection: { default: 'row', [NARROW_DRAWER]: 'column' }, gap: { default: 8, [NARROW_DRAWER]: 2 }, minWidth: 0 },
+  titleBlock: { display: 'flex', alignItems: 'flex-start', flexDirection: 'column', gap: 2, minWidth: 0, overflow: 'hidden' },
   drawerNav: { display: 'flex', alignItems: 'center', color: tokens.muted },
   badgeWrap: { position: 'relative', display: 'inline-flex' },
   badge: { position: 'absolute', top: 6, right: 4, minWidth: 16, height: 16, padding: '0 4px', borderRadius: 999, backgroundColor: tokens.text, color: tokens.canvas, fontSize: '.625rem', fontWeight: 700, lineHeight: '16px', textAlign: 'center', pointerEvents: 'none', fontVariantNumeric: 'tabular-nums' },

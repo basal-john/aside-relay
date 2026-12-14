@@ -52,6 +52,21 @@ test('assistant actions add context and navigate turns', async ({ page }) => {
   await page.getByRole('button', { name: 'Hello Aside' }).click();
 });
 
+test('the anchored passage displays draft text and sends the original Markdown as context', async ({ page, mockAside }) => {
+  const body = 'Keep Tuesday focused on web checks.';
+  const quote = ['Proposed reply:', '```slack-draft', JSON.stringify({ kind: 'slack', body }), '```', 'Please review.'].join('\n');
+  mockAside.messages.set(SESSION_A, [{ seq: 0, ts: Date.now(), role: 'assistant', blocks: [{ type: 'text', text: quote }] }]);
+  await page.reload();
+  await expect(page.getByRole('article', { name: 'Response' })).toContainText(body);
+  await page.getByRole('button', { name: 'Side chat', exact: true }).click();
+  const split = page.getByRole('dialog', { name: 'Ask in side chat' });
+  const passage = split.getByRole('blockquote', { name: 'Anchored passage' });
+  await expect(passage).toHaveText('Proposed reply:\n' + body + '\nPlease review.');
+  await split.getByRole('textbox', { name: 'Side chat message' }).fill('Why Tuesday?');
+  await split.getByRole('button', { name: 'Send', exact: true }).click();
+  await expect.poll(() => mockAside.calls).toContainEqual({ method: 'POST', path: SIDECHAT_COMMAND, body: { command: 'sidechat', prompt: 'Why Tuesday?', quote } });
+});
+
 test('long press opens an unblurred side chat and the full thread opens only on request', async ({ page, mockAside }) => {
   const menu = await openMessageMenu(page, 'Response', true);
   await menu.getByRole('menuitem', { name: 'Ask in side chat' }).click();

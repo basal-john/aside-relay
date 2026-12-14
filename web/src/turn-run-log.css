@@ -121,6 +121,22 @@
   min-height: 44px;
 }
 
+.turn-log-panel summary[data-thought-disclosure] {
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+.turn-log-panel summary[data-thought-disclosure] > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 10px;
+  border: 1px solid var(--control-border);
+  border-radius: 999px;
+  background: var(--surface-elevated);
+}
+
 .turn-log-actions {
   margin-top: 6px;
 }

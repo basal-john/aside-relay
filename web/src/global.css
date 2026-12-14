@@ -253,6 +253,7 @@ html[data-theme="light"] .saul-portrait { border-radius: 50%; }
   .live-card:has([data-status="LIVE"]) { border-left-color: var(--quiet-green); }
   html[data-theme="light"] .home-overview section { border: 1px solid var(--border); border-radius: 16px; padding: 10px; background: var(--surface-elevated); box-shadow: var(--paper-shadow); }
   html[data-theme="light"] .live-card { background: transparent; border: 0; box-shadow: none; border-top: 1px solid var(--hairline); border-radius: 0; }
+  html[data-theme="light"] .live-card:first-child { border-top: 0; }
   .live-copy { display: grid; gap: 2px; min-width: 0; }
   .command-home strong, .live-copy small, .playbook-tile span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   .command-home strong { font-size: .875rem; font-weight: 600; }

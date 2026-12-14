@@ -33,7 +33,7 @@ export function QuietFeed({ thinkingPhases = [], tools = [], progress, live, sho
   if (!headline && !(showHeadline && thinkingPhases.length) && !progress && !visibleTools.length && !stopped && !afterReasoning) return null;
   return <div {...stylex.props(styles.feed)}>
     {headline ? <details>
-      <summary {...stylex.props(styles.disclosure, showHeadline ? styles.reasoning : styles.pill)}>
+      <summary data-thought-disclosure="" {...stylex.props(styles.disclosure, showHeadline ? styles.reasoning : styles.pill)}>
         {showHeadline && <span {...stylex.props(styles.reasoningText)}>
           <span {...stylex.props(styles.thinking)}>Thinking: </span><strong>{headline.title}</strong>
           {headline.excerpt && <span {...stylex.props(styles.muted)}> · {headline.excerpt}</span>}

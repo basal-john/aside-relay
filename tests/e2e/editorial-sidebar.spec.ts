@@ -5,6 +5,22 @@ test.describe('Editorial phone drawer', () => {
     test.skip(!isMobile, 'Editorial folio and quick scopes belong to the phone drawer.');
   });
 
+  for (const [width, height] of [[390, 844], [430, 932]]) {
+    test(`offline header clears the Home button at ${width}px`, async ({ page }) => {
+      await page.setViewportSize({ width, height });
+      await page.routeWebSocket('**/ws', ws => ws.close());
+      await page.goto('/');
+      await page.getByRole('button', { name: 'Open conversations' }).click();
+      const sidebar = page.getByRole('complementary', { name: 'Conversations' });
+      const status = sidebar.getByRole('status').filter({ hasText: 'Mac offline' });
+      await expect(status).toBeVisible();
+      const home = sidebar.getByRole('navigation', { name: 'App' }).getByRole('button', { name: 'Home' });
+      const statusBox = (await status.boundingBox())!;
+      expect(statusBox.x + statusBox.width).toBeLessThanOrEqual((await home.boundingBox())!.x);
+      expect(statusBox.y).toBeGreaterThanOrEqual(await sidebar.getByRole('heading', { name: 'Chats' }).evaluate(el => el.getBoundingClientRect().bottom));
+    });
+  }
+
   test('shows one-line previews and two pinned columns, with pinned chats searchable and in Show all', async ({ page, mockAside }) => {
     await page.setViewportSize({ width: 320, height: 640 });
     await page.addInitScript(() => localStorage.setItem('asideTheme', 'dark'));

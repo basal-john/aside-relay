@@ -23,7 +23,12 @@ for (const [width, height] of [[320, 640], [375, 667], [390, 844], [430, 932]]) 
         await page.reload();
       }
       await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
-      await expect(page.getByRole('region', { name: 'Live & Ready' }).getByRole('button')).toHaveCount(2);
+      const attentionRows = page.getByRole('region', { name: 'Live & Ready' }).getByRole('button');
+      await expect(attentionRows).toHaveCount(2);
+      if (theme === 'light') {
+        await expect(attentionRows.first()).toHaveCSS('border-top-width', '0px');
+        await expect(attentionRows.last()).toHaveCSS('border-top-width', '1px');
+      }
       await expect(page.locator('#composer').getByRole('button', { name: 'Usage, 42% 5h' })).toBeVisible();
       await expect(dock).toHaveCount(0);
       const greeting = page.getByRole('heading', { name: /^Good (morning|afternoon|evening), Basal\.$/ });
