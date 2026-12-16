@@ -8,3 +8,7 @@ logs/
 node_modules/
 web/dist/
 output/playwright/
+# personal profile (names, accounts, Slack IDs, plans): keep it out of git
+/profile.json
+/profile.local.json
+.venv

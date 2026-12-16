@@ -314,6 +314,7 @@ export const useChat = (): UseChat => {
   const sessionBasesRef = useRef(new Map<string, SessionSettings>())
   const sessionWritesRef = useRef(new Map<string, Promise<unknown>>())
   const deletingSessionsRef = useRef(new Set<string>())
+  const liveActivityRef = useRef(new Map<string, { mtime: number; updatedAt: string }>())
   const followupRequestRef = useRef<{ key: string; id: string } | undefined>(undefined)
   const heldQueueEditRef = useRef<{ sessionId: string; id: string } | undefined>(undefined)
 
@@ -569,13 +570,15 @@ export const useChat = (): UseChat => {
                 ? current.filter((item) => compareSessions(item, firstPageTail) > 0)
                 : []
           const byId = new Map(previous.map((item) => [item.id, item]))
-          const existingById = new Map(current.map((item) => [item.id, item]))
           result.items.filter(item => !deletingSessionsRef.current.has(item.id)).forEach((item) => {
-            const existing = existingById.get(item.id)
+            const liveActivity = liveActivityRef.current.get(item.id)
+            if (liveActivity && item.mtime >= liveActivity.mtime) {
+              liveActivityRef.current.delete(item.id)
+            }
             const settings = sessionMutationsRef.current.filter(mutation => mutation.id === item.id)
               .reduce<SessionSettings>((current, mutation) => ({ ...current, ...mutation.settings }), {})
-            byId.set(item.id, { ...(existing && existing.mtime > item.mtime
-              ? { ...item, mtime: existing.mtime, updatedAt: existing.updatedAt } : item), ...settings })
+            byId.set(item.id, { ...(liveActivity && liveActivity.mtime > item.mtime
+              ? { ...item, mtime: liveActivity.mtime, updatedAt: liveActivity.updatedAt } : item), ...settings })
           })
           return [...byId.values()].filter(item => !deletingSessionsRef.current.has(item.id)).sort(compareSessions)
         })
@@ -958,6 +961,10 @@ export const useChat = (): UseChat => {
             typeof incomingMessage.ts === "number" && Number.isFinite(incomingMessage.ts)) {
           const timestamp = incomingMessage.ts / 1000
           const updatedAt = new Date(incomingMessage.ts).toISOString()
+          const tracked = liveActivityRef.current.get(payload.sessionId)
+          if (!tracked || timestamp > tracked.mtime) {
+            liveActivityRef.current.set(payload.sessionId, { mtime: timestamp, updatedAt })
+          }
           updateSessions((current) => current.map((session) =>
             session.id === payload.sessionId && timestamp > session.mtime
               ? { ...session, mtime: timestamp, updatedAt }

@@ -428,3 +428,25 @@ class NativeSessionContractTests(support.IsolatedBackendTest):
                     )
                 self.assertEqual(response.status_code, expected)
                 self.assertFalse(any(mutation for _, _, mutation in calls))
+
+    async def test_detail_uses_latest_run_activity_instead_of_bumped_updated_at(self):
+        preview = {
+            "id": SESSION_ID,
+            "status": "idle",
+            "createdAt": "2026-12-14T09:26:07.000Z",
+            "updatedAt": "2026-12-15T09:13:05.000Z",
+            "latestRun": {
+                "startedAt": "2026-12-14T12:28:13.000Z",
+                "finishedAt": "2026-12-14T12:28:56.000Z",
+            },
+        }
+        self.stub({
+            "sessions.get": {**self.session, "updatedAt": "2026-12-15T09:13:05.000Z"},
+            "sessions.childSessions": [],
+            "sessions.files.list": [],
+            "sessions.listPreviewItems": [preview],
+        })
+        async with support.api_client() as client:
+            response = await client.get(f"/api/native/sessions/{SESSION_ID}", params={"brief": "true"})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["session"]["updatedAt"], "2026-12-14T12:28:56Z")

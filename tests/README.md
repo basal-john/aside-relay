@@ -108,6 +108,7 @@ otherwise launch queue workers and warm the browser MCP connection.
 | Upload signatures/limits/dedup, active content isolation, symlink/traversal rejection, artifact lifecycle | `backend/test_uploads.py`, `backend/test_files_security.py`, `e2e/workspace-browser-files.spec.ts` |
 | Citation transport tags, streaming fragments, nested sources, Markdown/code preservation, unsafe links | `unit/citations.test.mjs` |
 | Visual HTML policy/theme/messages, long-word constraints, source formatting, bounded long-history DOM | `unit/theme-visual.test.mjs`, `e2e/rendering.spec.ts` |
+| Visuals load from the sandboxed same-origin `/visual-frame.html` host (never srcdoc, which WKWebView cancels), render real SVG/style/script fixtures in dark mode and size to content | `unit/theme-visual.test.mjs`, `unit/service-worker.test.mjs`, `backend/test_api.py`, `e2e/rendering.spec.ts`, `fixtures/visuals.ts` |
 | Light/dark persistence, status-bar metadata, text size and sanitized errors | `unit/theme-visual.test.mjs`, `unit/browser-errors.test.mjs`, `e2e/workspace-browser-files.spec.ts` |
 | Actual answer in push body, Unicode payload budget, focus leases, stale endpoint pruning, unsafe subscriptions | `backend/test_web_push.py` |
 | Notification click acknowledgement, existing-window reuse, safe navigation fallback | `unit/service-worker.test.mjs` runs the actual `web/sw.js` |

@@ -1,0 +1,418 @@
+{
+  "_comment": "Fake profile for the test suite. Every value is invented.",
+  "user": {
+    "name": "Alex",
+    "fullName": "Alex Example",
+    "aliases": [
+      "alex"
+    ]
+  },
+  "family": {
+    "partner": "Jordan",
+    "child": "Leo",
+    "others": [
+      "Robin",
+      "Remy"
+    ]
+  },
+  "personalEmails": [
+    "alex@example.com",
+    "alex.family@example.com"
+  ],
+  "team": {
+    "roster": [
+      {
+        "name": "Nolan",
+        "role": "Direct",
+        "aliases": [
+          "nolan",
+          "nolan brook"
+        ]
+      },
+      {
+        "name": "Selma",
+        "role": "Direct",
+        "aliases": [
+          "sel",
+          "selma",
+          "selma reed"
+        ]
+      },
+      {
+        "name": "Mira",
+        "role": "Direct",
+        "aliases": [
+          "mira",
+          "mira moss"
+        ]
+      },
+      {
+        "name": "Felix",
+        "role": "Direct",
+        "aliases": [
+          "felix",
+          "felix gray"
+        ]
+      },
+      {
+        "name": "Arlo",
+        "role": "Direct",
+        "aliases": [
+          "arlo",
+          "arlo kent",
+          "arlo kent gale"
+        ]
+      },
+      {
+        "name": "Morgan",
+        "role": "Manager",
+        "aliases": [
+          "morgan",
+          "morgan mills"
+        ]
+      },
+      {
+        "name": "Emil",
+        "role": "Direct",
+        "aliases": [
+          "emil",
+          "emilio",
+          "emilio hart-hill"
+        ]
+      }
+    ],
+    "people": [
+      {
+        "name": "Toni",
+        "aliases": [
+          "tony",
+          "toni"
+        ]
+      },
+      {
+        "name": "Ezra",
+        "aliases": [
+          "ezra"
+        ]
+      },
+      {
+        "name": "Milo",
+        "aliases": [
+          "milo",
+          "milo marsh"
+        ]
+      }
+    ],
+    "peers": [
+      "morgan",
+      "tate",
+      "cyrus",
+      "bruno",
+      "theo",
+      "dax",
+      "dev",
+      "ari",
+      "max",
+      "milo",
+      "toni",
+      "tony",
+      "ezra",
+      "seth",
+      "silas"
+    ],
+    "nameNoiseTokens": []
+  },
+  "work": {
+    "ticketPrefixes": [
+      "ABC",
+      "XYZ",
+      "INC",
+      "TOO",
+      "SYS",
+      "TRA"
+    ],
+    "reminderLists": [
+      "abc",
+      "acme"
+    ],
+    "urlPatterns": [
+      "github.com/acme-org",
+      "example.atlassian.net",
+      "example.slack.com",
+      "acme.example"
+    ],
+    "terms": [
+      "ABC team",
+      "acme",
+      "acme-org",
+      "team-alpha",
+      "temp-agentic-test",
+      "staging.acme",
+      "harness next",
+      "testcing",
+      "abc daily",
+      "hrtool"
+    ],
+    "repos": [
+      "core-lib",
+      "acme-app",
+      "tra"
+    ],
+    "prReviewChannels": [
+      "test-team-pr-reviews"
+    ],
+    "specificTokens": [
+      "hrtool"
+    ],
+    "stopwords": [
+      "abc"
+    ]
+  },
+  "personal": {
+    "reminderLists": [
+      "things to get from lanka",
+      "stuffs to do in lanka"
+    ],
+    "urlPatterns": [
+      "github.com/alex-example/"
+    ],
+    "terms": [
+      "lanka trip",
+      "gulf air",
+      "emirates",
+      "pebble",
+      "pb-plugin",
+      "dreame",
+      "rug return",
+      "elster",
+      "insure24",
+      "amex",
+      "galle",
+      "antigravity",
+      "gemini cli",
+      "bb's gemini",
+      "bb and aside"
+    ],
+    "adminTerms": [
+      "check amex",
+      "elster",
+      "signco",
+      "bankco",
+      "insure24",
+      "wgv"
+    ],
+    "airlines": [
+      "gulf air",
+      "emirates"
+    ],
+    "bookingRefs": [
+      "abcxyz",
+      "qwerty"
+    ],
+    "calendars": [
+      "Alex Example"
+    ],
+    "schoolPrompt": "Check [Leo] School digest and leo-learn study plan for: {title}"
+  },
+  "slack": {
+    "teamId": "T0000TEST",
+    "host": "example.slack.com",
+    "selfUserId": "U0000TEST",
+    "subteamId": "S0000TEST",
+    "subteamHandle": "@test-team",
+    "activityChannels": [
+      "C000TEST1",
+      "C000TEST2",
+      "C000TEST3",
+      "C000TEST4",
+      "C000TEST5"
+    ]
+  },
+  "jira": {
+    "baseUrl": "https://example.atlassian.net",
+    "ticketPrefixes": [
+      "ABC",
+      "XYZ",
+      "TOO",
+      "SYS"
+    ]
+  },
+  "feeders": {
+    "skipNoteFolders": [
+      "Archive",
+      "Private Records"
+    ],
+    "travelAdminTerms": [
+      "sky air",
+      "abcxyz",
+      "qwerty",
+      "taxportal",
+      "signco",
+      "bankco",
+      "insure24"
+    ]
+  },
+  "vetting": {
+    "workProjectHints": [
+      "acme",
+      "acme-org",
+      "abc team"
+    ]
+  },
+  "compass": {
+    "_comment": "Ordinary-week goals, trial dates, known trips and the copy's project names (compass.py, work_away.py, journal_write.py).",
+    "name": "Ordinary Tuesday",
+    "journalTitle": "An Ordinary Tuesday | Journal",
+    "journalFile": "~/.aside-relay/compass-journal.md",
+    "chosenOn": "2027-12-06",
+    "trialStart": "2027-12-06",
+    "trialEnd": "2027-12-12",
+    "reviewOn": "2027-12-12",
+    "keepProject": "Pebble",
+    "sideProjects": "Pebble, pb and relay",
+    "partnerPronoun": "she",
+    "parentAliases": [
+      "papa and mama"
+    ],
+    "familyEventTerms": [
+      "harvest fair"
+    ],
+    "goals": {
+      "german": {
+        "label": "German B1",
+        "sessions": 5,
+        "minutes": 45,
+        "exam": "March 2028",
+        "startOn": "2028-01-04"
+      },
+      "parents": {
+        "label": "Time with your parents",
+        "perWeek": 1
+      },
+      "child": {
+        "label": "Time {child} chose",
+        "perWeek": 1
+      },
+      "partner": {
+        "label": "{partner}, just for fun",
+        "perWeek": 1
+      },
+      "gym": {
+        "label": "Gym and running",
+        "min": 4,
+        "max": 5,
+        "detail": "push, pull, legs"
+      },
+      "projects": {
+        "label": "Active personal projects",
+        "max": 1
+      },
+      "afterAgent": {
+        "label": "New task right after an agent finished"
+      },
+      "free20": {
+        "label": "First 20 minutes free",
+        "minutes": 20
+      },
+      "phoneAway": {
+        "label": "Phone and laptop away"
+      }
+    },
+    "ordinaryKeys": [
+      "german",
+      "child",
+      "partner",
+      "gym",
+      "projects",
+      "afterAgent",
+      "free20"
+    ],
+    "awayKeys": [
+      "parents",
+      "child",
+      "partner",
+      "phoneAway"
+    ],
+    "away": [
+      {
+        "label": "Lanka trip",
+        "mode": "lanka",
+        "home": "Springfield",
+        "place": "Galle",
+        "tz": "Asia/Colombo",
+        "workAway": true,
+        "prepFrom": "2027-12-08",
+        "start": "2027-12-10",
+        "end": "2028-01-03"
+      }
+    ],
+    "weeklyLessAfterDays": 3,
+    "busyTimedItems": 3,
+    "homeTz": "Europe/Berlin",
+    "dayStartsAtHour": 4
+  },
+  "web": {
+    "scopeTerms": {
+      "personalPeople": [
+        "jordan",
+        "leo",
+        "robin",
+        "remy"
+      ],
+      "workPeople": [
+        "arlo",
+        "emil",
+        "nolan",
+        "selma",
+        "sel",
+        "felix",
+        "mira",
+        "morgan",
+        "toni",
+        "tony",
+        "silas",
+        "seth",
+        "dario",
+        "milo",
+        "dax",
+        "cole"
+      ],
+      "workTerms": [
+        "acme",
+        "acme-app",
+        "team-alpha",
+        "hrtool",
+        "abc",
+        "core-lib"
+      ],
+      "workTicketPrefixes": [
+        "abc",
+        "xyz"
+      ],
+      "personalTerms": [
+        "lanka trip",
+        "pebble",
+        "lanka",
+        "galle",
+        "kandy",
+        "springfield"
+      ]
+    },
+    "prNoiseRepos": [
+      "core-lib",
+      "acme-app"
+    ],
+    "prReviewChannels": [
+      "test-team-pr-reviews"
+    ],
+    "prompts": {
+      "teamFollowups": "Check direct report follow-ups and unanswered asks in #team-alpha",
+      "checkMail": "Check alex@example.com and alex.family@example.com for deliveries, returns, refunds, and urgent personal admin",
+      "childWeek": {
+        "title": "Leo's week",
+        "detail": "School & Homework",
+        "text": "Check [Leo] school digest, upcoming tests, and the learn.example.com study plan"
+      }
+    }
+  }
+}

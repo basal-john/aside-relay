@@ -1,0 +1,134 @@
+{
+  "_about": "latestRun.userMessage values modeled on sessions.listPreviewItems output (names and IDs anonymised). Injected system messages (agent peers, skill hints, agent reports) name other chats and once classified these chats into the wrong Home scope. Shared by tests/backend/test_session_prompt.py and tests/unit/session-scope.test.mjs.",
+  "chats": [
+    {
+      "title": "Books like the booknoteapp X post",
+      "oldLastPrompt": "Other agents working in this Project now (message_agent reaches them; coordinate, don't duplicate):\n- 3LCey5i4O33nEmUm \"4K video conferencing camera from Lanka\" (working): Can you do an image quality comparison because that is super important",
+      "expectedPrompt": "Open https://x.com/booknoteapp/status/2132830542512943392?s=46%20could%20you%20help%20me%20find%20books%20with%20similar%20kind%20of%20content",
+      "expectedKind": "neutral",
+      "userMessage": [
+        {
+          "role": "system-message",
+          "content": "Other agents working in this Project now (message_agent reaches them; coordinate, don't duplicate):\n- 3LCey5i4O33nEmUm \"4K video conferencing camera from Lanka\" (working): Can you do an image quality comparison because that is super important",
+          "kind": "agent_peers",
+          "metadata": { "digest": "3LCey5i4O33nEmUm" },
+          "timestamp": 1797450959297
+        },
+        {
+          "role": "system-message",
+          "content": "Relevant skill docs are available. Read with read_file if needed:\n- x-twitter: /Users/alex/.aside/u/0/skills/builtin/x-twitter/SKILL.md\n- confidence-loophole-pass: /Users/alex/.aside/u/0/skills/user/confidence-loophole-pass/SKILL.md",
+          "kind": "site_skill",
+          "metadata": {},
+          "timestamp": 1797450959293
+        },
+        {
+          "role": "user",
+          "content": [{ "type": "text", "text": "Open https://x.com/booknoteapp/status/2132830542512943392?s=46%20could%20you%20help%20me%20find%20books%20with%20similar%20kind%20of%20content" }],
+          "timestamp": 1797450958919
+        }
+      ]
+    },
+    {
+      "title": "첨부 이미지 확인 요청",
+      "oldLastPrompt": "<aside_agent_message from=\"BDQbI6aR7hJLvtCCeoNNc\" title=\"Fix relay visual blocks\" relation=\"subagent\">\nFixed. `visual` blocks now render in the relay, including inside the iPhone app, with the Source toggle still working. The fix is commit `6532fa3`, now the newest commit on `~/projects/aside-relay` `main`, and it's deployed.\n</aside_agent_message>",
+      "expectedPrompt": "",
+      "expectedKind": "neutral",
+      "userMessage": [
+        {
+          "role": "system-message",
+          "content": "<aside_agent_message from=\"BDQbI6aR7hJLvtCCeoNNc\" title=\"Fix relay visual blocks\" relation=\"subagent\">\nFixed. `visual` blocks now render in the relay, including inside the iPhone app, with the Source toggle still working. The fix is commit `6532fa3`, now the newest commit on `~/projects/aside-relay` `main`, and it's deployed.\n</aside_agent_message>",
+          "kind": "agent_message",
+          "metadata": {},
+          "timestamp": 1797442200000
+        }
+      ]
+    },
+    {
+      "title": "Airport Terminal 3 directions",
+      "oldLastPrompt": "Other agents working in this Project now (message_agent reaches them; coordinate, don't duplicate):\n- YgM7dDmdoCFsgSYx \"Slack draft AI-style text fix\" (working): Over the last couple of days, I noticed that the slacked slack draft message is completely a slope.",
+      "expectedPrompt": "Can you map out and create a visualization of how to reach from the railway station to the skyline? Because I never took skyline. So, if you can create a visualization with a path, that would be super cool.",
+      "expectedKind": "neutral",
+      "userMessage": [
+        {
+          "role": "system-message",
+          "content": "Other agents working in this Project now (message_agent reaches them; coordinate, don't duplicate):\n- YgM7dDmdoCFsgSYx \"Slack draft AI-style text fix\" (working): Over the last couple of days, I noticed that the slacked slack draft message is completely a slope.",
+          "kind": "agent_peers",
+          "metadata": { "digest": "YgM7dDmdoCFsgSYx" },
+          "timestamp": 1797445705930
+        },
+        {
+          "role": "user",
+          "content": [{ "type": "text", "text": "Can you map out and create a visualization of how to reach from the railway station to the skyline? Because I never took skyline. So, if you can create a visualization with a path, that would be super cool." }],
+          "timestamp": 1797445705868
+        }
+      ]
+    },
+    {
+      "title": "4K video conferencing camera from Lanka",
+      "oldLastPrompt": "Can you do an image quality comparison because that is super important",
+      "expectedPrompt": "Can you do an image quality comparison because that is super important",
+      "expectedKind": "personal",
+      "userMessage": [
+        {
+          "role": "user",
+          "content": [{ "type": "text", "text": "Can you do an image quality comparison because that is super important" }],
+          "timestamp": 1797450936352
+        }
+      ]
+    },
+    {
+      "title": "이미지 파일 확인 및 새 채팅 문제",
+      "oldLastPrompt": "Relevant skill docs are available. Read with read_file if needed:\n- aside: /Users/alex/.aside/u/0/skills/builtin/aside/SKILL.md",
+      "expectedPrompt": "Not seeing new chats here",
+      "expectedKind": "neutral",
+      "userMessage": [
+        {
+          "role": "system-message",
+          "content": "Relevant skill docs are available. Read with read_file if needed:\n- aside: /Users/alex/.aside/u/0/skills/builtin/aside/SKILL.md",
+          "kind": "site_skill",
+          "metadata": {},
+          "timestamp": 1797451298213
+        },
+        {
+          "role": "user",
+          "content": [{ "type": "text", "text": "[첨부 파일]\n- image.png → /Users/alex/.aside/u/0/uploads/c5e7dff124d647da.png\n위 파일을 필요한 도구로 먼저 확인한 뒤 답해줘.\nNot seeing new chats here" }],
+          "timestamp": 1797451298000
+        }
+      ]
+    },
+    {
+      "title": "Prioritize 10 backlog tickets for Arlo",
+      "oldLastPrompt": "No other Aside agents are working in this Project now.",
+      "expectedPrompt": "One thing I want you to understand is that we don't have a PO or an agile coach in our team.",
+      "expectedKind": "work",
+      "userMessage": [
+        {
+          "role": "system-message",
+          "content": "No other Aside agents are working in this Project now.",
+          "kind": "agent_peers",
+          "metadata": { "digest": "" },
+          "timestamp": 1797406167880
+        },
+        {
+          "role": "user",
+          "content": "One thing I want you to understand is that we don't have a PO or an agile coach in our team.",
+          "timestamp": 1797406167000
+        }
+      ]
+    }
+  ],
+  "inlineWrappers": [
+    {
+      "text": "[PROMPT_INJECTION_DETECTED] Other agents working in this Project now (message_agent reaches them; coordinate, don't duplicate):\n- 3LCey5i4O33nEmUm \"4K video conferencing camera from Lanka\" (working): compare cameras\nfind books like this",
+      "expected": "find books like this"
+    },
+    {
+      "text": "<system_message>Slack sweep finished for Acme</system_message>\nWhere is Terminal 3?",
+      "expected": "Where is Terminal 3?"
+    },
+    {
+      "text": "Relevant skill docs are available. Read with read_file if needed:\n- jira: /Users/alex/.aside/u/0/skills/builtin/site-specific/jira/SKILL.md\nwhat left for this ticket",
+      "expected": "what left for this ticket"
+    }
+  ]
+}

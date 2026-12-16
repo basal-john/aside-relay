@@ -1,4 +1,19 @@
 export const VISUAL_MESSAGE_PREFIX = 'aside.visual.';
+/**
+ * Same-origin host page for visuals. Never use srcdoc: WKWebView hosts such as the
+ * native iPhone app only allow relay URLs and about:blank, so they cancel the
+ * about:srcdoc navigation and the visual stays blank. The page is sandboxed
+ * (opaque origin) by its own CSP header and by the iframe sandbox attribute.
+ */
+export const VISUAL_FRAME_URL = '/visual-frame.html';
+export const VISUAL_MIN_HEIGHT = 96;
+export const VISUAL_MAX_HEIGHT = 1600;
+
+/** Clamps a height reported by a visual; returns undefined for anything that is not a finite number. */
+export function visualFrameHeight(value: unknown) {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return undefined;
+  return Math.min(VISUAL_MAX_HEIGHT, Math.max(VISUAL_MIN_HEIGHT, Math.ceil(value)));
+}
 
 export function visualTheme() {
   const root = document.documentElement;
@@ -72,9 +87,24 @@ export function visualDocument(source: string, id: string) {
         const link = document.createElement('link'); link.rel = 'stylesheet'; link.href = href; document.head.append(link);
       }
     });
+    let reported = 0;
+    const reportSize = () => {
+      const body = document.body;
+      const height = Math.ceil(Math.max(document.documentElement.getBoundingClientRect().height, body ? body.scrollHeight : 0));
+      if (!height || height === reported) return;
+      reported = height;
+      parent.postMessage({ type: prefix + 'size', id, height }, '*');
+    };
     addEventListener('DOMContentLoaded', () => {
       parent.postMessage({ type: prefix + 'ready', id }, '*');
+      reportSize();
+      if (typeof ResizeObserver === 'function') {
+        const observer = new ResizeObserver(reportSize);
+        observer.observe(document.documentElement);
+        if (document.body) observer.observe(document.body);
+      }
     }, { once: true });
+    addEventListener('load', reportSize, { once: true });
   })();`;
   doc.body.append(script);
   return '<!doctype html>\n' + doc.documentElement.outerHTML;

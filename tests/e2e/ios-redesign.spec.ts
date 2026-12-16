@@ -103,8 +103,8 @@ test.describe('smoke', () => {
     const composer = page.getByRole('textbox', { name: 'Message' });
     await expect(composer).toHaveValue('Handle this Slack message or thread: ');
     await expect(composer).toBeFocused();
-    await page.keyboard.type('Ashok');
-    await expect(composer).toHaveValue('Handle this Slack message or thread: Ashok');
+    await page.keyboard.type('Emil');
+    await expect(composer).toHaveValue('Handle this Slack message or thread: Emil');
     expect(mockAside.socketMessages.filter(message => message.op === 'run')).toHaveLength(0);
   });
 

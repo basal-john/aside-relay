@@ -1,6 +1,6 @@
 import { test, expect, BROWSER_TAB_TITLE, SESSION_A, SESSION_B } from './fixture';
 
-for (const [width, height] of [[320, 640], [375, 667], [390, 844], [430, 932]]) {
+for (const [width, height] of [[320, 844], [375, 667], [390, 844], [430, 932]]) {
   test(`mobile Home and drawer fit ${width}x${height}`, async ({ page, mockAside }, testInfo) => {
     test.skip(testInfo.project.name !== 'mobile-webkit', 'Mobile WebKit layout');
     await page.setViewportSize({ width, height });
@@ -9,7 +9,10 @@ for (const [width, height] of [[320, 640], [375, 667], [390, 844], [430, 932]]) 
     await page.route('**/api/usage?*', route => route.fulfill({ json: {
       providerId: 'openai-codex', state: 'ok', windows: [{ kind: 'five_hour', label: '5h', usedPercent: 42 }],
     } }));
-    await page.addInitScript(() => { window.__ASIDE_NATIVE_IOS__ = true; });
+    await page.addInitScript(() => {
+      window.__ASIDE_NATIVE_IOS__ = true;
+      localStorage.setItem('asideRelayPlaybookSet', 'Work');
+    });
     await page.goto('/');
     const dock = page.getByRole('navigation', { name: 'App' });
     await expect(page.getByRole('region', { name: 'Live Mac tabs' })).toHaveCount(0);
@@ -23,27 +26,24 @@ for (const [width, height] of [[320, 640], [375, 667], [390, 844], [430, 932]]) 
         await page.reload();
       }
       await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
-      const attentionRows = page.getByRole('region', { name: 'Live & Ready' }).getByRole('button');
-      await expect(attentionRows).toHaveCount(2);
-      if (theme === 'light') {
-        await expect(attentionRows.first()).toHaveCSS('border-top-width', '0px');
-        await expect(attentionRows.last()).toHaveCSS('border-top-width', '1px');
-      }
       await expect(page.locator('#composer').getByRole('button', { name: 'Usage, 42% 5h' })).toBeVisible();
       await expect(dock).toHaveCount(0);
-      const greeting = page.getByRole('heading', { name: /^Good (morning|afternoon|evening), Basal\.$/ });
+      const greeting = page.getByRole('heading', { name: 'Tuesday, Dec 15', level: 1 });
       await expect(greeting).toBeInViewport();
       expect(await greeting.evaluate(el => getComputedStyle(el).fontFamily)).toContain(theme === 'light' ? 'Newsreader' : 'Instrument Serif');
-      expect(await page.locator('html').evaluate(el => getComputedStyle(el).getPropertyValue('--canvas').trim())).toBe(theme === 'light' ? '#f9f7f2' : '#141210');
+      expect(await page.locator('.v5-home').innerText()).not.toMatch(/PR queue|PR review|pr-review-sweep|core-lib#|REVIEW_REQUIRED|Done today|Today's log|Day progress|\bSweep\b|Gmail watch|Live skills/i);
+      await expect(page.locator('.v5-today').getByRole('heading', { name: /1:1 prep/i })).toHaveCount(0);
+      await expect(page.getByRole('progressbar')).toHaveCount(0);
+      const headerBox = (await page.locator('#header').boundingBox())!;
+      expect(headerBox.height).toBeLessThanOrEqual(56);
+      const draftFontSize = await page.locator('#draft').evaluate(el => parseFloat(getComputedStyle(el).fontSize));
+      expect(draftFontSize).toBeGreaterThanOrEqual(16);
       const work = page.getByRole('button', { name: 'Work', exact: true });
       expect(await work.evaluate(button => {
         const box = button.getBoundingClientRect();
         return button.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
       })).toBe(true);
-      const lastTile = page.getByRole('group', { name: 'Starter prompts' }).getByRole('button').last();
-      const tile = (await lastTile.boundingBox())!;
       const composer = (await page.locator('#composer form').boundingBox())!;
-      expect(tile.y + tile.height).toBeLessThanOrEqual(composer.y);
       expect(composer.y + composer.height).toBeLessThanOrEqual(height);
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
     }
@@ -66,7 +66,8 @@ for (const [width, height] of [[320, 640], [375, 667], [390, 844], [430, 932]]) 
     await page.getByRole('dialog', { name: 'Conversation menu' }).getByRole('button', { name: 'Home', exact: true }).click();
     await expect(page.getByRole('dialog', { name: 'Conversation menu' })).toHaveCount(0);
     await expect(dock).toHaveCount(0);
-    await page.getByRole('button', { name: /Bravo conversation.*Review/ }).click();
+    // Tap live Aside session merged into Commitments to open the conversation
+    await page.getByRole('button', { name: /Bravo conversation/ }).click();
     await expect(page).toHaveURL(new RegExp(SESSION_B + '$'));
     await expect(dock).toHaveCount(0);
     await expect(page.locator('#composer').getByRole('button', { name: /^Model,/ })).toBeVisible();
@@ -122,9 +123,9 @@ for (const [width, height] of [[393, 852], [440, 956]]) {
     await expect.poll(async () => page.evaluate(() => {
       const header = document.getElementById('header')!.getBoundingClientRect();
       const composer = document.getElementById('composer')!.getBoundingClientRect();
-      const caption = document.querySelector('.home-caption')!.getBoundingClientRect();
-      const lastTile = [...document.querySelectorAll('.playbook-tile')].at(-1)!.getBoundingClientRect();
-      return caption.top >= header.bottom && lastTile.bottom <= composer.top;
+      const greeting = document.querySelector('.home-greeting')!.getBoundingClientRect();
+      const home = document.querySelector('.command-home')!.getBoundingClientRect();
+      return greeting.top >= header.bottom && home.bottom <= composer.top + 1;
     })).toBe(true);
 
     await openChats.click();

@@ -120,11 +120,15 @@ async def get_native_session(session_id: str, brief: bool = Query(False)):
     children, outputs, preview_items = results[:3]
     runs, message_rows = results[3:] if not brief else ([], [])
     if isinstance(preview_items, list) and preview_items:
+        preview = preview_items[0]
         session = {**session, **{
-            key: preview_items[0][key]
+            key: preview[key]
             for key in ("unread", "waiting", "pinned", "projectId", "status", "updatedAt", "archivedAt")
-            if key in preview_items[0]
+            if key in preview
         }}
+        activity_ns = sessions.session_activity_ns(preview)
+        if activity_ns > 0:
+            session["updatedAt"] = sessions.iso_from_ns(activity_ns)
     tool_state = _object(session.get("toolState"))
     return {
         "session": {key: session[key] for key in _SESSION_FIELDS if key in session},

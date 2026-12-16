@@ -3,7 +3,7 @@ import test from 'node:test'
 import { JSDOM } from 'jsdom'
 
 import {
-  APPEARANCE_STORAGE_KEY, THEME_PRESETS, contrastForeground, loadAppearance, resolveTheme,
+  APPEARANCE_STORAGE_KEY, THEME_PRESETS, contrastForeground, contrastRatio, ensureAccentContrast, loadAppearance, readTextColor, resolveTheme,
   TEXT_SIZE_STORAGE_KEY,
   THEME_STORAGE_KEY,
   applyTextSize,
@@ -11,7 +11,9 @@ import {
   loadTextSize,
   loadTheme,
 } from '../../web/src/theme.ts'
-import { VISUAL_MESSAGE_PREFIX, visualDocument, visualTheme } from '../../web/src/visual.ts'
+import { readFileSync } from 'node:fs'
+import { VISUAL_SVG_SCRIPT } from '../fixtures/visuals.ts'
+import { VISUAL_FRAME_URL, VISUAL_MAX_HEIGHT, VISUAL_MESSAGE_PREFIX, VISUAL_MIN_HEIGHT, visualDocument, visualFrameHeight, visualTheme } from '../../web/src/visual.ts'
 
 test('visual font metadata rejects malformed values and only loads local font stylesheets', () => {
   const environment = installDom()
@@ -210,6 +212,54 @@ test('visual documents announce readiness and only accept matching parent theme 
 })
 
 
+test('visual documents report their content height so the card fits the visual', async () => {
+  const environment = installDom()
+  let output
+  try {
+    output = visualDocument(VISUAL_SVG_SCRIPT, 'visual-size')
+  } finally {
+    environment.restore()
+  }
+  const posted = []
+  const rendered = new JSDOM(output, {
+    runScripts: 'dangerously',
+    url: 'https://aside.test/visual-frame.html',
+    beforeParse(window) {
+      window.postMessage = message => posted.push(message)
+      window.HTMLElement.prototype.getBoundingClientRect = function () { return { height: this.localName === 'html' ? 321.4 : 0, width: 0, top: 0, left: 0, right: 0, bottom: 0 } }
+    },
+  })
+  try {
+    await new Promise(resolve => rendered.window.setTimeout(resolve, 0))
+    assert.equal(rendered.window.document.getElementById('status').textContent, 'Script ran: 4 feeders')
+    assert.equal(rendered.window.document.querySelectorAll('svg rect').length, 4)
+    const sizes = posted.filter(message => message.type === `${VISUAL_MESSAGE_PREFIX}size`)
+    assert.deepEqual(JSON.parse(JSON.stringify(sizes)), [{ type: `${VISUAL_MESSAGE_PREFIX}size`, id: 'visual-size', height: 322 }])
+  } finally {
+    rendered.window.close()
+  }
+})
+
+test('visual frame heights are clamped and reject non-numbers', () => {
+  assert.equal(visualFrameHeight(321.2), 322)
+  assert.equal(visualFrameHeight(3), VISUAL_MIN_HEIGHT)
+  assert.equal(visualFrameHeight(1e9), VISUAL_MAX_HEIGHT)
+  for (const value of [Number.NaN, Infinity, '400', null, undefined, {}]) assert.equal(visualFrameHeight(value), undefined)
+})
+
+test('visuals load from the sandboxed same-origin host page, never srcdoc', () => {
+  // WKWebView hosts (the native iPhone app) cancel about:srcdoc navigations, which left visuals blank.
+  assert.equal(VISUAL_FRAME_URL, '/visual-frame.html')
+  const messages = readFileSync(new URL('../../web/src/Messages.tsx', import.meta.url), 'utf8')
+  const iframe = messages.match(/<iframe[^>]*title="HTML visual"[^>]*>/)?.[0] ?? ''
+  assert.match(iframe, /src=\{VISUAL_FRAME_URL\}/)
+  assert.match(iframe, /sandbox="allow-scripts"/)
+  assert.doesNotMatch(iframe, /srcDoc|allow-same-origin/)
+  const host = readFileSync(new URL('../../web/visual-frame.html', import.meta.url), 'utf8')
+  assert.match(host, /event\.source !== parent/)
+  assert.match(host, /removeEventListener\('message', render\)/)
+})
+
 test('appearance validates every stored choice and rejects CSS injection', () => {
   const environment = installDom();
   try {
@@ -256,5 +306,46 @@ test('custom accent, independent fonts and visuals share settings; font links ar
     assert.equal(resolveTheme('system'), 'dark');
     window.matchMedia = () => ({ matches: false });
     assert.equal(resolveTheme('system'), 'light');
+  } finally { environment.restore(); }
+});
+
+test('indicator and read-title tokens maintain WCAG contrast across every preset and cross-mode accent', () => {
+  const environment = installDom();
+  try {
+    for (const preset of THEME_PRESETS) {
+      const appearance = { ...loadAppearance(), [preset.scheme === 'light' ? 'lightPreset' : 'darkPreset']: preset.id };
+      applyTheme(preset.scheme, appearance);
+      const indicator = document.documentElement.style.getPropertyValue('--indicator');
+      const readText = document.documentElement.style.getPropertyValue('--text-read');
+      assert.ok(contrastRatio(indicator, preset.background) >= 4.5, `${preset.id} indicator ${indicator} contrast too low on ${preset.background}`);
+      const expectedFloor = Math.min(4.5, contrastRatio(preset.foreground, preset.background));
+      assert.ok(contrastRatio(readText, preset.background) >= expectedFloor - 0.05, `${preset.id} readText ${readText} contrast too low on ${preset.background}`);
+    }
+
+    // Default themes keep --indicator identical to --primary because defaults already exceed 7:1.
+    applyTheme('light', loadAppearance());
+    assert.equal(document.documentElement.style.getPropertyValue('--indicator'), '#1f5c43');
+    applyTheme('dark', loadAppearance());
+    assert.equal(document.documentElement.style.getPropertyValue('--indicator'), '#d9a052');
+
+    // A dark custom accent (like #1e1b18 or #111111) in dark mode or a white/gold accent in light mode still produces a clear indicator and tint.
+    const lowContrastCases = [
+      { scheme: 'dark', preset: 'codex-dark', bg: '#111111', accent: '#1e1b18', minRatio: 9 },
+      { scheme: 'dark', preset: 'relay', bg: '#141210', accent: '#111111', minRatio: 9 },
+      { scheme: 'dark', preset: 'relay', bg: '#141210', accent: '#1f5c43', minRatio: 4.5 },
+      { scheme: 'light', preset: 'relay', bg: '#f9f7f2', accent: '#ffffff', minRatio: 9 },
+      { scheme: 'light', preset: 'relay', bg: '#f9f7f2', accent: '#d9a052', minRatio: 4.5 },
+    ];
+    for (const item of lowContrastCases) {
+      const appearance = { ...loadAppearance(), [item.scheme === 'light' ? 'lightPreset' : 'darkPreset']: item.preset, accent: item.accent };
+      applyTheme(item.scheme, appearance);
+      assert.equal(document.documentElement.style.getPropertyValue('--primary'), item.accent);
+      const indicator = document.documentElement.style.getPropertyValue('--indicator');
+      assert.ok(contrastRatio(indicator, item.bg) >= item.minRatio, `${item.scheme}/${item.preset}/${item.accent} -> ${indicator}`);
+      assert.match(document.documentElement.style.getPropertyValue('--accent-soft'), /var\(--indicator\)/);
+    }
+
+    assert.equal(ensureAccentContrast('#d9a052', '#141210'), '#d9a052');
+    assert.equal(readTextColor('#002b36', '#839496'), '#839496');
   } finally { environment.restore(); }
 });

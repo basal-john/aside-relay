@@ -84,12 +84,77 @@ export function loadAppearance(): Appearance {
   } catch { return { ...DEFAULT_APPEARANCE }; }
 }
 
-export function contrastForeground(color: string) {
-  const channels = [1, 3, 5].map(offset => {
-    const value = parseInt(color.slice(offset, offset + 2), 16) / 255;
+function parseHex(color: string): [number, number, number] {
+  return [
+    parseInt(color.slice(1, 3), 16),
+    parseInt(color.slice(3, 5), 16),
+    parseInt(color.slice(5, 7), 16),
+  ];
+}
+
+function formatHex([r, g, b]: [number, number, number]) {
+  return '#' + [r, g, b].map(channel => Math.round(Math.max(0, Math.min(255, channel))).toString(16).padStart(2, '0')).join('');
+}
+
+function relativeLuminance(color: string) {
+  const [r, g, b] = parseHex(color).map(channel => {
+    const value = channel / 255;
     return value <= .04045 ? value / 12.92 : ((value + .055) / 1.055) ** 2.4;
   });
-  const luminance = channels[0] * .2126 + channels[1] * .7152 + channels[2] * .0722;
+  return r * .2126 + g * .7152 + b * .0722;
+}
+
+export function contrastRatio(first: string, second: string) {
+  const l1 = relativeLuminance(first);
+  const l2 = relativeLuminance(second);
+  return (Math.max(l1, l2) + .05) / (Math.min(l1, l2) + .05);
+}
+
+function mixHex(first: string, second: string, ratio: number) {
+  const a = parseHex(first);
+  const b = parseHex(second);
+  return formatHex([
+    a[0] + (b[0] - a[0]) * ratio,
+    a[1] + (b[1] - a[1]) * ratio,
+    a[2] + (b[2] - a[2]) * ratio,
+  ]);
+}
+
+/** Keeps status dots and active tints legible even when a preset or cross-mode custom accent blends into the canvas. */
+export function ensureAccentContrast(accent: string, background: string, minRatio = 4.5) {
+  if (contrastRatio(accent, background) >= minRatio) return accent;
+  const extreme = relativeLuminance(background) < .2 ? '#ffffff' : '#000000';
+  const [r, g, b] = parseHex(accent);
+  const chroma = Math.max(r, g, b) - Math.min(r, g, b);
+  const target = chroma < 24 ? 9 : Math.max(minRatio, 5);
+  let low = 0;
+  let high = 1;
+  for (let step = 0; step < 16; step++) {
+    const mid = (low + high) / 2;
+    if (contrastRatio(mixHex(accent, extreme, mid), background) >= target) high = mid;
+    else low = mid;
+  }
+  return mixHex(accent, extreme, high);
+}
+
+/** Softens already-read chat titles slightly for scannability without dropping below WCAG AA contrast. */
+export function readTextColor(background: string, foreground: string) {
+  const base = contrastRatio(foreground, background);
+  if (base < 6.5) return foreground;
+  const candidate = mixHex(foreground, background, .24);
+  if (contrastRatio(candidate, background) >= 5.5) return candidate;
+  let low = 0;
+  let high = .24;
+  for (let step = 0; step < 12; step++) {
+    const mid = (low + high) / 2;
+    if (contrastRatio(mixHex(foreground, background, mid), background) >= 5.5) low = mid;
+    else high = mid;
+  }
+  return mixHex(foreground, background, low);
+}
+
+export function contrastForeground(color: string) {
+  const luminance = relativeLuminance(color);
   return (luminance + .05) / .05 > 1.05 / (luminance + .05) ? '#000000' : '#ffffff';
 }
 
@@ -108,11 +173,16 @@ function applyAppearance(theme: Theme, appearance: Appearance) {
     '--hover': 'color-mix(in srgb, var(--canvas) 86%, var(--text))',
     '--control-border': 'var(--border)', '--glass': 'color-mix(in srgb, var(--surface) 85%, transparent)',
   } : {};
-  for (const key of ['--sheet', '--tile', '--canvas', '--text', '--surface', '--bubble', '--muted', '--border', '--hover', '--control-border', '--glass', '--sidebar', '--surface-elevated', '--active-row', '--hairline', '--accent-soft']) root.style.removeProperty(key);
+  for (const key of ['--sheet', '--tile', '--canvas', '--text', '--text-read', '--surface', '--bubble', '--muted', '--border', '--hover', '--control-border', '--glass', '--sidebar', '--surface-elevated', '--active-row', '--hairline', '--accent-soft', '--indicator']) root.style.removeProperty(key);
+  const background = preset?.background ?? (theme === 'light' ? '#f9f7f2' : '#141210');
+  const foreground = preset?.foreground ?? (theme === 'light' ? '#1b1916' : '#f0ebe1');
   const accent = appearance.accent || preset?.accent || DEFAULT_ACCENT[theme];
+  const indicator = ensureAccentContrast(accent, background);
   values['--primary'] = accent;
+  values['--indicator'] = indicator;
+  values['--text-read'] = readTextColor(background, foreground);
   values['--accent-text'] = preset || appearance.accent ? 'var(--text)' : 'var(--primary)';
-  if (preset || appearance.accent) values['--accent-soft'] = 'color-mix(in srgb, var(--primary) 14%, transparent)';
+  if (preset || appearance.accent) values['--accent-soft'] = 'color-mix(in srgb, var(--indicator) 16%, transparent)';
   values['--primary-foreground'] = appearance.accent || preset ? contrastForeground(accent) : theme === 'light' ? '#fdfcf9' : '#141210';
   values['--font-sans'] = (UI_FONTS.find(font => font.id === appearance.uiFont) ?? UI_FONTS[0]).family;
   values['--font-content'] = (UI_FONTS.find(font => font.id === appearance.contentFont) ?? UI_FONTS[0]).family;

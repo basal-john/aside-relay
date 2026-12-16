@@ -707,3 +707,22 @@ class NativeWorkspaceContractTests(support.IsolatedBackendTest):
                     response = await client.request(method, path, json=body)
                 self.assertEqual(response.status_code, expected)
                 self.assertFalse(any(mutation for _, _, mutation in calls))
+
+    async def test_routine_history_uses_latest_run_activity_timestamp(self):
+        self.stub({
+            "sessions.listPreviewItems": [{
+                "id": "routine-history-1",
+                "status": "idle",
+                "createdAt": "2026-09-29T07:03:50.000Z",
+                "updatedAt": "2026-10-10T08:52:01.000Z",
+                "latestRun": {
+                    "startedAt": "2026-09-29T07:03:52.000Z",
+                    "finishedAt": "2026-09-29T07:04:24.000Z",
+                },
+            }],
+        })
+        async with support.api_client() as client:
+            response = await client.get("/api/native/workspace/routines/routine-one/history")
+        self.assertEqual(response.status_code, 200)
+        item = response.json()[0]
+        self.assertEqual(item["updatedAt"], "2026-09-29T07:04:24Z")

@@ -1229,6 +1229,8 @@ service sets `HOME`, and absolute Aside/interpreter paths avoid PATH differences
 | `ASIDE_RELAY_ACCESS_EMAILS` | Empty | Comma-separated allowed Access emails; set an explicit allowlist when using Access |
 | `ASIDE_RELAY_CF_SERVICE_TOKEN_FILE` | `~/.aside-relay/cf_service_token.json` | Optional JSON with `client_id`/`client_secret` for a separately configured Access service-token client |
 | `ASIDE_RELAY_ACCESS_CNS` | Empty | Additional allowed Access service-token common names, comma-separated |
+| `ASIDE_RELAY_PROFILE_FILE` | `~/.aside-relay/profile.json` | Private personal profile for Home (see below) |
+| `ASIDE_RELAY_VERTEX_PROJECT` | Empty | Google Cloud project for Home vetting; empty turns vetting off |
 | `FORWARDED_ALLOW_IPS` | Uvicorn's loopback default | Exact trusted proxy peer addresses; relevant when a proxy is on another machine |
 
 The service-token file informs bridge identity verification; it does not make
@@ -1239,6 +1241,19 @@ WebSocket heartbeats are fixed at 20 seconds. Tab-list caching is 5 seconds;
 new-session detection and JSONL polling have internal defaults rather than
 exposed environment settings. Start with defaults before changing browser timeouts.
 [`.env.example`](.env.example) is also provided as a commented template.
+
+### Personal profile
+
+Home's personal features (team roster and 1:1s, family names, the Slack and Gmail
+feeders, the evening compass card and work-away dates) read one private JSON file:
+`ASIDE_RELAY_PROFILE_FILE`, else `~/.aside-relay/profile.json`, else a gitignored
+`profile.json` in the checkout. [`profile.example.json`](profile.example.json)
+documents every key with placeholder values. Keep the real file out of git (it holds
+names, email addresses and Slack IDs) and restart the bridge after editing it.
+Without a profile the bridge runs normally: personal rules match nothing, copy uses
+neutral wording, and the compass card, work-away mode and the feeders stay off. The
+web app receives only the profile's `web` section, through the authenticated
+`GET /api/profile`.
 
 ## Updates, backup, and removal
 

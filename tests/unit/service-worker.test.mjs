@@ -255,3 +255,19 @@ test('activate deletes old app caches only', async () => {
   await dispatchWaitable(worker.handlers.get('activate'), {})
   assert.deepEqual([...worker.caches.stores.keys()], ['someone-else'])
 })
+
+test('the visual host page always comes from the network and never replaces the cached app shell', () => {
+  const worker = serviceWorkerHarness()
+  let responded = false
+  worker.handlers.get('fetch')({
+    request: { method: 'GET', mode: 'navigate', url: 'https://aside.test/visual-frame.html' },
+    respondWith() { responded = true },
+  })
+  assert.equal(responded, false)
+  let shell = false
+  worker.handlers.get('fetch')({
+    request: { method: 'GET', mode: 'navigate', url: 'https://aside.test/c/abcdefghijkl' },
+    respondWith(promise) { shell = true; Promise.resolve(promise).catch(() => {}) },
+  })
+  assert.equal(shell, true)
+})

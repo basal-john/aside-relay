@@ -1,3 +1,4 @@
+import { TEST_WEB_PROFILE } from './profile-fixture.mjs';
 import assert from 'node:assert/strict'
 import { registerHooks } from 'node:module'
 import { readFile } from 'node:fs/promises'
@@ -19,7 +20,7 @@ import { formatCitations } from '../../web/src/citations.ts'
 import { describeDraft, parseDraft } from '../../web/src/drafts.ts'
 import { formatRequestError } from '../../web/src/errors.ts'
 import { isIos, loadHaptics } from '../../web/src/haptics.ts'
-import { liveAndReady, promptTitle } from '../../web/src/homeState.ts'
+import { liveAndReady, parseHomeSnapshot, promptTitle } from '../../web/src/homeState.ts'
 import { committedQuietFeed, extractFileDiff, formatToolTarget, parseLiveTools, parseReasoningHeadline, shortDiffDir, splitReasoningSections, splitTail } from '../../web/src/quietChat.ts'
 import { parseChatMessage, parseMessagesResponse, parseModelConfig, parseSessionsResponse, parseUploadAttachment, parseUsage } from '../../web/src/responses.ts'
 import { sessionFileUrl } from '../../web/src/sessionFileUrl.ts'
@@ -58,6 +59,8 @@ async function buildComponents() {
     'Sidebar.tsx': 'Sidebar',
     'QueuedMessages.tsx': 'QueuedBubble',
     'Messages.tsx': 'Messages',
+    'Home.tsx': 'V5Home',
+    'profile.ts': 'setClientProfile',
   }
   const entrySource = Object.entries(exports).map(([file, names]) => {
     const path = fileURLToPath(new URL('../../web/src/' + file, import.meta.url))
@@ -87,7 +90,10 @@ async function buildComponents() {
     },
   })
   try {
-    return await import(moduleUrl)
+    const bundled = await import(moduleUrl)
+    // The bundle has its own profile store: give it the invented test profile too.
+    bundled.setClientProfile(TEST_WEB_PROFILE, { persist: false })
+    return bundled
   } finally {
     hook.deregister()
   }
@@ -1212,9 +1218,92 @@ property('sidebar shows running and unread state without flagging the open chat'
     const other = page.querySelector('button[data-session-id="' + id + '-other"]')
     assert.equal(active.dataset.sessionId, id)
     assert.equal(active.querySelector('[aria-label="Unread"]'), null)
+    assert.equal(active.dataset.unread, undefined)
     assert.equal(!!active.querySelector('[aria-label="Running"]'), activeRunning)
     assert.equal(other.querySelector('[role="img"]').getAttribute('aria-label'), otherRunning ? 'Running' : 'Unread')
+    assert.equal(other.dataset.unread, otherRunning ? undefined : 'true')
   }
+})
+
+test('drawer follows the Home scope, hides work while away, and search still finds every chat', async t => {
+  const { Sidebar } = await components()
+  const window = withDialogDom(t)
+  const storage = new Map()
+  putGlobals(t, { localStorage: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, String(value)), removeItem: key => storage.delete(key) } })
+  const sessions = [
+    { id: 'arlo-review', title: 'Arlo year-end review status check', status: 'idle', unread: true, mtime: 4 },
+    { id: 'arlo-1on1', title: 'Arlo one-on-one action items', status: 'waiting', unread: false, mtime: 3 },
+    { id: 'calendar', title: 'Voice: Open my calendar', status: 'idle', unread: false, mtime: 2 },
+    { id: 'leo', title: "Message Leo's teacher about approved leave", status: 'idle', unread: true, mtime: 1 },
+  ]
+  const shown = props => {
+    const html = renderToStaticMarkup(createElement(Sidebar, { chat: { sessions, sessionId: '', searchQuery: '', isRunning: false }, isDrawer: true, ...props }))
+    const page = new window.DOMParser().parseFromString(html, 'text/html')
+    return [...page.querySelectorAll('button[data-session-id]')].map(button => button.dataset.sessionId)
+  }
+  assert.deepEqual(shown({ homeScope: 'personal' }), ['calendar', 'leo'])
+  assert.deepEqual(shown({ homeScope: 'work' }), ['arlo-review', 'arlo-1on1', 'calendar'])
+  assert.deepEqual(shown({}), ['arlo-review', 'arlo-1on1', 'calendar', 'leo'])
+
+  const day = new Date().toISOString().slice(0, 10)
+  const later = new Date(Date.now() + 3 * 86_400_000).toISOString().slice(0, 10)
+  const earlier = new Date(Date.now() - 3 * 86_400_000).toISOString().slice(0, 10)
+  storage.set('asideRelayWorkAwayWindow', JSON.stringify({ from: earlier, until: later, returnDate: later }))
+  assert.ok(day >= earlier)
+  assert.deepEqual(shown({ homeScope: 'work' }), ['calendar'])
+  assert.deepEqual(shown({ homeScope: 'personal' }), ['calendar', 'leo'])
+
+  // Search bypasses the scope and the away filter.
+  const container = window.document.createElement('div')
+  window.document.body.append(container)
+  const root = createRoot(container)
+  const request = async () => new Response(JSON.stringify({ items: sessions.slice(0, 2).map(({ id, title, status }) => ({ id, title, status, updatedAt: new Date().toISOString() })), nextCursor: null }))
+  try {
+    await act(async () => root.render(createElement(Sidebar, { chat: { sessions, sessionId: '', searchQuery: 'arlo', setSearchQuery() {}, isRunning: false, isReady: false, request }, isDrawer: true, homeScope: 'personal' })))
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)) })
+    const found = [...container.querySelectorAll('button[data-session-id]')].map(button => button.dataset.sessionId)
+    assert.deepEqual(found.sort(), ['arlo-1on1', 'arlo-review'])
+  } finally { await act(() => root.unmount()) }
+})
+
+test('drawer never hides chats silently: a row names them and reveals them on tap', async t => {
+  const { Sidebar } = await components()
+  const window = withDialogDom(t)
+  const storage = new Map()
+  putGlobals(t, { localStorage: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, String(value)), removeItem: key => storage.delete(key) } })
+  const fixture = JSON.parse(await readFile(new URL('../fixtures/injected-prompts.json', import.meta.url), 'utf8'))
+  const old = title => fixture.chats.find(chat => chat.title === title).oldLastPrompt
+  const sessions = [
+    { id: 'camera', title: '4K video conferencing camera from Lanka', lastPrompt: old('4K video conferencing camera from Lanka'), status: 'idle', unread: false, mtime: 5 },
+    { id: 'books', title: 'Books like the booknoteapp X post', lastPrompt: old('Books like the booknoteapp X post'), status: 'idle', unread: false, mtime: 4 },
+    { id: 'attached', title: '첨부 이미지 확인 요청', lastPrompt: old('첨부 이미지 확인 요청'), status: 'idle', unread: false, mtime: 3 },
+    { id: 'arlo-review', title: 'Arlo year-end review status check', status: 'idle', unread: false, mtime: 2 },
+  ]
+  const container = window.document.createElement('div')
+  window.document.body.append(container)
+  const root = createRoot(container)
+  const ids = () => [...container.querySelectorAll('button[data-session-id]')].map(button => button.dataset.sessionId)
+  const hiddenRow = () => [...container.querySelectorAll('button[aria-pressed]')].find(button => /chats? (hidden|shown)/.test(button.textContent))
+  const render = homeScope => act(async () => root.render(createElement(Sidebar, { chat: { sessions, sessionId: '', searchQuery: '', setSearchQuery() {}, isRunning: false, isReady: false }, isDrawer: true, homeScope })))
+  try {
+    await render('work')
+    assert.deepEqual(ids(), ['books', 'attached', 'arlo-review'])
+    assert.equal(hiddenRow().textContent, '1 personal chat hiddenShow')
+    await act(async () => hiddenRow().click())
+    assert.deepEqual(ids(), ['camera', 'books', 'attached', 'arlo-review'])
+    assert.equal(hiddenRow().textContent, '1 personal chat shownHide')
+    assert.equal(hiddenRow().getAttribute('aria-pressed'), 'true')
+    // Switching the Home scope hides the other scope's chats again.
+    await render('personal')
+    assert.deepEqual(ids(), ['camera', 'books', 'attached'])
+    assert.equal(hiddenRow().textContent, '1 work chat hiddenShow')
+    await act(async () => hiddenRow().click())
+    await act(async () => hiddenRow().click())
+    assert.deepEqual(ids(), ['camera', 'books', 'attached'])
+    // Nothing hidden: no row.
+    await render(undefined)
+    assert.equal(hiddenRow(), undefined)
+  } finally { await act(() => root.unmount()) }
 })
 
 property('usage time clamps and weekly budgets stay within remaining allowance', [ints(0, 100), ints(-20, 200)], () => (usedPercent, hours) => {
@@ -1292,4 +1381,98 @@ property('service worker safely routes malformed and valid notifications', [sess
   assert.equal(worker.notifications[0].options.data.url, malformedJson ? worker.origin + '/' : routed)
   await worker.event('notificationclick', { notification: { data: { url: navigate }, close() {} } })
   assert.deepEqual(worker.navigations, [routed])
+})
+
+const WORK_AWAY_SNAPSHOT = state => ({
+  version: 5, date: '2026-12-18', dateLabel: 'Friday, Dec 18', generatedAtEpoch: 1797580800,
+  scopes: {
+    work: {
+      followups: [{ id: 'f1', title: 'Reply to Morgan about the QE roadmap', displayTitle: 'Reply to Morgan about the QE roadmap', who: 'Morgan' }],
+      commitments: [{ id: 'c1', title: 'Review NC-1234 test plan', displayTitle: 'Review NC-1234 test plan', timelineKind: 'today' }],
+      slackActions: [{ id: 's1', title: 'Answer Dax', displayTitle: 'Answer Dax' }],
+      later: [{ id: 'l1', title: 'Quarterly OKR draft', displayTitle: 'Quarterly OKR draft' }],
+      oneOnOnes: [], todo: [], briefingLine: 'Three follow-ups and a 1:1 with Nolan today.',
+      counts: { followups: 1, commitments: 1, slack: 1, later: 1 }, slackMeta: { lastSweep: '', openTodos: 4, cached: true },
+    },
+    personal: { overdue: [], needsMe: [], todo: [], counts: {} },
+  },
+  workAway: state,
+})
+const AWAY_STATE = {
+  state: 'away', date: '2026-12-18', until: '2027-01-09', headline: 'Work can wait until 9 Jan.',
+  line: 'The team has it. Enjoy Galle with Jordan, Leo and your parents.',
+  actions: [{ label: 'What happened at work today?', prompt: 'Give me a short summary of what happened at work today.' }],
+}
+
+function renderHome(V5Home, snapshot, set = 'Work', extra = {}) {
+  return renderToStaticMarkup(createElement(V5Home, {
+    set, sessions: [], canFetch: false, request: async () => { throw new Error('no fetch in render tests') },
+    openSession() {}, onChoose() {}, initialSnapshot: parseHomeSnapshot(snapshot), ...extra,
+  }))
+}
+
+test('Work away renders only the away screen: no Work items, counts, brief or tiles', async t => {
+  const { V5Home } = await components()
+  const window = withDialogDom(t)
+  const html = renderHome(V5Home, WORK_AWAY_SNAPSHOT(AWAY_STATE))
+  const page = new window.DOMParser().parseFromString(html, 'text/html')
+  const text = page.body.textContent
+  assert.equal(page.querySelector('h1').textContent, 'Work can wait until 9 Jan.')
+  assert.match(text, /The team has it\. Enjoy Galle with Jordan, Leo and your parents\./)
+  assert.deepEqual([...page.querySelectorAll('button')].map(b => b.textContent), ['What happened at work today?'])
+  for (const word of ['Morgan', 'NC-1234', 'Dax', 'OKR', 'Nolan', 'Needs you', 'Later', 'Check Slack', 'Daily brief', 'Updated']) {
+    assert.ok(!text.includes(word), word)
+  }
+  assert.equal(/\d/.test(text.replace('9 Jan', '')), false, 'no numbers or counts on the away screen')
+  assert.equal(page.querySelector('.v5-count, .v6-dot, .v6-fold-pill, .v5-workflow'), null)
+
+  const lastDays = renderHome(V5Home, WORK_AWAY_SNAPSHOT({ ...AWAY_STATE, date: '2027-01-07', actions: [...AWAY_STATE.actions, { label: 'Catch me up before 9 Jan', prompt: 'Catch me up on work since 18 Dec.' }] }))
+  const buttons = [...new window.DOMParser().parseFromString(lastDays, 'text/html').querySelectorAll('button')].map(b => b.textContent)
+  assert.deepEqual(buttons, ['What happened at work today?', 'Catch me up before 9 Jan'])
+
+  const personal = renderHome(V5Home, WORK_AWAY_SNAPSHOT(AWAY_STATE), 'Personal')
+  assert.ok(!personal.includes('Work can wait'))
+})
+
+test('Work away buttons prefill a new chat and never send', async t => {
+  const { V5Home } = await components()
+  withDialogDom(t)
+  const chosen = []
+  const requests = []
+  const host = document.createElement('div')
+  document.body.append(host)
+  const root = createRoot(host)
+  await act(async () => root.render(createElement(V5Home, {
+    set: 'Work', sessions: [], canFetch: false, request: async path => { requests.push(path); return new Response('{}') },
+    openSession() {}, onChoose: card => chosen.push(card), initialSnapshot: parseHomeSnapshot(WORK_AWAY_SNAPSHOT(AWAY_STATE)),
+  })))
+  try {
+    await act(async () => host.querySelector('.v6-away-action').click())
+    assert.deepEqual(chosen, [{ title: 'What happened at work today?', detail: 'Work', text: 'Give me a short summary of what happened at work today.' }])
+    assert.equal(chosen[0].skill, undefined)
+    assert.deepEqual(requests, [])
+  } finally { await act(() => root.unmount()) }
+})
+
+test('Welcome back banner shows on Work with the items, and dismisses for the day', async t => {
+  const { V5Home } = await components()
+  withDialogDom(t)
+  localStorage.clear()
+  const back = { state: 'welcomeBack', date: '2027-01-09', until: '2027-01-09', headline: 'Welcome back.', line: '',
+    actions: [{ label: 'Catch me up', prompt: 'Catch me up on work since 18 Dec.' }] }
+  const host = document.createElement('div')
+  document.body.append(host)
+  const root = createRoot(host)
+  await act(async () => root.render(createElement(V5Home, {
+    set: 'Work', sessions: [], canFetch: false, request: async () => new Response('{}'),
+    openSession() {}, onChoose() {}, initialSnapshot: parseHomeSnapshot({ ...WORK_AWAY_SNAPSHOT(back), date: '2027-01-09' }),
+  })))
+  try {
+    assert.equal(host.querySelector('.v6-welcome-copy').textContent, 'Welcome back.')
+    assert.equal(host.querySelector('.v6-welcome-action').textContent, 'Catch me up')
+    assert.ok(host.textContent.includes('Review NC-1234 test plan'))
+    await act(async () => host.querySelector('[aria-label="Dismiss welcome back"]').click())
+    assert.equal(host.querySelector('.v6-welcome'), null)
+    assert.equal(localStorage.getItem('asideRelayWelcomeBackDismissed'), '2027-01-09')
+  } finally { await act(() => root.unmount()) }
 })

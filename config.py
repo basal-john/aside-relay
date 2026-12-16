@@ -90,6 +90,67 @@ BRIEF_SEEN_FILE = Path(_env(
 BASAL_BRIEF_FILE = Path(_env(
     "ASIDE_RELAY_BASAL_BRIEF_FILE", str(HOME / ".local/share/basal-brief/entries.jsonl")
 )).expanduser()
+HOME_SNAPSHOT_FILE = Path(_env(
+    "ASIDE_RELAY_HOME_SNAPSHOT_FILE", str(HOME / ".local/state/aside-relay/home-snapshot.json")
+)).expanduser()
+HOME_DISMISSED_FILE = Path(_env(
+    "ASIDE_RELAY_HOME_DISMISSED_FILE", str(HOME / ".local/state/aside-relay/home-dismissed.json")
+)).expanduser()
+HOME_VETTING_FILE = Path(_env(
+    "ASIDE_RELAY_HOME_VETTING_FILE", str(HOME / ".local/state/aside-relay/home-vetting.json")
+)).expanduser()
+VET_ENABLED = _env("ASIDE_RELAY_VET_ENABLED", "1").strip().lower() in ("1", "true", "on", "yes")
+# Google Cloud project for Vertex AI vetting. Empty (default) = vetting off.
+VET_PROJECT = _env("ASIDE_RELAY_VERTEX_PROJECT", "").strip()
+VET_LOCATION = _env("ASIDE_RELAY_VERTEX_LOCATION", "global")
+VET_MODEL = _env("ASIDE_RELAY_VET_MODEL") or _env("ASIDE_RELAY_VERTEX_MODEL", "gemini-4-neon")
+VET_FALLBACK_MODEL = _env("ASIDE_RELAY_VET_FALLBACK_MODEL") or _env("ASIDE_RELAY_VERTEX_FALLBACK_MODEL", "gemini-4-hydrogen")
+VET_TOKEN_BIN = str(Path(_env("ASIDE_RELAY_VERTEX_TOKEN_BIN", str(HOME / ".local/bin/vertex-token"))).expanduser())
+VET_TTL_SEC = max(60.0, float(_env("ASIDE_RELAY_VET_TTL", "21600")))
+VET_TIMEOUT_SEC = max(10.0, float(_env("ASIDE_RELAY_VET_TIMEOUT", "90")))
+SLACK_SWEEP_CACHE_FILE = Path(_env(
+    "ASIDE_RELAY_SLACK_SWEEP_FILE", str(HOME / ".local/state/aside-relay/slack-sweep-cache.json")
+)).expanduser()
+PERSONAL_CACHE_PATH = Path(_env(
+    "ASIDE_RELAY_PERSONAL_CACHE_FILE", str(HOME / ".local/state/aside-relay/personal-cache.json")
+)).expanduser()
+PERSONAL_CALENDAR_DB = Path(_env(
+    "ASIDE_RELAY_PERSONAL_CALENDAR_DB",
+    str(HOME / "Library/Group Containers/group.com.apple.calendar/Calendar.sqlitedb"),
+)).expanduser()
+PERSONAL_PROJECTS_DIR = Path(_env(
+    "ASIDE_RELAY_PERSONAL_PROJECTS_DIR",
+    str(HOME / "Library/Mobile Documents/com~apple~CloudDocs/Projects"),
+)).expanduser()
+# Compass check-in journal: written by journal_write.py. Same rule as compass.journal_file() (tested):
+# env, then the profile's compass.journalFile, then the default below.
+import user_profile as _user_profile  # noqa: E402
+
+COMPASS_JOURNAL_FILE = Path(_env(
+    "ASIDE_RELAY_COMPASS_JOURNAL_FILE",
+    _user_profile.text("compass", "journalFile", default=str(HOME / ".aside-relay/compass-journal.md")),
+)).expanduser()
+ASIDE_STATE_DB = Path(_env(
+    "ASIDE_RELAY_STATE_DB",
+    str(ASIDE_USER_DIR / "state.db"),
+)).expanduser()
+SLACK_SWEEP_LEDGER_FILE = Path(_env(
+    "ASIDE_RELAY_SLACK_LEDGER_FILE", str(HOME / ".local/state/slack-sweep/ledger.md")
+)).expanduser()
+HEX_ACTION_REPORTS_DIR = Path(_env(
+    "ASIDE_RELAY_HEX_REPORTS_DIR", str(HOME / ".local/share/hex/action-reports")
+)).expanduser()
+HEX_MEETINGS_DIR = Path(_env(
+    "ASIDE_RELAY_HEX_MEETINGS_DIR", str(HOME / "Documents/Hex Meetings")
+)).expanduser()
+ONE_ON_ONE_STATE_FILE = Path(_env(
+    "ASIDE_RELAY_ONE_ON_ONE_FILE", str(HOME / ".local/state/t3-automations/one-on-one.jsonl")
+)).expanduser()
+REMINDERS_APP = Path(_env(
+    "ASIDE_RELAY_REMINDERS_APP", str(HOME / "Applications/DueHandoffReminders.app")
+)).expanduser()
+HOME_SNAPSHOT_TTL_SEC = max(10.0, float(_env("ASIDE_RELAY_HOME_SNAPSHOT_TTL", "900")))
+HOME_SNAPSHOT_SOURCE_TIMEOUT = max(1.0, float(_env("ASIDE_RELAY_HOME_SNAPSHOT_TIMEOUT", "6")))
 for _d in (CACHE_DIR, MEDIA_DIR, SHOT_DIR):
     _d.mkdir(parents=True, exist_ok=True)
 

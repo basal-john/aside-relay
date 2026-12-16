@@ -42,7 +42,7 @@ export class MockAside {
   readonly socketMessages: Record<string, unknown>[] = [];
   readonly sessions: Session[] = [
     session(SESSION_A, 'Alpha conversation', { isPinned: true, pinned: true }),
-    session(SESSION_B, 'Bravo conversation', { unread: true, status: 'suspended', statusLabel: 'Awaiting approval', suspensionKind: 'approval', mtime: Date.now() / 1000 - 60 }),
+    session(SESSION_B, 'Bravo conversation', { unread: true, status: 'suspended', statusLabel: 'Awaiting approval', suspensionKind: 'approval', lastPrompt: 'Prep 1:1 with Morgan', mtime: Date.now() / 1000 - 60 }),
     session('sessioncharlie03', 'Charlie conversation', { mtime: Date.now() / 1000 - 120 }),
     session('sessiondelta004', 'Delta conversation', { mtime: Date.now() / 1000 - 180 }),
     session('sessionecho0005', 'Echo conversation', { mtime: Date.now() / 1000 - 240 }),
@@ -65,6 +65,234 @@ export class MockAside {
   preferences: Record<string, unknown> = { followUpBehavior: 'queue', sidebarRecentChatLimit: 3, defaultProjectId: null };
   tabs = [{ targetId: BROWSER_TAB_ID, title: BROWSER_TAB_TITLE, url: BROWSER_TAB_URL, active: true, loaded: true, lastAccessed: Date.now() }];
   skills: Array<{ name: string; path: string; description?: string; enabled?: boolean }> = [];
+  homeSnapshot: {
+    generatedAtEpoch: number;
+    date: string;
+    dateLabel: string;
+    work: {
+      followups: Record<string, unknown>[];
+      commitments: Record<string, unknown>[];
+      slackActions: Record<string, unknown>[];
+      later: Record<string, unknown>[];
+      briefingLine: string;
+      slackMeta: { lastSweep: string; openTodos: number; cached: boolean };
+      oneOnOnes: Record<string, unknown>[];
+      oneOnOneLastRun: string | null;
+      todo: Record<string, unknown>[];
+      oneOnOne?: string;
+    };
+    personal: {
+      overdue: Record<string, unknown>[];
+      needsMe: Record<string, unknown>[];
+      comingUp: Record<string, unknown>[];
+      routines: Record<string, unknown>[];
+      mailWatch: Record<string, unknown>[];
+      later: Record<string, unknown>[];
+      briefingLine: string;
+      activeProject: Record<string, unknown> | null;
+      todo: Record<string, unknown>[];
+    };
+  } = {
+    generatedAtEpoch: Date.now() / 1000 - 240,
+    date: '2026-12-15',
+    dateLabel: 'Tuesday, Dec 15',
+    work: {
+      briefingLine: 'Reply to Morgan on staging DB, then follow up with Arlo and send Felix the handover before Friday.',
+      followups: [
+        {
+          id: 'fu1',
+          person: 'Arlo',
+          summary: 'Year-end review checkmark & 1:1 follow-up details',
+          displayTitle: 'Check Arlo on year-end review',
+          displayMeta: 'Arlo · Since 10 Dec',
+          source: 'Slack',
+          timing: 'Promised 10 Dec',
+          nudged: true,
+          nudgedLabel: 'Nudged W50',
+          away: null,
+          urgency: 'high',
+          prefill: 'Check live Slack status for Arlo (year-end review checkmark) and draft a follow-up if still open.',
+          ts: Date.now() / 1000 - 840,
+        },
+        {
+          id: 'fu2',
+          person: 'Selma',
+          summary: 'ABC-4567 update promised for Monday',
+          displayTitle: 'Follow up with Selma on ABC-4567',
+          displayMeta: 'Selma · Mon',
+          source: 'Slack',
+          timing: 'Re-check Mon',
+          nudged: true,
+          nudgedLabel: 'Nudged W50',
+          away: null,
+          urgency: 'high',
+          prefill: 'Check live status for Selma on ABC-4567.',
+          ts: Date.now() / 1000 - 1680,
+        },
+        {
+          id: 'fu3',
+          person: 'Nolan',
+          summary: 'XYZ-11761 a11y follow-up from 3 amigos',
+          displayTitle: 'Nolan accessibility update on XYZ-11761',
+          displayMeta: 'Overdue · 12 Dec',
+          source: '1:1',
+          timing: 'Overdue · 12 Dec',
+          nudged: false,
+          nudgedLabel: null,
+          away: null,
+          urgency: 'normal',
+          prefill: 'Check live status for Nolan on XYZ-11761.',
+          ts: Date.now() / 1000 - 2700,
+        },
+      ],
+      commitments: [
+        {
+          id: 'c1',
+          title: 'Set work out-of-office & finish QE team handover',
+          displayTitle: 'Set OOO and finish QE handover',
+          displayMeta: 'Tomorrow',
+          source: 'Reminder',
+          timeline: 'Due 16 Dec',
+          timelineKind: 'soon',
+          quote: null,
+          prefill: 'Review work reminder: Set work out-of-office & finish QE team handover',
+          sessionId: null,
+          ts: Date.now() / 1000 + 3600,
+        },
+        {
+          id: 'c2',
+          title: 'DM Felix the handover before leaving Friday',
+          displayTitle: 'Send Felix the handover',
+          displayMeta: 'Due Fri',
+          source: 'Huddle',
+          timeline: 'Due Fri',
+          timelineKind: 'soon',
+          quote: null,
+          prefill: 'Draft handover DM to Felix before Friday',
+          sessionId: null,
+          ts: Date.now() / 1000 + 7200,
+        },
+        {
+          id: 'c3',
+          title: 'Daily transcript · 14 Dec · not extracted yet',
+          displayTitle: 'Review Monday daily transcript',
+          displayMeta: '14 Dec',
+          source: 'Daily transcript',
+          timeline: 'Transcript',
+          timelineKind: 'transcript',
+          quote: null,
+          prefill: 'Extract commitments from Daily transcript (14 Dec)',
+          sessionId: null,
+          ts: Date.now() / 1000 - 3600,
+        },
+      ],
+      slackActions: [
+        {
+          id: 'sl1',
+          source: 'Slack',
+          title: 'Reply to Morgan on INC-100 staging DB',
+          displayTitle: 'Reply to Morgan on staging DB',
+          displayMeta: '14m',
+          age: '14m',
+          kind: 'reply',
+          prefill: 'Draft reply to Morgan on INC-100 staging DB',
+          url: null,
+          ts: Date.now() / 1000 - 840,
+        },
+      ],
+      later: [
+        {
+          id: 'wl1',
+          kind: 'commitment',
+          title: 'Mira probation check-in',
+          displayTitle: 'Mira probation check-in',
+          displayMeta: 'Due 24 Mar',
+          source: 'Reminder',
+          prefill: 'Review Mira probation check-in',
+          ts: Date.now() / 1000 + 86400 * 90,
+        },
+        {
+          id: 'wl2',
+          kind: 'followup',
+          person: 'Mira',
+          title: 'Q1 automation goals by end of February',
+          displayTitle: 'Mira Q1 automation goals',
+          displayMeta: 'End of Feb',
+          source: '1:1',
+          prefill: 'Check Mira Q1 goals',
+          ts: Date.now() / 1000 + 86400 * 60,
+        },
+      ],
+      slackMeta: { lastSweep: '15 Dec 08:30', openTodos: 1, cached: true },
+      oneOnOnes: [
+        { id: '1on1:nolan', person: 'Nolan', role: 'Direct', openItems: 3, lastDate: '10 Dec', nextTopic: 'ABC-4636 in Harness Next', away: null, prefill: '/one-on-one-prep Nolan' },
+        { id: '1on1:selma', person: 'Selma', role: 'Direct', openItems: 2, lastDate: '7 Dec', nextTopic: 'Q1 QE direction brainstorm', away: null, prefill: '/one-on-one-prep Selma' },
+        { id: '1on1:mira', person: 'Mira', role: 'Direct', openItems: 2, lastDate: '4 Dec', nextTopic: 'ABC-4873 KT with Felix', away: null, prefill: '/one-on-one-prep Mira' },
+        { id: '1on1:morgan', person: 'Morgan', role: 'Manager', openItems: 1, lastDate: '10 Dec', nextTopic: 'Jan 1:1 schedule & Mira probation', away: null, prefill: '/one-on-one-prep Morgan' },
+        { id: '1on1:arlo', person: 'Arlo', role: 'Direct', openItems: 1, lastDate: '', nextTopic: 'Year-end review follow-up', away: null, prefill: '/one-on-one-prep Arlo' },
+        { id: '1on1:emil', person: 'Emil', role: 'Direct', openItems: 0, lastDate: '1 Dec', nextTopic: null, away: 'Away until 15 Jan', prefill: '/one-on-one-prep Emil' },
+      ],
+      oneOnOneLastRun: '2026-12-01T14:24:56+00:00',
+      todo: [],
+      oneOnOne: 'Nolan',
+    },
+    personal: {
+      briefingLine: 'Three days to Lanka. Confirm the station taxi, send the parcel return label, and schedule January bills.',
+      overdue: [
+        { id: 'po1', source: 'Due', title: 'Parcel return label', displayTitle: 'Send parcel return label', displayMeta: 'Overdue · 10:00', age: 'Overdue · 10:00', kind: 'due', overdue: true, allDay: false, agentReady: true, prefill: 'Check alex@example.com and alex.family@example.com regarding: Parcel return label', ts: Date.now() / 1000 - 3600 },
+        { id: 'po2', source: 'Due', title: 'Pay internet bill', displayTitle: 'Pay internet bill', displayMeta: 'Overdue · 14 Dec', age: 'Overdue · 14 Dec', kind: 'due', overdue: true, allDay: false, agentReady: false, prefill: 'Review reminder: Pay internet bill', ts: Date.now() / 1000 - 86400 },
+      ],
+      needsMe: [
+        { id: 'pdec1', source: 'Decision', title: 'Taxi booking for Springfield Bahnhof — Tell me if you want me to book the van', displayTitle: 'Confirm Springfield station taxi van', displayMeta: 'Open chat', age: '12m', kind: 'decision', overdue: false, allDay: false, sessionId: SESSION_B, prefill: '', ts: Date.now() / 1000 - 720 },
+        { id: 'p1', source: 'Due', title: 'Lanka trip: Pre-schedule Jan bills & TAN/2FA', displayTitle: 'Schedule January bills and check TAN', displayMeta: '18:00', age: '18:00', kind: 'due', overdue: false, allDay: false, agentReady: false, prefill: 'Review reminder: Lanka trip Jan bills', ts: Date.now() / 1000 + 3600 },
+      ],
+      comingUp: [
+        { id: 'pc1', source: 'Calendar', title: '[Leo] Medienprävention (6. Klasse), 08:45', displayTitle: 'Leo Medienprävention', displayMeta: 'Tomorrow 08:45', age: 'Tomorrow · 08:45', kind: 'event', overdue: false, allDay: false, agentReady: false, prefill: 'Check [Leo] School digest', ts: Date.now() / 1000 + 86400 },
+        { id: 'pc2', source: 'Due', title: 'Airline check-in opens (ABCXYZ)', displayTitle: 'Airline online check-in', displayMeta: 'Thu 10:25', age: 'Thu 17 Dec · 10:25', kind: 'due', overdue: false, allDay: false, agentReady: true, prefill: 'Prepare check-in for the flight', ts: Date.now() / 1000 + 172800 },
+        { id: 'pc3', source: 'Calendar', title: 'Flight to Lisbon (XY 123)', displayTitle: 'Flight to Lisbon (XY 123)', displayMeta: 'Fri 10:25', age: 'Fri 18 Dec · 10:25', kind: 'event', overdue: false, allDay: false, agentReady: true, prefill: 'Prepare flight checklist', ts: Date.now() / 1000 + 259200 },
+        { id: 'pc4', source: 'Project', title: 'Pack & weigh cabin bags (6 kg max)', displayTitle: 'Pack and weigh cabin bags', displayMeta: 'Tomorrow 18:00', age: 'Tomorrow · 18:00', kind: 'project', overdue: false, allDay: false, agentReady: false, prefill: 'Review Lanka trip packing', ts: Date.now() / 1000 + 100000 },
+        { id: 'pc5', source: 'Project', title: 'Home shutdown before train', displayTitle: 'Home shutdown before the early train', displayMeta: 'Thu evening', age: 'Thu evening', kind: 'project', overdue: false, allDay: false, agentReady: false, prefill: 'Review home shutdown checklist', ts: Date.now() / 1000 + 180000 },
+      ],
+      routines: [
+        { id: 'pr1', source: 'Routine', title: 'Water plants', displayTitle: 'Water plants', displayMeta: '22:00', age: '22:00', kind: 'routine', overdue: false, allDay: false, agentReady: false, prefill: 'Mark Water plants done', ts: Date.now() / 1000 + 7200 },
+        { id: 'pr2', source: 'Routine', title: 'Stretch break', displayTitle: 'Stretch break', displayMeta: '21:00', age: '21:00', kind: 'routine', overdue: false, allDay: false, agentReady: false, prefill: 'Mark Stretch break done', ts: Date.now() / 1000 + 3600 },
+      ],
+      mailWatch: [
+        { id: 'pm1', source: 'Claim', title: 'Reklamation: Store jacket', displayTitle: 'Torn jacket claim', displayMeta: '14 Dec', age: '14 Dec', kind: 'mail', overdue: false, allDay: false, agentReady: true, account: 'alex@example.com', prefill: 'Check Gmail for the jacket claim', ts: Date.now() / 1000 - 86400 },
+        { id: 'pm2', source: 'Admin', title: 'Library card renewal reminder', displayTitle: 'Renew library card', displayMeta: '13 Dec', age: '13 Dec', kind: 'mail', overdue: false, allDay: false, agentReady: true, account: 'alex.family@example.com', prefill: 'Check library email', ts: Date.now() / 1000 - 172800 },
+      ],
+      later: [
+        { id: 'pm1', source: 'Claim', title: 'Reklamation: Store jacket', displayTitle: 'Torn jacket claim', displayMeta: '14 Dec', age: '14 Dec', kind: 'mail', overdue: false, allDay: false, agentReady: true, account: 'alex@example.com', prefill: 'Check Gmail for the jacket claim', ts: Date.now() / 1000 - 86400 },
+        { id: 'pm2', source: 'Admin', title: 'Library card renewal reminder', displayTitle: 'Renew library card', displayMeta: '13 Dec', age: '13 Dec', kind: 'mail', overdue: false, allDay: false, agentReady: true, account: 'alex.family@example.com', prefill: 'Check library email', ts: Date.now() / 1000 - 172800 },
+      ],
+      activeProject: {
+        title: 'Lanka trip',
+        badge: 'Lanka trip · 3d',
+        openCount: 9,
+        path: '/Users/alex/Library/Mobile Documents/com~apple~CloudDocs/Projects/Lanka Trip Dec 2026.md',
+      },
+      todo: [],
+    },
+  };
+  /** Invented profile (GET /api/profile): the names and prompts the web app gets from ~/.aside-relay/profile.json. */
+  profile = {
+    scopeTerms: {
+      personalPeople: ['jordan', 'leo', 'robin', 'remy'],
+      workPeople: ['arlo', 'emil', 'nolan', 'selma', 'sel', 'felix', 'mira', 'morgan', 'toni', 'tony', 'silas', 'seth', 'dario', 'milo', 'dax', 'cole'],
+      workTerms: ['acme', 'acme-app', 'team-alpha', 'hrtool', 'abc', 'core-lib'],
+      workTicketPrefixes: ['abc', 'xyz'],
+      personalTerms: ['lanka trip', 'pebble', 'lanka', 'galle', 'kandy', 'springfield'],
+    },
+    prNoiseRepos: ['core-lib', 'acme-app'],
+    prReviewChannels: ['test-team-pr-reviews'],
+    prompts: {
+      teamFollowups: 'Check direct report follow-ups and unanswered asks in #team-alpha',
+      checkMail: 'Check alex@example.com and alex.family@example.com for deliveries, returns, refunds, and urgent personal admin',
+      childWeek: { title: "Leo's week", detail: 'School & Homework', text: 'Check [Leo] school digest, upcoming tests, and the learn.example.com study plan' },
+    },
+    childName: 'Leo',
+  };
+  dismissedHomeIds = new Set<string>();
   socketConnections = 0;
   answerPings = true;
   private socket?: WebSocketRoute;
@@ -183,6 +411,7 @@ export class MockAside {
     if (method === 'GET' && url.pathname === '/api/web-token') return json(route, { token: 'e2e-token' });
     if (method === 'POST' && url.pathname === '/api/auth') return json(route, { ok: true });
     if (method === 'GET' && url.pathname === '/api/health') return json(route, { asideApp: true });
+    if (method === 'GET' && url.pathname === '/api/profile') return json(route, this.profile);
     if (method === 'GET' && url.pathname === '/api/push/config') return json(route, { publicKey: 'A'.repeat(87) });
     if (url.pathname === '/api/push/presence') return json(route, { ok: true });
     if (method === 'GET' && url.pathname === '/api/sessions') {
@@ -221,6 +450,85 @@ export class MockAside {
     if (method === 'GET' && url.pathname === '/api/models') return json(route, { items: [{ id: 'claude-opus-5-5', name: 'Claude Opus 5.5', provider: 'claude-code', thinkingLevels: ['low', 'high'], supportsFastMode: false }, { id: 'gpt-6.1-sol', name: 'GPT-6.1 Sol', provider: 'openai-codex', thinkingLevels: ['low', 'high'], supportsFastMode: true }, { id: 'gpt-6-luna', name: 'GPT-6 Luna', provider: 'openai-codex', thinkingLevels: ['low'], supportsFastMode: true }], current: { provider: 'openai-codex', modelId: 'gpt-6.1-sol', thinkingLevel: 'high', fastMode: false } });
     if (method === 'PUT' && /^\/api\/sessions\/[^/]+\/model$/.test(url.pathname)) return json(route, body);
     if (method === 'GET' && url.pathname === '/api/usage') return json(route, { providerId: url.searchParams.get('provider'), state: 'ok', windows: [] });
+    if (
+      (method === 'GET' && url.pathname === '/api/home-snapshot')
+      || (method === 'POST' && url.pathname === '/api/home-snapshot/refresh')
+      || ((method === 'POST' || method === 'DELETE') && url.pathname === '/api/home-snapshot/dismiss')
+    ) {
+      if (method === 'POST' && url.pathname === '/api/home-snapshot/refresh') {
+        this.homeSnapshot.generatedAtEpoch = Date.now() / 1000;
+      }
+      if (url.pathname === '/api/home-snapshot/dismiss') {
+        const payload = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>;
+        const id = typeof payload.id === 'string' ? payload.id.trim() : '';
+        if (method === 'POST' && id) this.dismissedHomeIds.add(id);
+        if (method === 'DELETE') {
+          if (payload.all) this.dismissedHomeIds.clear();
+          else if (id) this.dismissedHomeIds.delete(id);
+        }
+      }
+      const scope = url.searchParams.get('scope') === 'personal' ? 'personal' : 'work';
+      const keep = (items: Record<string, unknown>[]) => items.filter(item => !this.dismissedHomeIds.has(String(item.id || '')));
+      const data = scope === 'work'
+        ? {
+          ...this.homeSnapshot.work,
+          followups: keep(this.homeSnapshot.work.followups),
+          commitments: keep(this.homeSnapshot.work.commitments),
+          slackActions: keep(this.homeSnapshot.work.slackActions),
+          later: keep(this.homeSnapshot.work.later),
+        }
+        : {
+          ...this.homeSnapshot.personal,
+          overdue: keep(this.homeSnapshot.personal.overdue),
+          needsMe: keep(this.homeSnapshot.personal.needsMe),
+          comingUp: keep(this.homeSnapshot.personal.comingUp),
+          routines: keep(this.homeSnapshot.personal.routines),
+          mailWatch: keep(this.homeSnapshot.personal.mailWatch),
+          later: keep(this.homeSnapshot.personal.later),
+          todo: keep([...this.homeSnapshot.personal.overdue, ...this.homeSnapshot.personal.needsMe]),
+        };
+      const counts = scope === 'work'
+        ? {
+          followups: (data as typeof this.homeSnapshot.work).followups.filter(f => !f.away).length,
+          commitments: (data as typeof this.homeSnapshot.work).commitments.length,
+          slack: (data as typeof this.homeSnapshot.work).slackActions.length,
+          oneOnOnes: this.homeSnapshot.work.oneOnOnes.filter(o => !o.away).length,
+          later: (data as typeof this.homeSnapshot.work).later.length,
+          due: (data as typeof this.homeSnapshot.work).commitments.filter(c => c.source === 'Reminder').length,
+          aside: 0,
+          open: (data as typeof this.homeSnapshot.work).followups.filter(f => !f.away).length
+            + (data as typeof this.homeSnapshot.work).commitments.length
+            + (data as typeof this.homeSnapshot.work).slackActions.length,
+        }
+        : {
+          followups: 0,
+          commitments: 0,
+          slack: 0,
+          oneOnOnes: 0,
+          overdue: (data as typeof this.homeSnapshot.personal).overdue.length,
+          needsMe: (data as typeof this.homeSnapshot.personal).needsMe.length,
+          comingUp: (data as typeof this.homeSnapshot.personal).comingUp.length,
+          routines: (data as typeof this.homeSnapshot.personal).routines.length,
+          mailWatch: (data as typeof this.homeSnapshot.personal).mailWatch.length,
+          later: (data as typeof this.homeSnapshot.personal).later.length,
+          due: (data as typeof this.homeSnapshot.personal).todo.filter(i => i.source === 'Due').length,
+          aside: (data as typeof this.homeSnapshot.personal).todo.filter(i => i.source === 'Aside').length,
+          open: (data as typeof this.homeSnapshot.personal).todo.length,
+        };
+      return json(route, {
+        version: 3,
+        generatedAt: new Date(this.homeSnapshot.generatedAtEpoch * 1000).toISOString(),
+        generatedAtEpoch: this.homeSnapshot.generatedAtEpoch,
+        date: this.homeSnapshot.date,
+        dateLabel: this.homeSnapshot.dateLabel,
+        stale: false,
+        refreshing: false,
+        scope,
+        ...data,
+        counts,
+        scopes: { [scope]: { ...data, counts } },
+      });
+    }
     if (method === 'GET' && url.pathname === '/api/native/workspace/preferences') return json(route, this.preferences);
     if (method === 'PATCH' && url.pathname === '/api/native/workspace/preferences') { Object.assign(this.preferences, body); return json(route, this.preferences); }
     if (method === 'GET' && url.pathname === '/api/native/projects') return json(route, { items: [{ id: 'project-one-01', name: 'Project One', archivedAt: null }] });

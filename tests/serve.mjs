@@ -10,14 +10,15 @@ await readFile(path.join(root, 'index.html'));
 const server = createServer(async (request, response) => {
   try {
     const pathname = decodeURIComponent(new URL(request.url, 'http://127.0.0.1').pathname);
-    const isPublicAsset = pathname === '/sw.js' || pathname === '/manifest.webmanifest' || pathname === '/favicon.ico' || pathname.startsWith('/icons/') || pathname.startsWith('/vendor/');
+    const isPublicAsset = pathname === '/sw.js' || pathname === '/manifest.webmanifest' || pathname === '/favicon.ico' || pathname === '/visual-frame.html' || pathname.startsWith('/icons/') || pathname.startsWith('/vendor/');
     const assetRoot = isPublicAsset ? publicRoot : root;
     const assetPath = pathname === '/favicon.ico' ? '/icons/favicon.ico' : pathname;
     const target = path.extname(pathname) ? path.resolve(assetRoot, '.' + assetPath) : path.join(root, 'index.html');
     if (!target.startsWith(assetRoot + path.sep)) { response.writeHead(403).end(); return; }
     if (pathname.startsWith('/api/') || pathname === '/ws') { response.writeHead(501).end('Test requests must be explicitly intercepted.'); return; }
     const content = await readFile(target);
-    response.writeHead(200, { 'Content-Type': contentTypes[path.extname(target)] ?? 'application/octet-stream', 'Cache-Control': 'no-store' });
+    const policy = pathname === '/visual-frame.html' ? { 'Content-Security-Policy': "sandbox allow-scripts; object-src 'none'; frame-src 'none'; connect-src 'none'; base-uri 'none'; form-action 'none'" } : {};
+    response.writeHead(200, { 'Content-Type': contentTypes[path.extname(target)] ?? 'application/octet-stream', 'Cache-Control': 'no-store', ...policy });
     response.end(content);
   } catch {
     response.writeHead(404).end();

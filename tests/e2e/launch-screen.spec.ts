@@ -75,13 +75,13 @@ test('the dot ripple plays while the app scripts are still loading', async ({ pa
 relayTest('Home ranks local starters, focuses a fresh draft and fits a 320px phone', async ({ page, mockAside }) => {
   await page.setViewportSize({ width: 320, height: 640 });
   await page.clock.setFixedTime('2026-11-23T08:00:00');
-  mockAside.sessions[0].title = 'QE-4978 release notes';
+  mockAside.sessions[0].title = 'ABC-4978 release notes';
   mockAside.skills = [{ name: 'one-on-one-prep', path: 'user/one-on-one-prep' }];
   await page.goto('/');
   const group = page.getByRole('group', { name: 'Starter prompts' });
   const pills = group.getByRole('button');
   await expect(pills).toHaveCount(4);
-  for (const [index, title] of ['QE-4978', 'Slack', 'Daily brief', '1:1'].entries()) await expect(pills.nth(index)).toHaveAccessibleName(title);
+  for (const [index, title] of ['ABC-4978', 'Slack', 'Daily brief', '1:1'].entries()) await expect(pills.nth(index)).toHaveAccessibleName(title);
   expect(await pills.evaluateAll(items => new Set(items.map(item => item.getBoundingClientRect().top)).size)).toBe(2);
   await expect(page.locator('.saul-portrait')).toHaveCount(0);
   for (const control of await page.locator('main :is(button, textarea):visible').all()) {
@@ -95,9 +95,9 @@ relayTest('Home ranks local starters, focuses a fresh draft and fits a 320px pho
   const draft = page.getByRole('textbox', { name: 'Message' });
   await pills.first().click();
   await pills.first().click();
-  await expect(draft).toHaveValue('Continue on QE-4978: ');
+  await expect(draft).toHaveValue('Continue on ABC-4978: ');
   await expect(draft).toBeFocused();
-  expect(await draft.evaluate(node => (node as HTMLTextAreaElement).selectionStart)).toBe('Continue on QE-4978: '.length);
+  expect(await draft.evaluate(node => (node as HTMLTextAreaElement).selectionStart)).toBe('Continue on ABC-4978: '.length);
   await group.getByRole('button', { name: '1:1' }).click();
   await expect(page.getByRole('button', { name: 'Remove one-on-one-prep' })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Model, Claude Opus 5.5 · High', exact: true })).toBeVisible();

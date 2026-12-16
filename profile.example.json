@@ -1,0 +1,270 @@
+{
+  "_comment": "Copy to ~/.aside-relay/profile.json (or set ASIDE_RELAY_PROFILE_FILE) and replace every placeholder. Every key is optional.",
+  "user": {
+    "name": "Alex",
+    "fullName": "Alex Example",
+    "aliases": [
+      "alex"
+    ]
+  },
+  "family": {
+    "partner": "Jordan",
+    "child": "Leo",
+    "others": [
+      "Robin"
+    ]
+  },
+  "personalEmails": [
+    "you@example.com"
+  ],
+  "team": {
+    "roster": [
+      {
+        "name": "Sam",
+        "role": "Direct",
+        "aliases": [
+          "sam",
+          "sam lee"
+        ]
+      },
+      {
+        "name": "Pat",
+        "role": "Manager",
+        "aliases": [
+          "pat",
+          "pat kim"
+        ]
+      }
+    ],
+    "people": [
+      {
+        "name": "Chris",
+        "aliases": [
+          "chris",
+          "christopher"
+        ]
+      }
+    ],
+    "peers": [
+      "pat",
+      "chris"
+    ],
+    "nameNoiseTokens": []
+  },
+  "work": {
+    "ticketPrefixes": [
+      "ABC"
+    ],
+    "reminderLists": [
+      "acme"
+    ],
+    "urlPatterns": [
+      "github.com/acme-org",
+      "acme.atlassian.net",
+      "acme.slack.com"
+    ],
+    "terms": [
+      "acme",
+      "team-channel-name",
+      "internal-tool"
+    ],
+    "repos": [
+      "acme-app"
+    ],
+    "prReviewChannels": [
+      "team-pr-reviews"
+    ],
+    "specificTokens": [
+      "internal-tool"
+    ],
+    "stopwords": []
+  },
+  "personal": {
+    "reminderLists": [
+      "trip packing"
+    ],
+    "urlPatterns": [
+      "github.com/your-github-user/"
+    ],
+    "terms": [
+      "summer trip",
+      "my-side-project"
+    ],
+    "adminTerms": [
+      "my-bank",
+      "my-insurer"
+    ],
+    "airlines": [
+      "example air"
+    ],
+    "bookingRefs": [],
+    "calendars": [
+      "Alex Example"
+    ],
+    "schoolPrompt": "Check the school digest and study plan for: {title}"
+  },
+  "slack": {
+    "_comment": "Slack feeder (scripts/refresh_slack_sweep_cache.py). Leave teamId/host/selfUserId empty to turn the Slack scan off.",
+    "teamId": "T0000EXAMPLE",
+    "host": "yourteam.slack.com",
+    "selfUserId": "U0000EXAMPLE",
+    "subteamId": "S0000EXAMPLE",
+    "subteamHandle": "@your-team",
+    "activityChannels": [
+      "C0000EXAMPLE"
+    ]
+  },
+  "jira": {
+    "_comment": "Live Jira status lookups for tickets named in Slack, the ledger and meeting reports.",
+    "baseUrl": "https://yourcompany.atlassian.net",
+    "ticketPrefixes": [
+      "ABC",
+      "XYZ"
+    ]
+  },
+  "feeders": {
+    "_comment": "Personal feeder (scripts/refresh_personal_cache.py): Gmail accounts come from personalEmails; school digests are '[<family.child>] School digest' mails.",
+    "skipNoteFolders": [
+      "Private"
+    ],
+    "travelAdminTerms": [
+      "your airline",
+      "your bank",
+      "your insurer",
+      "BOOKINGREF"
+    ]
+  },
+  "vetting": {
+    "_comment": "Project notes that mention these words are treated as work, not personal evidence.",
+    "workProjectHints": [
+      "yourcompany"
+    ]
+  },
+  "compass": {
+    "_comment": "Ordinary-week goals, trial dates, known trips and the copy's project names (compass.py, work_away.py, journal_write.py).",
+    "name": "Ordinary Tuesday",
+    "journalTitle": "An Ordinary Tuesday | Journal",
+    "journalFile": "~/.aside-relay/compass-journal.md",
+    "chosenOn": "2027-06-07",
+    "trialStart": "2027-06-07",
+    "trialEnd": "2027-06-13",
+    "reviewOn": "2027-06-13",
+    "keepProject": "My side project",
+    "sideProjects": "My side project and the relay",
+    "partnerPronoun": "they",
+    "parentAliases": [],
+    "familyEventTerms": [],
+    "goals": {
+      "german": {
+        "label": "Language practice",
+        "sessions": 5,
+        "minutes": 45,
+        "exam": "June 2027",
+        "startOn": "2027-06-01"
+      },
+      "parents": {
+        "label": "Time with your parents",
+        "perWeek": 1
+      },
+      "child": {
+        "label": "Time {child} chose",
+        "perWeek": 1
+      },
+      "partner": {
+        "label": "{partner}, just for fun",
+        "perWeek": 1
+      },
+      "gym": {
+        "label": "Gym and running",
+        "min": 4,
+        "max": 5,
+        "detail": "push, pull, legs"
+      },
+      "projects": {
+        "label": "Active personal projects",
+        "max": 1
+      },
+      "afterAgent": {
+        "label": "New task right after an agent finished"
+      },
+      "free20": {
+        "label": "First 20 minutes free",
+        "minutes": 20
+      },
+      "phoneAway": {
+        "label": "Phone and laptop away"
+      }
+    },
+    "ordinaryKeys": [
+      "german",
+      "child",
+      "partner",
+      "gym",
+      "projects",
+      "afterAgent",
+      "free20"
+    ],
+    "awayKeys": [
+      "parents",
+      "child",
+      "partner",
+      "phoneAway"
+    ],
+    "away": [
+      {
+        "label": "Summer trip",
+        "mode": "travel",
+        "home": "Springfield",
+        "place": "the coast",
+        "tz": "Europe/Lisbon",
+        "workAway": true,
+        "prepFrom": "2027-07-08",
+        "start": "2027-07-10",
+        "end": "2027-07-24"
+      }
+    ],
+    "weeklyLessAfterDays": 3,
+    "busyTimedItems": 3,
+    "homeTz": "Europe/Berlin",
+    "dayStartsAtHour": 4
+  },
+  "web": {
+    "_comment": "Served to the web app by GET /api/profile. scopeTerms are merged into the generic chat classifier lists.",
+    "scopeTerms": {
+      "personalPeople": [
+        "jordan",
+        "leo"
+      ],
+      "workPeople": [
+        "sam",
+        "priya"
+      ],
+      "workTerms": [
+        "acme",
+        "team-alpha"
+      ],
+      "workTicketPrefixes": [
+        "abc"
+      ],
+      "personalTerms": [
+        "summer trip",
+        "my-side-project"
+      ]
+    },
+    "prNoiseRepos": [
+      "acme-app"
+    ],
+    "prReviewChannels": [
+      "team-pr-reviews"
+    ],
+    "prompts": {
+      "teamFollowups": "Check direct report follow-ups and unanswered asks in #team-alpha",
+      "checkMail": "Check you@example.com for deliveries, returns, refunds, and urgent personal admin",
+      "childWeek": {
+        "title": "Leo's week",
+        "detail": "School",
+        "text": "Check Leo's school updates and upcoming tests"
+      }
+    }
+  }
+}

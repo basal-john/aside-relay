@@ -33,6 +33,7 @@ export default defineConfig({
       '/icons': backendTarget,
       '/vendor': backendTarget,
       '/sw.js': backendTarget,
+      '/visual-frame.html': backendTarget,
       '/manifest.webmanifest': backendTarget
     }
   }

@@ -42,6 +42,8 @@ import daemondb
 import devices
 import fonts
 import followups
+import home_snapshot
+import user_profile
 import uploads
 import run_alerts
 import runner
@@ -206,6 +208,11 @@ app.include_router(native_files.router, dependencies=[Auth])
 app.include_router(native_browser.router, dependencies=[Auth])
 app.include_router(native_workspace.router, dependencies=[Auth])
 app.include_router(usage_routes.attach(require_auth))
+app.include_router(home_snapshot.attach(
+    require_auth,
+    list_sessions_fn=lambda: sessions.list_sessions(None, limit=40),
+    followup_queue=None,
+))
 
 
 @app.exception_handler(native_queue.NativeQueueError)
@@ -439,6 +446,26 @@ async def web_manifest():
 async def service_worker():
     return FileResponse(WEB_DIR / "sw.js", media_type="text/javascript",
                         headers={"Cache-Control": "no-cache", "Service-Worker-Allowed": "/"})
+
+
+# The page that hosts ```visual blocks. It holds no data and needs no login: the parent
+# posts the HTML to it. The header sandbox keeps it in an opaque origin even when it
+# is opened directly, so the HTML it renders can never read relay cookies or storage.
+VISUAL_FRAME_POLICY = ("sandbox allow-scripts; object-src 'none'; frame-src 'none'; "
+                       "connect-src 'none'; base-uri 'none'; form-action 'none'")
+
+
+@app.get("/visual-frame.html")
+async def visual_frame():
+    return FileResponse(WEB_DIR / "visual-frame.html", media_type="text/html; charset=utf-8",
+                        headers={"Cache-Control": "no-cache", "Content-Security-Policy": VISUAL_FRAME_POLICY,
+                                 "X-Content-Type-Options": "nosniff", "Referrer-Policy": "no-referrer"})
+
+
+@app.get("/api/profile", dependencies=[Auth])
+async def client_profile():
+    """The web app's slice of the private profile (names, vocabulary, prompts): never bundled."""
+    return user_profile.web_profile()
 
 
 @app.get("/api/push/config", dependencies=[Auth])
@@ -1619,6 +1646,7 @@ followup_queue = followups.FollowupQueue(
     _queue_changed,
     native_followups,
 )
+home_snapshot.store._followup_queue = followup_queue
 
 _RUN_REQUEST_TTL_SEC = 10 * 60
 _RUN_REQUEST_MAX = 256

@@ -69,10 +69,10 @@ test('tool display uses the tool target, state and shell monospace', () => {
   assert.equal(tool.mono, true);
 });
 
-const sessionRoot = '/Users/basalona/.aside/u/0/sessions/2026-12-08_LkfL';
+const sessionRoot = '/Users/alex/.aside/u/0/sessions/2026-12-08_LkfL';
 
 test('diff cards omit session roots and keep at most two parent folders', () => {
-  assert.equal(shortDiffDir(sessionRoot + '/qe-5043-opsteam-request.txt'), '');
+  assert.equal(shortDiffDir(sessionRoot + '/abc-5043-opsteam-request.txt'), '');
   assert.equal(shortDiffDir('/home/test/.aside/u/2/sessions/fixture/a/memory/people/person.md'), 'memory/people');
   assert.equal(shortDiffDir('/Users/test/projects/aside-relay/web/src/QuietFeed.tsx'), 'web/src');
   assert.equal(shortDiffDir('/Users/test/projects/package.json'), '~/projects');
@@ -80,9 +80,9 @@ test('diff cards omit session roots and keep at most two parent folders', () => 
 });
 
 test('tool targets shorten local paths and shell wrappers while keeping the raw command', () => {
-  const command = '/usr/bin/env python3 /Users/basalona/.claude/skills/slack-reply/scripts/draft-check.py --dm U04EXAMPLE --instruction ' + sessionRoot + '/qe-5043-opsteam-request.txt';
+  const command = '/usr/bin/env python3 /Users/alex/.claude/skills/slack-reply/scripts/draft-check.py --dm U04EXAMPLE --instruction ' + sessionRoot + '/abc-5043-opsteam-request.txt';
   assert.equal(classifyTool('bash', { command }).target, command);
-  assert.equal(formatToolTarget('shell', command), 'draft-check.py --dm U04EXAMPLE --instruction qe-5043-opsteam-request.txt');
+  assert.equal(formatToolTarget('shell', command), 'draft-check.py --dm U04EXAMPLE --instruction abc-5043-opsteam-request.txt');
   assert.equal(formatToolTarget('shell', '/bin/bash -lc \'/usr/bin/python3 "/home/test/long folder/script.py" --file=~/.aside/u/2/sessions/fixture/inputs/notes.txt\''), '"script.py" --file=inputs/notes.txt');
   assert.equal(formatToolTarget('shell', '/bin/sh -c "printf ready"'), 'printf ready');
   assert.equal(formatToolTarget('shell', "/usr/bin/python3 '/home/test/$&.py'"), "'$&.py'");

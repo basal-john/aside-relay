@@ -1,8 +1,12 @@
-"""Parsing of `aside session list` output across CLI versions."""
+"""Parsing of `aside session list` output across CLI versions and session activity timestamps."""
+import json
+import os
+from datetime import datetime, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
 
 from tests.backend import support
 
+import config
 import sessions
 
 
@@ -103,3 +107,217 @@ class SessionListTests(support.IsolatedBackendTest):
     async def test_unknown_output_still_fails_loudly(self):
         with self.assertRaises(RuntimeError):
             await self._parse("something unexpected\n")
+
+
+class SessionActivityTimestampTests(support.IsolatedBackendTest):
+    def setUp(self):
+        super().setUp()
+        self.enterContext(patch.object(config, "SESSIONS_DIR", self.root / "sessions"))
+        self.addCleanup(sessions.invalidate_index)
+
+    def test_epoch_ns_handles_utc_offsets_fractional_seconds_and_dst(self):
+        winter = sessions._epoch_ns("2026-12-15T09:13:05.000Z")
+        summer = sessions._epoch_ns("2026-07-15T09:13:05.000Z")
+        offset = sessions._epoch_ns("2026-12-15T10:13:05+01:00")
+        negative_offset = sessions._epoch_ns("2026-12-15T04:13:05-05:00")
+        expected_winter = int(datetime(2026, 12, 15, 9, 13, 5, tzinfo=timezone.utc).timestamp() * 1e9)
+        expected_summer = int(datetime(2026, 7, 15, 9, 13, 5, tzinfo=timezone.utc).timestamp() * 1e9)
+
+        self.assertEqual(winter, expected_winter)
+        self.assertEqual(summer, expected_summer)
+        self.assertEqual(offset, expected_winter)
+        self.assertEqual(negative_offset, expected_winter)
+        self.assertEqual(sessions._epoch_ns(""), 0)
+        self.assertEqual(sessions._epoch_ns("not-a-date"), 0)
+
+    async def test_list_sessions_uses_real_conversation_activity_not_bumped_updated_at(self):
+        # Repro: older Bayside chats whose updatedAt was bumped today by closed-tab notices
+        # must keep their latestRun date and sort below genuine Today conversations.
+        previews = [
+            {
+                "id": "RUNNINGCHAT00001",
+                "title": "Currently running chat",
+                "status": "running",
+                "createdAt": "2026-12-15T09:43:08.000Z",
+                "updatedAt": "2026-12-15T09:59:38.000Z",
+                "latestRun": {"startedAt": "2026-12-15T09:55:07.000Z", "finishedAt": None},
+            },
+            {
+                "id": "OLDCHATNEWMSG002",
+                "title": "Older chat with new turn today",
+                "status": "idle",
+                "createdAt": "2026-12-11T07:49:28.000Z",
+                "updatedAt": "2026-12-15T09:04:17.000Z",
+                "latestRun": {"startedAt": "2026-12-15T09:04:12.000Z", "finishedAt": "2026-12-15T09:04:17.000Z"},
+            },
+            {
+                "id": "NEWEMPTYCHAT0003",
+                "title": "Brand new empty chat",
+                "status": "idle",
+                "createdAt": "2026-12-15T08:30:00.000Z",
+                "updatedAt": "2026-12-15T08:30:00.000Z",
+                "latestRun": None,
+            },
+            {
+                "id": "GbrJC6DAIFuzghK5",
+                "title": "Whether to keep or sell the flat",
+                "status": "idle",
+                "createdAt": "2026-12-14T09:26:07.000Z",
+                "updatedAt": "2026-12-15T09:13:05.000Z",
+                "latestRun": {"startedAt": "2026-12-14T12:28:13.000Z", "finishedAt": "2026-12-14T12:28:56.000Z"},
+            },
+            {
+                "id": "OZlNIQLCFw0jaCwA",
+                "title": "Finding translator skill from X post",
+                "status": "idle",
+                "createdAt": "2026-12-14T12:39:20.000Z",
+                "updatedAt": "2026-12-15T09:13:05.000Z",
+                "latestRun": {"startedAt": "2026-12-14T13:10:47.000Z", "finishedAt": "2026-12-14T13:21:54.000Z"},
+            },
+            {
+                "id": "ABORTEDCHAT00004",
+                "title": "Stopped yesterday",
+                "status": "interrupted",
+                "createdAt": "2026-12-14T10:00:00.000Z",
+                "updatedAt": "2026-12-15T09:20:00.000Z",
+                "latestRun": {"startedAt": "2026-12-14T10:01:00.000Z", "abortedAt": "2026-12-14T10:05:00.000Z"},
+            },
+            {
+                "id": "OLDEMPTYCHAT0005",
+                "title": "Old untouched empty chat renamed today",
+                "status": "idle",
+                "createdAt": "2026-11-04T10:35:43.000Z",
+                "updatedAt": "2026-12-15T09:50:00.000Z",
+                "latestRun": None,
+            },
+        ]
+        self.native_call.side_effect = None
+        self.native_call.return_value = previews
+
+        result = await sessions.list_sessions(None, limit=20)
+        items = result["items"]
+        self.assertEqual(
+            [item["id"] for item in items],
+            [
+                "RUNNINGCHAT00001",
+                "OLDCHATNEWMSG002",
+                "NEWEMPTYCHAT0003",
+                "OZlNIQLCFw0jaCwA",
+                "GbrJC6DAIFuzghK5",
+                "ABORTEDCHAT00004",
+                "OLDEMPTYCHAT0005",
+            ],
+        )
+        by_id = {item["id"]: item for item in items}
+        self.assertEqual(by_id["RUNNINGCHAT00001"]["updatedAt"], "2026-12-15T09:59:38Z")
+        self.assertEqual(by_id["OLDCHATNEWMSG002"]["updatedAt"], "2026-12-15T09:04:17Z")
+        self.assertEqual(by_id["NEWEMPTYCHAT0003"]["updatedAt"], "2026-12-15T08:30:00Z")
+        self.assertEqual(by_id["OZlNIQLCFw0jaCwA"]["updatedAt"], "2026-12-14T13:21:54Z")
+        self.assertEqual(by_id["GbrJC6DAIFuzghK5"]["updatedAt"], "2026-12-14T12:28:56Z")
+        self.assertEqual(by_id["ABORTEDCHAT00004"]["updatedAt"], "2026-12-14T10:05:00Z")
+        self.assertEqual(by_id["OLDEMPTYCHAT0005"]["updatedAt"], "2026-11-04T10:35:43Z")
+
+    async def test_disk_indexed_sessions_ignore_touched_mtime_and_respect_newer_bayside_runs(self):
+        sessions_root = config.SESSIONS_DIR
+        sessions_root.mkdir(parents=True, exist_ok=True)
+
+        # 1) Legacy messages.jsonl with yesterday's real message ts, file mtime touched today,
+        #    and daemon updatedAt also bumped today.
+        touched_dir = sessions_root / "2026-12-14_LEGACYTOUCH00001"
+        touched_dir.mkdir()
+        yesterday_ms = int(datetime(2026, 12, 14, 12, 0, 0, tzinfo=timezone.utc).timestamp() * 1000)
+        today_s = datetime(2026, 12, 15, 9, 30, 0, tzinfo=timezone.utc).timestamp()
+        touched_log = touched_dir / "messages.jsonl"
+        touched_log.write_text(
+            json.dumps({"role": "user", "content": "hi", "timestamp": yesterday_ms}) + "\n",
+            encoding="utf-8",
+        )
+        os.utime(touched_log, (today_s, today_s))
+
+        # 2) Legacy messages.jsonl resumed today in Bayside (newer latestRun).
+        resumed_dir = sessions_root / "2026-11-01_LEGACYRESUMED002"
+        resumed_dir.mkdir()
+        nov_ms = int(datetime(2026, 11, 1, 10, 0, 0, tzinfo=timezone.utc).timestamp() * 1000)
+        (resumed_dir / "messages.jsonl").write_text(
+            json.dumps({"role": "assistant", "content": "old", "timestamp": nov_ms}) + "\n",
+            encoding="utf-8",
+        )
+
+        # 3) Legacy messages.jsonl without message timestamps (file mtime touched today)
+        #    but daemon latestRun proves it finished yesterday.
+        notimestamp_dir = sessions_root / "2026-12-14_LEGACYNOTS000003"
+        notimestamp_dir.mkdir()
+        notimestamp_log = notimestamp_dir / "messages.jsonl"
+        notimestamp_log.write_text(json.dumps({"role": "user", "content": "no ts"}) + "\n", encoding="utf-8")
+        os.utime(notimestamp_log, (today_s, today_s))
+
+        self.native_call.side_effect = None
+        self.native_call.return_value = [
+            {
+                "id": "LEGACYTOUCH00001",
+                "title": "Touched legacy",
+                "status": "idle",
+                "createdAt": "2026-12-14T11:55:00.000Z",
+                "updatedAt": "2026-12-15T09:30:00.000Z",
+                "latestRun": {"startedAt": "2026-12-14T11:55:00.000Z", "finishedAt": "2026-12-14T12:00:00.000Z"},
+            },
+            {
+                "id": "LEGACYRESUMED002",
+                "title": "Resumed legacy",
+                "status": "idle",
+                "createdAt": "2026-11-01T09:55:00.000Z",
+                "updatedAt": "2026-12-15T09:10:00.000Z",
+                "latestRun": {"startedAt": "2026-12-15T09:05:00.000Z", "finishedAt": "2026-12-15T09:10:00.000Z"},
+            },
+            {
+                "id": "LEGACYNOTS000003",
+                "title": "No timestamp legacy",
+                "status": "idle",
+                "createdAt": "2026-12-14T08:00:00.000Z",
+                "updatedAt": "2026-12-15T09:30:00.000Z",
+                "latestRun": {"startedAt": "2026-12-14T08:00:00.000Z", "finishedAt": "2026-12-14T08:05:00.000Z"},
+            },
+        ]
+
+        result = await sessions.list_sessions(None, limit=10)
+        self.assertEqual(
+            [(item["id"], item["updatedAt"]) for item in result["items"]],
+            [
+                ("LEGACYRESUMED002", "2026-12-15T09:10:00Z"),
+                ("LEGACYTOUCH00001", "2026-12-14T12:00:00Z"),
+                ("LEGACYNOTS000003", "2026-12-14T08:05:00Z"),
+            ],
+        )
+
+    async def test_native_session_previews_normalizes_updated_at_and_mtime_from_latest_run(self):
+        self.native_call.side_effect = None
+        self.native_call.return_value = [
+            {
+                "id": "GbrJC6DAIFuzghK5",
+                "title": "Whether to keep or sell the flat",
+                "status": "idle",
+                "createdAt": "2026-12-14T09:26:07.000Z",
+                "updatedAt": "2026-12-15T09:13:05.000Z",
+                "latestRun": {"startedAt": "2026-12-14T12:28:13.000Z", "finishedAt": "2026-12-14T12:28:56.000Z"},
+            },
+            {
+                "id": "RUNNINGCHAT00001",
+                "title": "Live run",
+                "status": "running",
+                "createdAt": "2026-12-15T09:00:00.000Z",
+                "updatedAt": "2026-12-15T09:59:38.000Z",
+                "latestRun": {"startedAt": "2026-12-15T09:55:07.000Z", "finishedAt": None},
+            },
+        ]
+        result = await sessions.native_session_previews(limit=10, project_ids=["an-ordinary-tuesday"])
+        items = result["items"]
+        self.assertEqual(items[0]["updatedAt"], "2026-12-14T12:28:56Z")
+        self.assertEqual(
+            items[0]["mtime"],
+            datetime(2026, 12, 14, 12, 28, 56, tzinfo=timezone.utc).timestamp(),
+        )
+        self.assertEqual(items[1]["updatedAt"], "2026-12-15T09:59:38Z")
+        self.assertEqual(
+            items[1]["mtime"],
+            datetime(2026, 12, 15, 9, 59, 38, tzinfo=timezone.utc).timestamp(),
+        )

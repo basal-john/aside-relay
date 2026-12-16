@@ -16,6 +16,7 @@ import httpx
 from fastapi import APIRouter, HTTPException, Query
 
 import config
+import sessions
 from daemon import ACCOUNT_ID, daemon, invalidate_reads, model_to_daemon, register_read_cache
 from perf_cache import AsyncCache
 
@@ -603,7 +604,7 @@ async def delete_routine(routine_id: str):
 async def routine_history(routine_id: str, offset: int = 0, limit: int = 50):
     if offset < 0 or limit < 1 or limit > 100:
         raise HTTPException(400, "Invalid history page.")
-    return await _call("sessions.listPreviewItems", {
+    items = await _call("sessions.listPreviewItems", {
         "routineId": _text(routine_id, "routine ID", maximum=160),
         "parent": "all",
         "archived": "include",
@@ -612,6 +613,16 @@ async def routine_history(routine_id: str, offset: int = 0, limit: int = 50):
         "offset": offset,
         "limit": limit,
     })
+    if not isinstance(items, list):
+        return items
+    normalized = []
+    for item in items:
+        if isinstance(item, dict):
+            activity_ns = sessions.session_activity_ns(item)
+            if activity_ns > 0:
+                item = {**item, "updatedAt": sessions.iso_from_ns(activity_ns), "mtime": activity_ns / 1e9}
+        normalized.append(item)
+    return normalized
 
 
 @router.post("/routines/{routine_id}/run")

@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import type { VirtuosoHandle } from 'react-virtuoso';
 import * as stylex from '@stylexjs/stylex';
@@ -8,8 +8,11 @@ import { getRouteSessionId, panelsByPath, useChat, validSessionId, type Panel } 
 import { readComposerDraft, saveComposerDraft } from './composerDraft';
 import { usePushNotifications } from './notifications';
 import type { BrowserTab, ChatSession, Toast, RunOptions } from './types';
-import { HomeOverview, Playbooks, recentTicket, WORK_STARTERS, PERSONAL_STARTERS, type StarterCard } from './Home';
-import { promptTitle, readPlaybookSet, savePlaybookSet, scheduledSet, type PlaybookSet } from './homeState';
+import { V5Home, recentTicket, workStarters, personalStarters, type StarterCard } from './Home';
+import { playbookSetToScope, promptTitle, readPlaybookSet, savePlaybookSet, scheduledSet, type PlaybookSet } from './homeState';
+import { drawerUnreadCount } from './sessionScope';
+import { profileVersion, setClientProfile, subscribeProfile } from './profile';
+import { isWorkAwayToday } from './workAway';
 import { isTabResponse } from './browser';
 import { useAutoRefresh } from './useAutoRefresh';
 import { readUserPhoto } from './userPhoto';
@@ -60,7 +63,8 @@ function DesktopStarterCards({ sessions, onChoose }: { sessions: ChatSession[]; 
     return () => { window.clearTimeout(timer); document.removeEventListener('visibilitychange', update); };
   }, []);
   const ticket = recentTicket(sessions);
-  const scheduledCards = scheduled === 'Work' ? WORK_STARTERS : PERSONAL_STARTERS;
+  useSyncExternalStore(subscribeProfile, profileVersion);
+  const scheduledCards = scheduled === 'Work' ? workStarters() : personalStarters();
   const cards = ticket ? [{ title: ticket, detail: 'Continue on ticket', text: `Continue on ${ticket}: ` }, ...scheduledCards] : scheduledCards;
   return <div role="group" aria-label="Starter prompts" {...stylex.props(styles.starters)}>
     {cards.slice(0, 4).map(card => <button key={card.title} type="button" {...stylex.props(styles.starter)} onClick={() => onChoose(card)}>
@@ -151,11 +155,27 @@ export function App() {
   const isPhone = useIsPhone();
   const mobileHome = isPhone && !hasConversation;
   const [playbookSet, setPlaybookSet] = useState(() => readPlaybookSet());
-  function chooseSet(next: PlaybookSet) { setPlaybookSet(next); savePlaybookSet(next); }
+  const choseSetRef = useRef(false);
+  function chooseSet(next: PlaybookSet) { choseSetRef.current = true; setPlaybookSet(next); savePlaybookSet(next); }
+  // Work away: open on Personal unless the user tapped Work in this visit.
+  const onWorkAway = useCallback((away: { state: string } | null) => {
+    if (away?.state === 'away' && !choseSetRef.current) setPlaybookSet('Personal');
+  }, []);
   const composerRef = useRef<ComposerHandle>(null);
   const [macTabs, setMacTabs] = useState<BrowserTab[]>([]);
   const [browserCount, setBrowserCount] = useState(0);
   const connected = chat.isReady && chat.isConnected && !chat.authError;
+  // Personal vocabulary and prompts (names, accounts) live in the private profile, never in the bundle.
+  useSyncExternalStore(subscribeProfile, profileVersion);
+  useEffect(() => {
+    if (!connected) return;
+    const controller = new AbortController();
+    chat.request('/api/profile', { cache: 'no-store', signal: controller.signal })
+      .then(response => response.ok ? response.json() : undefined)
+      .then(profile => { if (profile) setClientProfile(profile); })
+      .catch(() => {});
+    return () => controller.abort();
+  }, [connected, chat.request]);
   const loadMacTabs = useCallback(async (signal: AbortSignal) => {
     if (!panel && !isDrawer && document.querySelector(OPEN_DIALOG_SELECTOR)) return;
     try {
@@ -197,7 +217,8 @@ export function App() {
   }
   const dock = {
     current: (panel === 'settings' || panel === 'browser' ? panel : isDrawer ? 'chats' : 'home') as Tab,
-    chatCount: chat.sessions.filter(session => !session.archived && session.unread).length,
+    // The badge counts only chats the drawer shows for the current Home scope (and none from Work while away).
+    chatCount: drawerUnreadCount(chat.sessions, { scope: playbookSetToScope(playbookSet), workAway: isWorkAwayToday() }),
     tabCount: connected ? (panel === 'browser' ? browserCount : macTabs.length) : 0, select: selectTab, keyboardOpen: isKeyboardOpen,
   };
   const dismissToast = useCallback((id: string) => { chat.dismissToast(id); setLocalToasts(current => current.filter(toast => toast.id !== id)); }, [chat.dismissToast]);
@@ -511,11 +532,11 @@ export function App() {
       <div className="sr-only" role="status" aria-atomic="true">{announcement}</div>
       <header ref={headerRef} id="header" {...stylex.props(styles.header, hasSessionMenu && styles.conversationHeader)}>
         {mobileHome ? <>
-          <button type="button" className="mac-pill" aria-label="Open conversations" title={connected ? 'Mac connected' : 'Mac offline'} aria-haspopup="dialog" aria-expanded={isDrawer} onClick={showDrawer}><svg width={13} height={13} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2.1} strokeLinecap="round" aria-hidden="true"><line x1="4" y1="8" x2="20" y2="8" /><line x1="4" y1="16" x2="15" y2="16" /></svg><span>Chats</span><i data-connected={!!connected} title={connected ? 'Mac connected' : 'Mac offline'} /></button>
-          <div className="home-segment" role="group" aria-label="Playbook set">
+          <button type="button" className="mac-pill" aria-label="Open conversations" title={connected ? 'Mac connected' : 'Mac offline'} aria-haspopup="dialog" aria-expanded={isDrawer} onClick={showDrawer}><svg width={15} height={15} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" aria-hidden="true"><line x1="4" y1="8" x2="20" y2="8" /><line x1="4" y1="16" x2="16" y2="16" /></svg><span>Chats</span><i data-connected={!!connected} title={connected ? 'Mac connected' : 'Mac offline'} /><span className="sr-only">{connected ? ' · Connected' : ' · Offline'}</span></button>
+          <div className="home-segment" role="group" aria-label="Scope">
             {(['Work', 'Personal'] as const).map(set => <button key={set} type="button" aria-pressed={set === playbookSet} onClick={() => chooseSet(set)}>{set}</button>)}
           </div>
-          <button type="button" className="incognito-toggle" aria-label="Incognito" aria-pressed={runOptions?.mode === 'incognito'} onClick={() => setRunOptions(current => ({ ...current, mode: current?.mode === 'incognito' ? 'default' : 'incognito' }))}><EyeOff size={18} /></button>
+          <button type="button" className="incognito-toggle" aria-label="Incognito" aria-pressed={runOptions?.mode === 'incognito'} onClick={() => setRunOptions(current => ({ ...current, mode: current?.mode === 'incognito' ? 'default' : 'incognito' }))}><EyeOff size={15} strokeWidth={1.7} aria-hidden="true" /><span>Incognito</span></button>
         </> : <>
         <div {...stylex.props(styles.headerSide)}><span {...stylex.props(styles.mobileMenu)}><IconButton label="Open conversations" aria-haspopup="dialog" aria-expanded={isDrawer} onClick={showDrawer}><PanelLeft size={20} strokeWidth={ICON_STROKE} aria-hidden="true" /></IconButton></span></div>
         <div {...stylex.props(styles.heading)}>
@@ -542,8 +563,21 @@ export function App() {
       {isOffline && <div role="status" {...stylex.props(styles.offline)}><WifiOff size={16} strokeWidth={ICON_STROKE} aria-hidden="true" {...stylex.props(styles.offlineIcon)} /><span>Mac disconnected. Reconnecting…</span><motion.span aria-hidden="true" {...stylex.props(styles.connectionSpinner)} animate={shouldReduceMotion ? undefined : { rotate: 360 }} transition={{ duration: .8, repeat: Infinity, ease: 'linear' }} /></div>}
       <div {...stylex.props(styles.scrollRegion)}>
         {chat.isOpening || !chat.isReady ? <ConversationLoading /> : hasConversation ? <Suspense fallback={<ConversationLoading />}><Messages modelCatalog={modelSelection.items} userPhoto={userPhoto} selectedModel={modelSelection.current} key={chat.sessionId} chat={chat} listRef={listRef} onAtBottomChange={changeAtBottom} notify={notify} onZoom={setZoom} onOpenSession={openSession} onComposeContext={composeContext} onPrefill={prefill} onAskSidechat={askSidechat} agentIds={workspaceState?.sessionId === chat.sessionId ? workspaceState?.agents.map(agent => agent.id) : undefined} /></Suspense> : mobileHome ? <div className="command-home" data-notice={!!chat.authError || isOffline}>
-          <HomeOverview sessions={chat.authError ? [] : chat.sessions} openSession={openSession} />
-          {!chat.authError && <Playbooks set={playbookSet} sessions={chat.sessions} onChoose={card => setStarter({ ...card, id: Date.now() })} />}
+          <V5Home
+            set={playbookSet}
+            sessions={chat.authError ? [] : chat.sessions}
+            canFetch={chat.isReady && !chat.authError}
+            request={chat.request}
+            openSession={openSession}
+            onWorkAway={onWorkAway}
+            onChoose={card => {
+              if (card.skill) {
+                setStarter({ ...card, id: Date.now() });
+              } else {
+                prefill(card.text);
+              }
+            }}
+          />
         </div> : <div {...stylex.props(styles.empty)}><div {...stylex.props(styles.emptyCopy)}><img className="saul-portrait" src={portraitUrl} alt="" width={448} height={448} /><h1 {...stylex.props(styles.emptyTitle)}>What can I help with?</h1><p {...stylex.props(styles.emptySubtitle)}>Tell me what you want me to get done.</p></div>{!chat.authError && <DesktopStarterCards sessions={chat.sessions} onChoose={card => setStarter({ ...card, id: Date.now() })} />}</div>}
         <AnimatePresence>{canJump && !chat.isOpening && <motion.button key="jump" aria-label="Scroll to latest message" {...stylex.props(styles.jump, ui.glass)} initial={{ opacity: 0, scale: .86, y: 8 }} animate={{ opacity: 1, scale: 1, y: 0 }} exit={{ opacity: 0, scale: .9, y: 6 }} transition={{ duration: .16 }} whileTap={{ scale: .9 }} onClick={() => listRef.current?.scrollToIndex(latestMessage)}><ArrowDown size={19} strokeWidth={ICON_STROKE} /></motion.button>}</AnimatePresence>
         {!isPhone && chat.sessionId && chat.isReady && !chat.isOpening && !chat.authError && <BrowserLive key={chat.sessionId} sessionId={chat.sessionId} request={chat.request} isBrowserOpen={panel === 'browser'} isVisible={!panel && !isDrawer && !menuSession && !deleteTarget && !zoom} onOpen={targetId => openPanel('browser', targetId)} />}
@@ -551,7 +585,7 @@ export function App() {
       {chat.isReady && !chat.isOpening && !chat.authError && <SessionWorkspace chat={chat} notify={notify} onOpenSession={openSession} onOutputs={() => openPanel('files')} onStateChange={setWorkspaceState} />}
       <Composer ref={composerRef} onChooseModel={chooseModel} runOptions={runOptions} projectName={projectName} chat={chat} modelSelection={modelSelection} starter={starter} onBrowser={() => openPanel('browser')} draft={draft} setDraft={setDraft} revision={revision} notify={notify} textSize={textSize} uiFont={appearance.uiFont} isKeyboardOpen={isKeyboardOpen} onNewChat={newChat} onConfirmClear={() => setClearConfirm(true)} />
     </main>
-    <TabContext.Provider value={isPhone && (isDrawer || panel === 'browser' || panel === 'settings') ? dock : undefined}><AnimatePresence>{isDrawer && <Drawer key="drawer" instantRef={drawerInstantRef} onClose={hideDrawer}><Sidebar chat={chat} isDrawer onClose={hideDrawer} onNew={newChat} onNewIncognito={newIncognitoChat} onNewProjectChat={newProjectChat} onOpen={openSession} onSettings={() => openPanel('settings')} onBrowser={() => openPanel('browser')} onMenu={setMenuSession} onDelete={setDeleteTarget} /></Drawer>}</AnimatePresence>
+    <TabContext.Provider value={isPhone && (isDrawer || panel === 'browser' || panel === 'settings') ? dock : undefined}><AnimatePresence>{isDrawer && <Drawer key="drawer" instantRef={drawerInstantRef} onClose={hideDrawer}><Sidebar chat={chat} isDrawer homeScope={playbookSetToScope(playbookSet)} onClose={hideDrawer} onNew={newChat} onNewIncognito={newIncognitoChat} onNewProjectChat={newProjectChat} onOpen={openSession} onSettings={() => openPanel('settings')} onBrowser={() => openPanel('browser')} onMenu={setMenuSession} onDelete={setDeleteTarget} /></Drawer>}</AnimatePresence>
     <AnimatePresence>{panel === 'settings' ? <Dialog key="settings" title="Settings" headerMeta={macStatus} onClose={closePanel}><Settings userPhoto={userPhoto} onUserPhotoChange={setUserPhoto} chat={chat} notifications={notifications} notify={notify} isDarkMode={theme === 'dark'} themeMode={themeMode} onThemeModeChange={changeThemeMode} appearance={appearance} onAppearanceChange={changeAppearance} textSize={textSize} onTextSizeChange={changeTextSize} onWorkspace={() => openPanel('workspace')} /></Dialog> : panel === 'browser' ? <Sheet key={`browser:${chat.sessionId ?? "new"}:${browserTarget ?? "all"}`} title="Browser" isWide onClose={closePanel}><BrowserPanel onCountChange={setBrowserCount} headerMeta={macStatus} initialTargetId={browserTarget} sessionId={chat.sessionId} request={chat.request} notify={notify} onClose={closePanel} onStart={prompt => { closePanel();  if (!chat.sessionId) newChat(); setDraft(prompt); }} /></Sheet> : panel === 'workspace' ? <Suspense key="workspace" fallback={<Dialog title="Workspace & preferences" onClose={closePanel}><DialogDescription>Loading workspace…</DialogDescription></Dialog>}><Workspace chat={chat} notify={notify} onClose={closePanel} onOpenSession={id => { closePanel(); openSession(id); }} onNewProjectChat={projectId => { closePanel(); newChat(); setRunOptions({ projectId }); }} /></Suspense> : panel === 'files' && effectiveFilesSessionId ? <Suspense key={effectiveFilesSessionId} fallback={<Dialog title="Files & outputs" onClose={closePanel}><DialogDescription>Loading files…</DialogDescription></Dialog>}><Artifacts sessionId={effectiveFilesSessionId} request={chat.request} notify={notify} onZoom={setZoom} onClose={closePanel} /></Suspense> : undefined}</AnimatePresence>
     </TabContext.Provider>
     {menuSession && !chat.authError && <SessionMenu key={menuSession.id} target={menuSession} chat={chat} onClose={() => setMenuSession(undefined)} notify={notify} onRename={setRenameTarget} onDelete={setDeleteTarget} onFiles={id => openPanel('files', id)} onModel={menuSession.id === chat.sessionId ? chooseModel : undefined} />}

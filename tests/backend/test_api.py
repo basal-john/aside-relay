@@ -34,6 +34,23 @@ class ApiTests(support.IsolatedBackendTest):
                         self.assertEqual(response.status_code, 401)
         self.native_call.assert_not_awaited()
 
+    async def test_visual_frame_host_is_public_static_and_always_sandboxed(self):
+        """Visuals load from this relay URL, not srcdoc: WKWebView hosts cancel about:srcdoc."""
+        async with support.api_client() as client:
+            client.headers.clear()
+            response = await client.get("/visual-frame.html")
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.headers["content-type"].startswith("text/html"))
+        policy = response.headers["content-security-policy"]
+        self.assertTrue(policy.startswith("sandbox allow-scripts;"))
+        self.assertNotIn("allow-same-origin", policy)
+        for directive in ("connect-src 'none'", "frame-src 'none'", "object-src 'none'", "base-uri 'none'"):
+            self.assertIn(directive, policy)
+        self.assertEqual(response.headers["x-content-type-options"], "nosniff")
+        self.assertNotIn("set-cookie", response.headers)
+        self.assertIn("event.source !== parent", response.text)
+        self.assertIn("document.write(data.html)", response.text)
+
     async def test_header_and_http_only_cookie_authenticate_but_query_token_does_not(self):
         with patch("server.sessions.session_status", new=AsyncMock(return_value="idle")), \
                 patch("server.runner.get_run", return_value=None):

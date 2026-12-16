@@ -24,6 +24,8 @@ self.addEventListener('fetch', event => {
   if (url.origin !== self.location.origin) return;
   if (url.pathname === '/api' || url.pathname.startsWith('/api/') ||
       url.pathname === '/ws' || url.pathname.startsWith('/ws/')) return;
+  // The visual host page must come from the network and must never replace the cached app shell.
+  if (url.pathname === '/visual-frame.html') return;
   if (request.mode === 'navigate') { event.respondWith(shellNavigation(request)); return; }
   if (url.pathname.startsWith('/assets/')) { event.respondWith(cachedAsset(request)); return; }
   if (SHELL_URLS.includes(url.pathname) && url.pathname !== '/') event.respondWith(freshOrCached(request, SHELL_CACHE));

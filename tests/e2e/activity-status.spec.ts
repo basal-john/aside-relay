@@ -64,6 +64,63 @@ test('conversation status shows unread completed, prioritizes running, and leave
   await expect(runningRow.getByRole('img', { name: 'Working' })).toHaveCount(0);
 
   await expect(readRow.getByRole('img', { name: /Running|Unread|Needs attention|Task failed/ })).toHaveCount(0);
+  await expect(unreadRow).toHaveAttribute('data-unread', 'true');
+  await expect(readRow).not.toHaveAttribute('data-unread', 'true');
+});
+
+test('unread completed chats stay high-contrast and visually distinct from read chats even with a low-contrast custom accent', async ({ page, mockAside }) => {
+  await page.addInitScript(() => {
+    localStorage.setItem('asideTheme', 'dark');
+    localStorage.setItem('asideRelayAppearance', JSON.stringify({ darkPreset: 'codex-dark', accent: '#1e1b18' }));
+  });
+  const unread = mockAside.sessions.find(session => session.id === UNREAD_SESSION)!;
+  Object.assign(unread, { status: 'idle', statusLabel: 'Completed', unread: true, suspensionKind: undefined });
+  const read = mockAside.sessions.find(session => session.id === READ_SESSION)!;
+  Object.assign(read, { status: 'idle', statusLabel: 'Completed', unread: false, suspensionKind: undefined });
+
+  await page.goto('/');
+  const sidebar = await conversations(page);
+  const unreadRow = sidebar.locator(`button[data-session-id="${UNREAD_SESSION}"]`);
+  const readRow = sidebar.locator(`button[data-session-id="${READ_SESSION}"]`);
+
+  const unreadStyle = await unreadRow.evaluate((button, expectedTitle) => {
+    const dot = button.querySelector('[aria-label="Unread"] > span') as HTMLElement | null;
+    const title = [...button.querySelectorAll('span')].find(el => el.textContent === expectedTitle && el.children.length === 0) as HTMLElement | null;
+    const time = button.querySelector('time') as HTMLElement | null;
+    const sidebarBg = getComputedStyle(button.closest('aside')!).backgroundColor;
+    const parse = (rgb: string) => (rgb.match(/\d+/g) ?? ['0', '0', '0']).slice(0, 3).map(Number);
+    const lum = ([r, g, b]: number[]) => [r, g, b].map(v => {
+      const n = v / 255;
+      return n <= 0.04045 ? n / 12.92 : ((n + 0.055) / 1.055) ** 2.4;
+    }).reduce((acc, v, i) => acc + v * [0.2126, 0.7152, 0.0722][i], 0);
+    const contrast = (a: string, b: string) => {
+      const l1 = lum(parse(a)), l2 = lum(parse(b));
+      return (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+    };
+    const dotColor = dot ? getComputedStyle(dot).backgroundColor : '';
+    return {
+      dotWidth: dot ? dot.getBoundingClientRect().width : 0,
+      dotContrast: dot ? contrast(dotColor, sidebarBg) : 0,
+      titleWeight: title ? Number(getComputedStyle(title).fontWeight) : 0,
+      titleColor: title ? getComputedStyle(title).color : '',
+      timeWeight: time ? Number(getComputedStyle(time).fontWeight) : 0,
+    };
+  }, unread.title);
+  const readStyle = await readRow.evaluate((button, expectedTitle) => {
+    const title = [...button.querySelectorAll('span')].find(el => el.textContent === expectedTitle && el.children.length === 0) as HTMLElement | null;
+    const time = button.querySelector('time') as HTMLElement | null;
+    return {
+      titleWeight: title ? Number(getComputedStyle(title).fontWeight) : 0,
+      titleColor: title ? getComputedStyle(title).color : '',
+      timeWeight: time ? Number(getComputedStyle(time).fontWeight) : 0,
+    };
+  }, read.title);
+
+  expect(unreadStyle.dotWidth).toBeGreaterThanOrEqual(8);
+  expect(unreadStyle.dotContrast).toBeGreaterThanOrEqual(4.5);
+  expect(unreadStyle.titleWeight).toBeGreaterThan(readStyle.titleWeight);
+  expect(unreadStyle.titleColor).not.toBe(readStyle.titleColor);
+  expect(unreadStyle.timeWeight).toBeGreaterThan(readStyle.timeWeight);
 });
 
 test('activity keeps distinct stable subagent identities and meaningful web, code, and file rows', async ({ page, mockAside }) => {

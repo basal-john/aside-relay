@@ -15,7 +15,7 @@ import type { AvailableModel, ChatMessage, CitationSource, ModelConfig, UseChat 
 import { tokens } from './tokens.stylex';
 import { CITATION_TITLE_PREFIX, formatCitations } from './citations';
 import { ICON_STROKE, IconButton, styles as ui } from './ui';
-import { VISUAL_MESSAGE_PREFIX, visualDocument, visualTheme } from './visual';
+import { VISUAL_FRAME_URL, VISUAL_MESSAGE_PREFIX, visualDocument, visualFrameHeight, visualTheme } from './visual';
 import { parseUrl } from './browser';
 import { useIsPhone } from './TabBar';
 import { Activity } from './Activity';
@@ -91,24 +91,28 @@ function Visual({ source, notify }: { source: string; notify: (text: string, kin
   const id = useId();
   const frameRef = useRef<HTMLIFrameElement>(null);
   const [isSource, setSource] = useState(false);
-  const srcDoc = useMemo(() => visualDocument(source, id), [source, id]);
+  const [height, setHeight] = useState<number>();
+  const html = useMemo(() => visualDocument(source, id), [source, id]);
   useEffect(() => {
     const sendTheme = () => frameRef.current?.contentWindow?.postMessage({ type: VISUAL_MESSAGE_PREFIX + 'theme', id, ...visualTheme() }, '*');
     const receive = (event: MessageEvent<unknown>) => {
       if (event.source !== frameRef.current?.contentWindow || typeof event.data !== 'object' || event.data === null) return;
       const data = event.data;
-      if (Reflect.get(data, 'id') !== id) return;
       const type = Reflect.get(data, 'type');
+      // The host page asks for its document once it has loaded (and again if it reloads).
+      if (type === VISUAL_MESSAGE_PREFIX + 'frame') { frameRef.current?.contentWindow?.postMessage({ type: VISUAL_MESSAGE_PREFIX + 'render', html }, '*'); return; }
+      if (Reflect.get(data, 'id') !== id) return;
       if (type === VISUAL_MESSAGE_PREFIX + 'ready') sendTheme();
+      if (type === VISUAL_MESSAGE_PREFIX + 'size') { const next = visualFrameHeight(Reflect.get(data, 'height')); if (next) setHeight(next); }
     };
     window.addEventListener('message', receive);
     const observer = new MutationObserver(sendTheme);
     observer.observe(window.document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'style'] });
     sendTheme();
     return () => { window.removeEventListener('message', receive); observer.disconnect(); };
-  }, [id]);
+  }, [id, html]);
   return <div {...stylex.props(styles.code)}><div {...stylex.props(styles.codeHeader)}><Button size="compact" aria-label={isSource ? 'Show visual preview' : 'Show visual source'} onClick={() => setSource(!isSource)}><Code2 size={16} aria-hidden="true" />{isSource ? 'Preview' : 'Source'}</Button><CopyButton text={source} notify={notify} /></div>
-    <div hidden={isSource}><iframe ref={frameRef} title="HTML visual" sandbox="allow-scripts" referrerPolicy="no-referrer" srcDoc={srcDoc} {...stylex.props(styles.visual)} /></div>
+    <div hidden={isSource}><iframe key={html} ref={frameRef} title="HTML visual" sandbox="allow-scripts" referrerPolicy="no-referrer" src={VISUAL_FRAME_URL} {...stylex.props(styles.visual)} style={height ? { height } : undefined} /></div>
     {isSource && <pre role="region" aria-label="Visual source" tabIndex={0} {...stylex.props(styles.previewSource)}>{source}</pre>}
   </div>;
 }

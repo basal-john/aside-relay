@@ -15,6 +15,20 @@ const mutations = [
     before: 'return GENERIC_ERROR_MESSAGE;', after: 'return message ?? GENERIC_ERROR_MESSAGE;' },
   { name: 'draft action on a preview card', file: 'web/src/drafts.ts', test: 'drafts',
     before: "action: language.endsWith('-draft') ? 'Post' : undefined", after: "action: 'Post'" },
+  { name: 'compass open state leaks into the next day', file: 'web/src/compass.ts', test: 'compass',
+    before: 'saved.day === localDayKey(now) && ', after: '' },
+  { name: 'work away default outlives its window', file: 'web/src/workAway.ts', test: 'work-away',
+    before: 'window.from <= day && day < window.until', after: 'window.from <= day' },
+  { name: 'drawer shows work chats on Personal', file: 'web/src/sessionScope.ts', test: 'session-scope',
+    before: "if (scope === 'personal') return kind !== 'work';", after: "if (scope === 'personal') return true;" },
+  { name: 'drawer shows work chats while away', file: 'web/src/sessionScope.ts', test: 'session-scope',
+    before: "if (workAway && kind === 'work') return false;", after: '' },
+  { name: 'colleague outranks family', file: 'web/src/sessionScope.ts', test: 'session-scope',
+    before: "  if (re.personalPeople.test(text)) return 'personal';\n  if (re.workPeople.test(text)) return 'work';", after: "  if (re.workPeople.test(text)) return 'work';\n  if (re.personalPeople.test(text)) return 'personal';" },
+  { name: 'classifier reads injected agent notices', file: 'web/src/sessionScope.ts', test: 'session-scope',
+    before: '${userWords(session.lastPrompt)}', after: "${session.lastPrompt ?? ''}" },
+  { name: 'drawer hides chats without saying so', file: 'web/src/sessionScope.ts', test: 'session-scope',
+    before: 'if (!kinds.length) return undefined;', after: 'return undefined;' },
 ];
 
 function run(test) {
@@ -26,6 +40,7 @@ function run(test) {
 try {
   await cp(path.join(root, 'web/src'), path.join(temporary, 'web/src'), { recursive: true });
   await cp(path.join(root, 'tests/unit'), path.join(temporary, 'tests/unit'), { recursive: true });
+  await cp(path.join(root, 'tests/fixtures'), path.join(temporary, 'tests/fixtures'), { recursive: true });
   await cp(path.join(root, 'web/sw.js'), path.join(temporary, 'web/sw.js'));
   await writeFile(path.join(temporary, 'package.json'), '{"type":"module"}');
   await symlink(path.join(root, 'node_modules'), path.join(temporary, 'node_modules'), 'dir');

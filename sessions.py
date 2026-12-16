@@ -19,7 +19,7 @@ import stat
 import time
 from collections.abc import Awaitable, Callable
 from contextlib import nullcontext
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import AsyncIterator
 from urllib.parse import urlparse
@@ -587,11 +587,18 @@ async def native_session_previews(*, limit: int = 50, cursor: int = 0,
             "errored": "Task failed",
             "idle": "Idle",
         }.get(status, status.capitalize())
-        decorated.append({
+        entry = {
             **item,
             "statusLabel": status_label,
             "suspensionKind": suspension_kind,
-        })
+        }
+        if "lastPrompt" not in item and isinstance(item.get("latestRun"), dict):
+            entry["lastPrompt"] = _first_user_text(item["latestRun"])[:280]
+        activity_ns = session_activity_ns(item)
+        if activity_ns > 0:
+            entry["updatedAt"] = _iso(activity_ns)
+            entry["mtime"] = activity_ns / 1e9
+        decorated.append(entry)
     return {
         "items": decorated,
         "nextCursor": cursor + limit if len(items) == limit else None,
@@ -635,11 +642,46 @@ def _final_text(run: dict | None) -> str:
     return " ".join(_texts(run.get("finalAssistantMessage"))).strip()
 
 
+# Text Aside or another agent injects around the user's words. A run's userMessage is a list of
+# messages: system-message entries (agent peers listing other chats' titles, skill hints, agent
+# reports) come before the user's own message. Their words must never become the chat's prompt,
+# because the phone classifies chats as work or personal by it (web/src/sessionScope.ts).
+_INJECTED_BLOCKS = (
+    re.compile(r"\[/?PROMPT_INJECTION_DETECTED\]"),
+    re.compile(r"<aside_agent_message\b[^>]*>.*?(?:</aside_agent_message>|\Z)", re.S),
+    re.compile(r"<(system[_-]message|system-reminder)\b[^>]*>.*?(?:</\1>|\Z)", re.S),
+    re.compile(r"^[ \t]*Other agents working in this Project now\b[^\n]*(?:\n|\Z)(?:- [^\n]*(?:\n|\Z))*", re.M),
+    re.compile(r"^[ \t]*No other Aside agents are working in this Project now\.?[^\n]*\n?", re.M),
+    re.compile(r"^[ \t]*Relevant skill docs are available\b[^\n]*(?:\n|\Z)(?:- [^\n]*(?:\n|\Z))*", re.M),
+)
+
+
+def strip_injected(text: str) -> str:
+    """The user's own words: injected wrappers and the attachment preamble removed, whitespace folded."""
+    text = text or ""
+    for pattern in _INJECTED_BLOCKS:
+        text = pattern.sub("", text)
+    return _clean(text.lstrip())
+
+
 def _first_user_text(run: dict | None) -> str:
+    """The first thing the user typed in this run, without system or agent text.
+
+    A run that only carries injected messages (an agent report waking the chat) has no
+    user words and returns "".
+    """
     if not run:
         return ""
-    parts = _texts(run.get("userMessage"))
-    return parts[0] if parts else ""
+    message = run.get("userMessage")
+    entries = message if isinstance(message, list) else [message]
+    if any(isinstance(entry, dict) and "role" in entry for entry in entries):
+        entries = [entry.get("content") for entry in entries
+                   if isinstance(entry, dict) and entry.get("role") == "user"]
+    for entry in entries:
+        text = strip_injected(" ".join(_texts(entry)))
+        if text:
+            return text
+    return ""
 
 
 _status_cache: tuple[float, dict] = (0.0, {})
@@ -684,7 +726,7 @@ _index_generation = object()
 _index_epoch = 0
 _index_refresh: asyncio.Task | None = None
 _meta: dict[str, tuple[int, int, str, str]] = {}       # id -> (mtime_ns, size, title, preview)
-_activity: dict[str, tuple[int, int, int]] = {}  # File metadata invalidates cached message timestamps.
+_activity: dict[str, tuple[int, int, int, bool]] = {}  # File metadata invalidates cached message timestamps.
 _missing_transcripts: dict[str, float] = {}
 _MISSING_TRANSCRIPT_RECHECK_SEC = 600.0
 _RECENT_FOLDER_DAYS = 2
@@ -770,8 +812,9 @@ def _scan_index() -> list[tuple[int, str, int, Path | None]]:
                 if cached and cached[:2] == (st.st_mtime_ns, st.st_size):
                     activity_ns = cached[2]
                 else:
-                    activity_ns = _last_message_ns(file, st.st_size) or st.st_mtime_ns
-                    _activity[sid] = (st.st_mtime_ns, st.st_size, activity_ns)
+                    msg_ns = _last_message_ns(file, st.st_size)
+                    activity_ns = msg_ns or st.st_mtime_ns
+                    _activity[sid] = (st.st_mtime_ns, st.st_size, activity_ns, bool(msg_ns))
             except OSError:
                 continue
             rows.append((activity_ns, sid, st.st_size, path))
@@ -882,7 +925,7 @@ def note_session_activity() -> None:
 
 
 def _clean(t: str) -> str:
-    t = _ATT_BLOCK.sub("", t or "")
+    t = _ATT_BLOCK.sub("", (t or "").lstrip())
     return _WHITESPACE.sub(" ", t).strip()
 
 
@@ -943,7 +986,7 @@ def _hydrate(mtime: int, sid: str, size: int, d: Path | None) -> tuple[str, str]
     if d is not None:
         f = str(d / "messages.jsonl")
         try:
-            title = _clean(_head_user_text(f))[:120]
+            title = strip_injected(_head_user_text(f))[:120]
             preview = _clean(_tail_asst_text(f, size))[:280]
         except OSError:
             pass
@@ -969,13 +1012,83 @@ def _iso(mtime_ns: int) -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(mtime_ns / 1e9)) + "Z"
 
 
+iso_from_ns = _iso
+
+
 def _epoch_ns(iso: str | None) -> int:
-    if not iso:
+    if not isinstance(iso, str) or not iso:
+        return 0
+    text = iso.strip()
+    if not text:
         return 0
     try:
-        return int((time.mktime(time.strptime(iso[:19], "%Y-%m-%dT%H:%M:%S")) - time.timezone) * 1e9)
-    except Exception:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        if text.endswith(("Z", "z")):
+            try:
+                parsed = datetime.fromisoformat(text[:-1] + "+00:00")
+            except ValueError:
+                return 0
+        else:
+            return 0
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    else:
+        parsed = parsed.astimezone(timezone.utc)
+    epoch_ns = int(round(parsed.timestamp() * 1_000_000_000))
+    return epoch_ns if epoch_ns > 0 else 0
+
+
+def _timestamp_ns(value: object) -> int:
+    if isinstance(value, str):
+        return _epoch_ns(value)
+    if type(value) in (int, float) and math.isfinite(value) and value > 0:
+        if value >= 1e17:
+            return int(value)
+        if value >= 1e14:
+            return int(value * 1_000)
+        if value >= 1e11:
+            return int(value * 1_000_000)
+        return int(round(value * 1_000_000_000))
+    return 0
+
+
+def _latest_run_activity_ns(run: object) -> int:
+    if not isinstance(run, dict):
         return 0
+    candidates = [
+        _timestamp_ns(run.get("finishedAt")),
+        _timestamp_ns(run.get("abortedAt")),
+        _timestamp_ns(run.get("lastMessageTimestamp")),
+        _timestamp_ns(run.get("startedAt")),
+    ]
+    for key in ("finalAssistantMessage", "userMessage"):
+        message = run.get(key)
+        if isinstance(message, dict):
+            candidates.append(_timestamp_ns(message.get("timestamp")))
+    return max(candidates, default=0)
+
+
+def session_activity_ns(item: dict) -> int:
+    """Return the last real conversation activity timestamp in nanoseconds.
+
+    Aside bumps `sessions.updated_at` on non-conversational events such as
+    closed-tab system notices or metadata edits. Prefer the latest run's
+    timestamps for settled sessions and `createdAt` for untouched empty
+    sessions, while letting actively running sessions advance with `updatedAt`.
+    """
+    if not isinstance(item, dict):
+        return 0
+    run_ns = _latest_run_activity_ns(item.get("latestRun"))
+    created_ns = _timestamp_ns(item.get("createdAt"))
+    updated_ns = _timestamp_ns(item.get("updatedAt"))
+    if item.get("status") == "running":
+        return max(run_ns, updated_ns, created_ns)
+    if run_ns:
+        return run_ns
+    if created_ns:
+        return created_ns
+    return updated_ns
 
 
 async def list_sessions(client: httpx.AsyncClient, *, limit: int = 30,
@@ -1020,15 +1133,29 @@ async def _fetch_live(search_query: str | None = None) -> tuple[object, dict[str
 
 
 async def _list_sessions(index, all_live, live, limit: int, cursor: str | None, q: str | None) -> dict:
-    rows = [row for row in index if row[1] in live]
+    rows = []
+    for disk_ns, sid, size, d in index:
+        s = live.get(sid)
+        if s is None:
+            continue
+        live_ns = session_activity_ns(s) if s.get("status") == "running" else _latest_run_activity_ns(s.get("latestRun"))
+        cached_activity = _activity.get(sid)
+        has_msg_ts = cached_activity[3] if cached_activity and len(cached_activity) > 3 else True
+        if live_ns:
+            effective_ns = max(disk_ns, live_ns) if has_msg_ts else live_ns
+        else:
+            effective_ns = disk_ns
+        rows.append((effective_ns, sid, size, d))
     pins = {session_id for session_id, item in all_live.items() if item.get("pinned")}
 
     def sort_key(row):
         return (0 if row[1] in pins else 1, -row[0], row[1])
 
-    # 방금 시작해 messages.jsonl 이 아직 없는 세션은 디스크에 안 보인다 → recents 로 메운다.
+    # Bayside sessions and newly started chats have no messages.jsonl on disk; derive their
+    # activity timestamp from latestRun/createdAt rather than raw updatedAt so background notices
+    # or metadata touches do not pull older chats into Today.
     known = {r[1] for r in rows}
-    rows.extend((_epoch_ns(s.get("updatedAt")), sid, 0, None)
+    rows.extend((session_activity_ns(s), sid, 0, None)
                 for sid, s in live.items() if sid not in known and not s.get("ephemeral"))
     rows.sort(key=sort_key)
 
@@ -1076,7 +1203,7 @@ async def _list_sessions(index, all_live, live, limit: int, cursor: str | None, 
             "updatedAt": _iso(mtime),
             "mtime": mtime / 1e9,
             "preview": (_final_text(run)[:280] if run else "") or preview,
-            "lastPrompt": _first_user_text(run)[:280] if run else title,
+            "lastPrompt": (_first_user_text(run) if run else "")[:280] or title,
             "cost": (usage.get("cost") or {}).get("total"),
             "tokens": usage.get("totalTokens"),
             "bytes": size,

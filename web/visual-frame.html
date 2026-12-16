@@ -1,0 +1,21 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>HTML visual</title></head><body><script>
+// Host page for ```visual blocks. The relay loads it from its own origin because
+// WKWebView hosts (the native iPhone app) cancel about:srcdoc subframe navigations,
+// which left every srcdoc visual blank. The bridge serves this file with
+// `Content-Security-Policy: sandbox allow-scripts`, so it always runs in an opaque
+// origin even if opened directly. It renders exactly one document, sent by its parent.
+(() => {
+  if (parent === window) return;
+  const prefix = 'aside.visual.';
+  addEventListener('message', function render(event) {
+    const data = event.data;
+    if (event.source !== parent || !data || data.type !== prefix + 'render' || typeof data.html !== 'string') return;
+    removeEventListener('message', render);
+    document.open();
+    document.write(data.html);
+    document.close();
+  });
+  parent.postMessage({ type: prefix + 'frame' }, '*');
+})();
+</script></body></html>
