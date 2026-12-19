@@ -160,6 +160,8 @@ MCP_KEEPALIVE_SEC = int(_env("ASIDE_RELAY_MCP_KEEPALIVE", "1500"))
 MCP_CALL_TIMEOUT = float(_env("ASIDE_RELAY_MCP_TIMEOUT", "125"))
 # Cloudflare Free/Pro drops idle WebSockets after 100 s. Ping every 20 s.
 WS_HEARTBEAT_SEC = 20
+# Allow slow/lossy mobile links time to drain burst WebSocket frames before dropping.
+WS_SEND_TIMEOUT_SEC = max(1.0, float(_env("ASIDE_RELAY_WS_SEND_TIMEOUT", "20")))
 TAB_CACHE_TTL = 5.0
 SHOT_CACHE_TTL = float(_env("ASIDE_RELAY_SHOT_TTL", "60"))
 # how long to watch for the new session directory after spawning `aside exec`

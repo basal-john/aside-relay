@@ -344,6 +344,95 @@ class HubStreamTests(support.IsolatedBackendTest):
         self.assertNotIn(SESSION_ID, hub._tasks)
         self.assertTrue(cancelled.is_set())
 
+    async def test_broadcast_respects_ws_send_timeout_and_delivers_concurrently(self):
+        hub = server.Hub()
+        healthy = FakeSocket()
+        healthy_received = asyncio.Event()
+        release_slow = asyncio.Event()
+        slow = FakeSocket()
+
+        async def healthy_send(value):
+            healthy.payloads.append(json.loads(value))
+            healthy_received.set()
+
+        async def slow_send(value):
+            await release_slow.wait()
+            slow.payloads.append(json.loads(value))
+
+        healthy.send_text = healthy_send
+        slow.send_text = slow_send
+        hub._subs[SESSION_ID] = {healthy, slow}
+
+        payload = {"op": "msg", "sessionId": SESSION_ID, "message": {"seq": 1}}
+        with patch.object(server.config, "WS_SEND_TIMEOUT_SEC", 0.25):
+            broadcast_task = asyncio.create_task(hub.broadcast(SESSION_ID, payload))
+            # Healthy sibling receives immediately even while slow socket is still draining.
+            await asyncio.wait_for(healthy_received.wait(), timeout=0.05)
+            await asyncio.sleep(0.06)
+            release_slow.set()
+            await broadcast_task
+
+        self.assertEqual(healthy.payloads, [payload])
+        self.assertEqual(slow.payloads, [payload])
+        self.assertEqual(hub._subs[SESSION_ID], {healthy, slow})
+
+        # A socket that stalls past WS_SEND_TIMEOUT_SEC is evicted without dropping healthy peers.
+        stalled = FakeSocket()
+
+        async def stalled_send(_value):
+            await asyncio.Event().wait()
+
+        stalled.send_text = stalled_send
+        hub._subs[SESSION_ID] = {healthy, stalled}
+        payload_two = {"op": "msg", "sessionId": SESSION_ID, "message": {"seq": 2}}
+        with patch.object(server.config, "WS_SEND_TIMEOUT_SEC", 0.05):
+            await hub.broadcast(SESSION_ID, payload_two)
+
+        self.assertEqual(healthy.payloads, [payload, payload_two])
+        self.assertEqual(hub._subs[SESSION_ID], {healthy})
+
+    async def test_subscribe_replay_uses_ws_send_timeout_config(self):
+        hub = server.Hub()
+        slow = FakeSocket()
+        stalled = FakeSocket()
+        replay_message = {"role": "assistant", "seq": 1, "ts": 1, "blocks": [{"type": "text", "text": "hi"}]}
+        stop_pump = asyncio.Event()
+
+        async def running_pump():
+            await stop_pump.wait()
+
+        async def slow_send(value):
+            await asyncio.sleep(0.05)
+            slow.payloads.append(json.loads(value))
+
+        async def stalled_send(_value):
+            await asyncio.Event().wait()
+
+        slow.send_text = slow_send
+        stalled.send_text = stalled_send
+        pump_task = asyncio.create_task(running_pump())
+        hub._tasks[SESSION_ID] = pump_task
+
+        try:
+            with patch("server.sessions.load_messages", new=AsyncMock(return_value=([replay_message], 10))), \
+                    patch.object(server.config, "WS_SEND_TIMEOUT_SEC", 0.25):
+                await hub.subscribe(slow, SESSION_ID, 0, 0)
+
+            self.assertEqual(len(slow.payloads), 1)
+            self.assertEqual(slow.payloads[0]["message"], replay_message)
+            self.assertIn(slow, hub._subs[SESSION_ID])
+
+            with patch("server.sessions.load_messages", new=AsyncMock(return_value=([replay_message], 10))), \
+                    patch.object(server.config, "WS_SEND_TIMEOUT_SEC", 0.03):
+                await hub.subscribe(stalled, SESSION_ID, 0, 0)
+
+            self.assertNotIn(stalled, hub._subs[SESSION_ID])
+            self.assertIn(slow, hub._subs[SESSION_ID])
+        finally:
+            hub.unsubscribe(slow)
+            stop_pump.set()
+            await asyncio.gather(pump_task, return_exceptions=True)
+
 
 class ChatListActivityTests(support.IsolatedBackendTest):
     def setUp(self):

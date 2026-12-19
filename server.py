@@ -1223,7 +1223,7 @@ class Hub:
                             continue
                         await asyncio.wait_for(ws.send_text(json.dumps({
                             "op": "msg", "sessionId": session_id, "message": message,
-                        }, ensure_ascii=False)), timeout=5)
+                        }, ensure_ascii=False)), timeout=config.WS_SEND_TIMEOUT_SEC)
                         if ws in subs:
                             watermarks[ws] = message["seq"]
                 except Exception:
@@ -1257,26 +1257,38 @@ class Hub:
                 self._last_seq.pop(sid, None)
 
     async def broadcast(self, session_id: str, payload: dict) -> None:
-        dead = []
         message = payload.get("message") if payload.get("op") == "msg" else None
         seq = message.get("seq") if isinstance(message, dict) else None
         has_seq = type(seq) is int
+        raw = json.dumps(payload, ensure_ascii=False)
         lock = self._subscription_locks.setdefault(session_id, asyncio.Lock())
         async with lock:
             subs = self._subs.get(session_id)
             if not subs:
                 return
             watermarks = self._last_seq.get(session_id, {})
-            for ws in list(subs):
-                if ws not in subs or (has_seq and watermarks.get(ws, -1) >= seq):
-                    continue
+            targets = [
+                ws for ws in list(subs)
+                if ws in subs and not (has_seq and watermarks.get(ws, -1) >= seq)
+            ]
+            if not targets:
+                return
+
+            async def _deliver(ws: WebSocket) -> WebSocket | None:
                 try:
-                    await asyncio.wait_for(ws.send_text(json.dumps(payload, ensure_ascii=False)), timeout=5)
+                    await asyncio.wait_for(ws.send_text(raw), timeout=config.WS_SEND_TIMEOUT_SEC)
                 except Exception:
-                    dead.append(ws)
-                else:
-                    if has_seq and ws in subs:
-                        watermarks[ws] = seq
+                    return ws
+                if has_seq and ws in subs:
+                    watermarks[ws] = seq
+                return None
+
+            if len(targets) == 1:
+                failed = await _deliver(targets[0])
+                dead = [failed] if failed is not None else []
+            else:
+                results = await asyncio.gather(*(_deliver(ws) for ws in targets))
+                dead = [ws for ws in results if ws is not None]
             for ws in dead:
                 self.unsubscribe(ws)
 

@@ -46,7 +46,7 @@ const latestMessage = { index: 'LAST', align: 'end' } as const;
 const SWIPE_AXIS_THRESHOLD = 10;
 const DRAWER_SWIPE_DISTANCE = 48;
 const HORIZONTAL_GESTURE_RATIO = 1.25;
-const OFFLINE_BANNER_DELAY_MS = 2_000;
+const OFFLINE_BANNER_DELAY_MS = 6_000;
 function DesktopStarterCards({ sessions, onChoose }: { sessions: ChatSession[]; onChoose: (card: StarterCard) => void }) {
   const [scheduled, setScheduled] = useState(scheduledSet);
   useEffect(() => {
@@ -122,8 +122,29 @@ export function App() {
   const isDisconnected = chat.isReady && !chat.isConnected && !chat.authError;
   useEffect(() => {
     if (!isDisconnected) { setOffline(false); return; }
-    const timer = window.setTimeout(() => setOffline(true), OFFLINE_BANNER_DELAY_MS);
-    return () => window.clearTimeout(timer);
+    let timer: number | undefined;
+    const startTimer = () => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => { timer = undefined; setOffline(true); }, OFFLINE_BANNER_DELAY_MS);
+    };
+    const syncVisibility = () => {
+      if (document.visibilityState === 'hidden') {
+        window.clearTimeout(timer);
+        timer = undefined;
+        setOffline(false);
+        return;
+      }
+      if (timer === undefined) startTimer();
+    };
+    if (document.visibilityState !== 'hidden') startTimer();
+    else setOffline(false);
+    document.addEventListener('visibilitychange', syncVisibility);
+    window.addEventListener('pageshow', syncVisibility);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', syncVisibility);
+      window.removeEventListener('pageshow', syncVisibility);
+    };
   }, [isDisconnected]); const [revision, setRevision] = useState(0);
   const [isKeyboardOpen, setKeyboardOpen] = useState(false);
   const [localToasts, setLocalToasts] = useState<Toast[]>([]);

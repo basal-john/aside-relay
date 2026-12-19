@@ -4,7 +4,16 @@ import { hasLiveActivity, isStoppedReason, parseLiveTodos, parseLiveTools } from
 import { formatRequestError } from "./errors"
 import { useAutoRefresh } from "./useAutoRefresh"
 import { SESSION_CHANGE_EVENT } from "./ui"
-import { SOCKET_PROBE_TIMEOUT_MS, SOCKET_WATCHDOG_INTERVAL_MS, isSocketSilent } from "./socketWatchdog"
+import {
+  SOCKET_CONNECT_TIMEOUT_MS,
+  SOCKET_PROBE_TIMEOUT_MS,
+  SOCKET_STABLE_OPEN_MS,
+  SOCKET_WATCHDOG_INTERVAL_MS,
+  getReconnectDelayMs,
+  isSocketSilent,
+  shouldResetConnectingSocket,
+  shouldStartSocketProbe,
+} from "./socketWatchdog"
 import {
   isRecord,
   parseChatMessage,
@@ -281,6 +290,16 @@ export const useChat = (): UseChat => {
   const reconnectAttemptsRef = useRef(0)
   const lastSocketMessageAtRef = useRef(0)
   const socketProbeTimerRef = useRef<number | undefined>(undefined)
+  const socketProbeSentAtRef = useRef<number | undefined>(undefined)
+  const lastProbeAnsweredAtRef = useRef<number | undefined>(undefined)
+  const socketConnectTimerRef = useRef<number | undefined>(undefined)
+  const socketStableTimerRef = useRef<number | undefined>(undefined)
+  const socketCreatedAtRef = useRef(0)
+  const socketWasHiddenRef = useRef(false)
+  const authRefreshControllerRef = useRef<AbortController | undefined>(undefined)
+  const authRefreshStartedAtRef = useRef(0)
+  const authRefreshWasHiddenRef = useRef(false)
+  const openingGenerationRef = useRef<number | undefined>(undefined)
   const hasRefreshedSocketAuthRef = useRef(false)
   const tokenSaveRevisionRef = useRef(0)
   const sessionIdRef = useRef<string | undefined>(undefined)
@@ -640,6 +659,7 @@ export const useChat = (): UseChat => {
         setStoppedSessionId(undefined)
       }
       const generation = ++openGenerationRef.current
+      openingGenerationRef.current = generation
       retireLiveAssistant()
       sessionIdRef.current = selectedSessionId
       setSessionId(selectedSessionId)
@@ -675,6 +695,9 @@ export const useChat = (): UseChat => {
         }
         return false
       } finally {
+        if (openingGenerationRef.current === generation) {
+          openingGenerationRef.current = undefined
+        }
         if (generation === openGenerationRef.current && !isUnmountedRef.current) {
           setIsOpening(false)
         }
@@ -1061,35 +1084,88 @@ export const useChat = (): UseChat => {
     ],
   )
 
+  const clearSocketProbe = useCallback(() => {
+    window.clearTimeout(socketProbeTimerRef.current)
+    socketProbeTimerRef.current = undefined
+    socketProbeSentAtRef.current = undefined
+  }, [])
+
+  const clearSocketLifecycleTimers = useCallback(() => {
+    clearSocketProbe()
+    window.clearTimeout(socketConnectTimerRef.current)
+    socketConnectTimerRef.current = undefined
+    window.clearTimeout(socketStableTimerRef.current)
+    socketStableTimerRef.current = undefined
+  }, [clearSocketProbe])
+
+  /** Replaces a socket that stopped delivering messages, through the normal close and reconnect path. */
+  const dropSilentSocket = useCallback((socket: WebSocket) => {
+    if (socketRef.current !== socket) return
+    clearSocketLifecycleTimers()
+    const handleClose = socket.onclose
+    socket.onopen = null
+    socket.onclose = null
+    socket.onmessage = null
+    socket.close(4000, "No heartbeat")
+    handleClose?.call(socket, new CloseEvent("close", { code: 4000 }))
+  }, [clearSocketLifecycleTimers])
+
   const connectSocket = useCallback(() => {
     if (isUnmountedRef.current) return
     const current = socketRef.current
     if (current?.readyState === WebSocket.OPEN || current?.readyState === WebSocket.CONNECTING) return
+    window.clearTimeout(reconnectTimerRef.current)
+    reconnectTimerRef.current = undefined
+    clearSocketLifecycleTimers()
+    lastProbeAnsweredAtRef.current = undefined
     const protocol = location.protocol === "https:" ? "wss:" : "ws:"
     const socket = new WebSocket(`${protocol}//${location.host}/ws`)
     let didOpen = false
     socketRef.current = socket
+    socketCreatedAtRef.current = Date.now()
+    socketWasHiddenRef.current = document.visibilityState === "hidden"
+    socketConnectTimerRef.current = window.setTimeout(() => {
+      socketConnectTimerRef.current = undefined
+      if (socketRef.current === socket && socket.readyState === WebSocket.CONNECTING) {
+        dropSilentSocket(socket)
+      }
+    }, SOCKET_CONNECT_TIMEOUT_MS)
     socket.onopen = () => {
       if (socketRef.current !== socket) return
       didOpen = true
+      window.clearTimeout(socketConnectTimerRef.current)
+      socketConnectTimerRef.current = undefined
+      socketWasHiddenRef.current = false
       lastSocketMessageAtRef.current = Date.now()
       hasRefreshedSocketAuthRef.current = false
-      reconnectAttemptsRef.current = 0
+      window.clearTimeout(socketStableTimerRef.current)
+      socketStableTimerRef.current = window.setTimeout(() => {
+        socketStableTimerRef.current = undefined
+        if (socketRef.current === socket) reconnectAttemptsRef.current = 0
+      }, SOCKET_STABLE_OPEN_MS)
       setIsConnected(true)
       const selectedSessionId = sessionIdRef.current
       if (selectedSessionId) {
         const generation = openGenerationRef.current
-        refreshOrSubscribe(selectedSessionId, generation)
+        if (openingGenerationRef.current !== generation) {
+          refreshOrSubscribe(selectedSessionId, generation)
+        }
       }
     }
     socket.onmessage = (event: MessageEvent<string>) => {
       if (socketRef.current !== socket) return
-      lastSocketMessageAtRef.current = Date.now()
+      const now = Date.now()
+      lastSocketMessageAtRef.current = now
+      if (socketProbeTimerRef.current !== undefined) {
+        lastProbeAnsweredAtRef.current = now
+        clearSocketProbe()
+      }
       handleSocketMessage(event)
     }
     socket.onerror = () => undefined
     socket.onclose = (event) => {
       if (socketRef.current !== socket || isUnmountedRef.current) return
+      clearSocketLifecycleTimers()
       socketRef.current = undefined
       activeRunIdsRef.current.clear()
       setIsConnected(false)
@@ -1103,13 +1179,23 @@ export const useChat = (): UseChat => {
         return
       }
       if (
-        (!didOpen || event.code === 4401) &&
+        ((!didOpen && event.code !== 4000) || event.code === 4401) &&
         closedWithToken &&
         !hasRefreshedSocketAuthRef.current
       ) {
-        void authenticateToken(closedWithToken, AbortSignal.timeout(FOLLOWUP_REQUEST_TIMEOUT_MS)).then(async (response) => {
+        const controller = new AbortController()
+        authRefreshControllerRef.current?.abort()
+        authRefreshControllerRef.current = controller
+        authRefreshStartedAtRef.current = Date.now()
+        authRefreshWasHiddenRef.current = document.visibilityState === "hidden"
+        void authenticateToken(
+          closedWithToken,
+          AbortSignal.any([controller.signal, AbortSignal.timeout(SOCKET_CONNECT_TIMEOUT_MS)]),
+        ).then(async (response) => {
+          if (authRefreshControllerRef.current === controller) authRefreshControllerRef.current = undefined
           if (
             isUnmountedRef.current ||
+            controller.signal.aborted ||
             closedWithToken !== tokenRef.current ||
             tokenSaveRevision !== tokenSaveRevisionRef.current
           ) return
@@ -1123,7 +1209,11 @@ export const useChat = (): UseChat => {
             return
           }
           scheduleReconnect()
-        }).catch(scheduleReconnect)
+        }).catch(() => {
+          if (authRefreshControllerRef.current === controller) authRefreshControllerRef.current = undefined
+          if (controller.signal.aborted) return
+          scheduleReconnect()
+        })
         return
       }
       scheduleReconnect()
@@ -1135,57 +1225,120 @@ export const useChat = (): UseChat => {
           closedWithToken !== tokenRef.current ||
           tokenSaveRevision !== tokenSaveRevisionRef.current
         ) return
-        const delay = Math.min(20_000, 1_000 * 2 ** reconnectAttemptsRef.current++)
+        const delay = getReconnectDelayMs(reconnectAttemptsRef.current++, didOpen)
         reconnectTimerRef.current = window.setTimeout(() => {
           reconnectTimerRef.current = undefined
           connectSocket()
         }, delay)
       }
     }
-  }, [handleSocketMessage, recoverPendingRequest, refreshOrSubscribe])
-
-  /** Replaces a socket that stopped delivering messages, through the normal close and reconnect path. */
-  const dropSilentSocket = useCallback((socket: WebSocket) => {
-    if (socketRef.current !== socket) return
-    const handleClose = socket.onclose
-    socket.onclose = null
-    socket.onmessage = null
-    socket.close(4000, "No heartbeat")
-    handleClose?.call(socket, new CloseEvent("close", { code: 4000 }))
-  }, [])
+  }, [clearSocketLifecycleTimers, clearSocketProbe, dropSilentSocket, handleSocketMessage, recoverPendingRequest, refreshOrSubscribe])
 
   useEffect(() => {
     let lastTickAt = Date.now()
     const watchdog = window.setInterval(() => {
       const now = Date.now()
+      const visible = document.visibilityState === "visible"
+      if (!visible) return
       const socket = socketRef.current
-      const silent = socket?.readyState === WebSocket.OPEN && isSocketSilent({
-        lastMessageAt: lastSocketMessageAtRef.current,
-        lastTickAt,
-        now,
-        visible: document.visibilityState === "visible",
-      })
+      const silent = socket?.readyState === WebSocket.OPEN &&
+        socketProbeTimerRef.current === undefined &&
+        isSocketSilent({
+          lastMessageAt: lastSocketMessageAtRef.current,
+          lastTickAt,
+          now,
+          visible,
+        })
       lastTickAt = now
       if (silent && socket) dropSilentSocket(socket)
     }, SOCKET_WATCHDOG_INTERVAL_MS)
 
-    const probe = () => {
-      if (document.visibilityState !== "visible" || isUnmountedRef.current) return
+    const probe = (event: Event) => {
+      if (isUnmountedRef.current) return
+      if (document.visibilityState !== "visible") {
+        if (socketRef.current?.readyState === WebSocket.CONNECTING) {
+          socketWasHiddenRef.current = true
+        }
+        if (authRefreshControllerRef.current) {
+          authRefreshWasHiddenRef.current = true
+        }
+        return
+      }
+      const now = Date.now()
+      const isOnlineEvent = event.type === "online"
       const socket = socketRef.current
       if (!socket) {
-        if (reconnectTimerRef.current === undefined) return
-        window.clearTimeout(reconnectTimerRef.current)
-        reconnectTimerRef.current = undefined
-        reconnectAttemptsRef.current = 0
-        connectSocket()
+        if (reconnectTimerRef.current !== undefined) {
+          window.clearTimeout(reconnectTimerRef.current)
+          reconnectTimerRef.current = undefined
+          reconnectAttemptsRef.current = 0
+          connectSocket()
+          return
+        }
+        const authController = authRefreshControllerRef.current
+        if (
+          authController &&
+          shouldResetConnectingSocket({
+            createdAt: authRefreshStartedAtRef.current,
+            wasHidden: authRefreshWasHiddenRef.current,
+            now,
+            isOnlineEvent,
+          })
+        ) {
+          authRefreshControllerRef.current = undefined
+          authController.abort()
+          reconnectAttemptsRef.current = 0
+          connectSocket()
+        }
+        return
+      }
+      if (socket.readyState === WebSocket.CONNECTING) {
+        if (
+          shouldResetConnectingSocket({
+            createdAt: socketCreatedAtRef.current,
+            wasHidden: socketWasHiddenRef.current,
+            now,
+            isOnlineEvent,
+          })
+        ) {
+          clearSocketLifecycleTimers()
+          socket.onopen = null
+          socket.onclose = null
+          socket.onmessage = null
+          socket.close()
+          socketRef.current = undefined
+          reconnectAttemptsRef.current = 0
+          connectSocket()
+        }
         return
       }
       if (socket.readyState !== WebSocket.OPEN) return
-      const sentAt = Date.now()
-      socket.send(JSON.stringify({ op: "ping" }))
+      if (
+        !shouldStartSocketProbe({
+          hasPendingProbe: socketProbeTimerRef.current !== undefined,
+          pendingProbeSentAt: socketProbeSentAtRef.current,
+          lastProbeAnsweredAt: lastProbeAnsweredAtRef.current,
+          now,
+          isOnlineEvent,
+        })
+      ) {
+        return
+      }
+      const sentAt = now
+      try {
+        socket.send(JSON.stringify({ op: "ping" }))
+      } catch {
+        dropSilentSocket(socket)
+        return
+      }
       window.clearTimeout(socketProbeTimerRef.current)
+      socketProbeSentAtRef.current = sentAt
       socketProbeTimerRef.current = window.setTimeout(() => {
-        if (lastSocketMessageAtRef.current < sentAt) dropSilentSocket(socket)
+        socketProbeTimerRef.current = undefined
+        socketProbeSentAtRef.current = undefined
+        if (socketRef.current === socket && lastSocketMessageAtRef.current < sentAt) {
+          dropSilentSocket(socket)
+        }
       }, SOCKET_PROBE_TIMEOUT_MS)
     }
 
@@ -1194,12 +1347,12 @@ export const useChat = (): UseChat => {
     window.addEventListener("pageshow", probe)
     return () => {
       window.clearInterval(watchdog)
-      window.clearTimeout(socketProbeTimerRef.current)
+      clearSocketProbe()
       document.removeEventListener("visibilitychange", probe)
       window.removeEventListener("online", probe)
       window.removeEventListener("pageshow", probe)
     }
-  }, [connectSocket, dropSilentSocket])
+  }, [clearSocketLifecycleTimers, clearSocketProbe, connectSocket, dropSilentSocket])
 
   const send = useCallback(
     async (prompt: string, attachments: UploadAttachment[] = [], model?: ModelConfig, options?: RunOptions) => {
@@ -1455,6 +1608,12 @@ export const useChat = (): UseChat => {
         hasRefreshedSocketAuthRef.current = false
         storeToken(normalized)
         setAuthError(undefined)
+        authRefreshControllerRef.current?.abort()
+        authRefreshControllerRef.current = undefined
+        window.clearTimeout(reconnectTimerRef.current)
+        reconnectTimerRef.current = undefined
+        clearSocketLifecycleTimers()
+        reconnectAttemptsRef.current = 0
         socketRef.current?.close()
         socketRef.current = undefined
         connectSocket()
@@ -1469,7 +1628,7 @@ export const useChat = (): UseChat => {
         return false
       }
     },
-    [connectSocket, loadSessionPage, pushToast, restoreSavedSession, storeToken],
+    [clearSocketLifecycleTimers, connectSocket, loadSessionPage, pushToast, restoreSavedSession, storeToken],
   )
 
   const deleteSession = useCallback(
@@ -1651,22 +1810,26 @@ export const useChat = (): UseChat => {
       tokenRef.current = accessToken
       storeToken(accessToken)
       if (isUnmountedRef.current) return
-      await restoreSavedSession(loadSessionPage("reset"))
       connectSocket()
+      await restoreSavedSession(loadSessionPage("reset"))
       if (!isUnmountedRef.current) setIsReady(true)
     }
     void boot()
     return () => {
       isUnmountedRef.current = true
       queueRequestRef.current?.abort()
+      authRefreshControllerRef.current?.abort()
+      authRefreshControllerRef.current = undefined
       window.clearTimeout(reconnectTimerRef.current)
+      reconnectTimerRef.current = undefined
+      clearSocketLifecycleTimers()
       const socket = socketRef.current
       socketRef.current = undefined
       socket?.close()
       pendingRequestsRef.current.forEach((pending) => pending.resolve(false))
       pendingRequestsRef.current.clear()
     }
-  }, [connectSocket, loadSessionPage, restoreSavedSession, storeToken])
+  }, [clearSocketLifecycleTimers, connectSocket, loadSessionPage, restoreSavedSession, storeToken])
 
   useEffect(() => {
     window.addEventListener("pagehide", releaseQueueEdit)

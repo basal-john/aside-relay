@@ -2,7 +2,7 @@ const SHELL_CACHE = 'aside-relay-shell-v1';
 const ASSET_CACHE = 'aside-relay-assets-v1';
 const SHELL_URLS = ['/', '/manifest.webmanifest', '/icons/icon-192.png', '/icons/icon-512.png', '/icons/apple-touch-icon.png', '/icons/mark.svg'];
 const MAX_ASSETS = 80;
-const NAVIGATION_TIMEOUT_MS = 4_000;
+const NAVIGATION_TIMEOUT_MS = 8_000;
 
 self.addEventListener('install', event => event.waitUntil((async () => {
   try { await (await self.caches.open(SHELL_CACHE)).addAll(SHELL_URLS); } catch { }
