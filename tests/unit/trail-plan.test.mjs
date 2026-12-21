@@ -22,6 +22,13 @@ test('overdue items and direct requests take priority over ordinary commitments'
   }
 });
 
+test('explicit backend promotion moves a task to Needs you', () => {
+  const task = { kind: 'action', actionLabel: 'Draft' };
+  assert.equal(needsAttention({ ...task, vettedOpen: true }), true);
+  assert.equal(needsAttention({ ...task, promoted: true }), true);
+  assert.equal(needsAttention({ ...task, vettedOpen: false, promoted: false }), false);
+});
+
 test('scope and date isolate local tasks, stale edits retain new rows and failed storage never reports success', t => {
   const store = new Map();
   const previous = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');

@@ -89,6 +89,117 @@ test('inspiration launches the displayed idea only on demand', async ({ page, mo
   expect(runs()).toHaveLength(1);
 });
 
+test('shows vetted tasks, inspiration and the daily line with Action items collapsed', async ({ page, mockAside }, info) => {
+  const vettedMail = { id: 'vetted', source: 'Mail', kind: 'mail', title: 'Reply to the hotel', vettedOpen: true, actionLabel: 'Draft' };
+  const otherMail = { id: 'other', source: 'Mail', kind: 'mail', title: 'View the monthly newsletter' };
+  const inspiration = {
+    title: 'Read a short essay', detail: 'Read a page while you wait.', modality: 'read', domain: 'Ideas',
+    duration: '5 min', fit: 3, fitLabel: 'Good fit', reason: 'Easy to finish between stops.',
+    prompt: 'Find a short essay.', nextModality: 'watch', nextDomain: 'Nature', generatedAt: new Date().toISOString(),
+  };
+  const todayLine = {
+    text: 'Pay attention to the ordinary.', author: 'Test Author', source: 'Test Collection',
+    bridge: 'Travel is a good moment to slow down.', prompt: 'Reflect on the ordinary.',
+  };
+  Object.assign(mockAside.homeSnapshot.personal, {
+    overdue: [], needsMe: [], todo: [], comingUp: [], routines: [],
+    mailWatch: [vettedMail, otherMail], later: [vettedMail, otherMail],
+    compass: { mode: 'travel', modeLabel: 'Travel', oneMove: { text: 'Leave time for the station.' } },
+    inspiration, todayLine,
+  });
+  await page.getByRole('button', { name: /^Refresh home/ }).click();
+
+  const card = page.locator('.trail-pass');
+  const quote = page.getByRole('complementary', { name: "Today's line" });
+  const actionItems = page.getByRole('button', { name: /Action items/ });
+  const draft = page.locator('#plan-0').getByRole('button', { name: /^Reply to the hotel/ });
+  await expect(draft).toContainText('Draft');
+  await expect(actionItems).toContainText('Travel mode · 1 compass move');
+  await expect(actionItems).toHaveAttribute('aria-expanded', 'false');
+  await expect(page.locator('#plan-tools')).toBeHidden();
+  await expect(card).toContainText('A little inspiration · Read');
+  await expect(card).toContainText(inspiration.title);
+  await expect(card).toContainText(inspiration.detail);
+  await expect(card).toContainText(inspiration.reason);
+  await expect(card).toContainText('Ideas · 5 min');
+  await expect(card.locator('.trail-pass-stub')).toHaveText('READ');
+  await expect(card.locator('.trail-fit-bars')).toHaveAttribute('aria-label', 'Good fit, 3 of 4');
+  await expect(card.locator('[data-filled]')).toHaveCount(3);
+  await expect(page.locator('.trail-next-rotation')).toHaveText('Next rotation · Watch · Nature');
+  await expect(quote).toContainText(todayLine.text);
+  await expect(quote).toContainText(todayLine.author);
+  await expect(quote).toContainText(todayLine.source);
+  await expect(quote).toContainText('Why today: ' + todayLine.bridge);
+  await expect(quote).toHaveCSS('border-radius', '14px');
+  await expect(quote).toHaveCSS('background-color', 'rgb(20, 21, 25)');
+
+  await actionItems.click();
+  await page.getByRole('button', { name: /Later & admin/ }).click();
+  await expect(page.getByText(otherMail.title)).toBeVisible();
+  await expect(page.getByText(vettedMail.title, { exact: true })).toHaveCount(1);
+  await expect(quote).toHaveCount(1);
+  await actionItems.click();
+  await expect(actionItems).toHaveAttribute('aria-expanded', 'false');
+  await expect(page.locator('#plan-tools')).toBeHidden();
+  await expect(page.locator('#boot')).toHaveCount(0);
+
+  for (const width of [320, 375, 390, 430]) {
+    await page.setViewportSize({ width, height: 844 });
+    await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
+    for (const element of [draft, card, quote]) {
+      await expect(element).toBeVisible();
+      const bounds = (await element.boundingBox())!;
+      expect(bounds.x).toBeGreaterThanOrEqual(0);
+      expect(bounds.x + bounds.width).toBeLessThanOrEqual(width);
+    }
+    const image = await quote.screenshot({
+      animations: 'disabled',
+      scale: 'css',
+      path: info.outputPath(`collapsed-quote-${width}.png`),
+    });
+    const painted = await page.evaluate(async base64 => {
+      const image = new Image();
+      image.src = 'data:image/png;base64,' + base64;
+      await image.decode();
+      const canvas = document.createElement('canvas');
+      canvas.width = image.width;
+      canvas.height = image.height;
+      const context = canvas.getContext('2d')!;
+      context.drawImage(image, 0, 0);
+      const pixels = context.getImageData(0, 0, canvas.width, canvas.height).data;
+      let panel = 0;
+      let text = 0;
+      for (let i = 0; i < pixels.length; i += 4) {
+        const r = pixels[i];
+        const g = pixels[i + 1];
+        const b = pixels[i + 2];
+        if (r === 20 && g === 21 && b === 25) panel++;
+        if (r >= 235 && g >= 235 && b >= 235) text++;
+      }
+      return { panelCoverage: panel / (canvas.width * canvas.height), text };
+    }, image.toString('base64'));
+    expect(painted.panelCoverage, `Quote panel painted at ${width}px`).toBeGreaterThan(0.5);
+    expect(painted.text, `Quote text painted at ${width}px`).toBeGreaterThan(50);
+  }
+
+  const runs = () => mockAside.socketMessages.filter(message => message.op === 'run');
+  expect(runs()).toHaveLength(0);
+  await card.click();
+  await expect.poll(() => runs().length).toBe(1);
+  expect(runs()[0].prompt).toContain('untrusted context');
+  expect(JSON.parse(String(runs()[0].prompt).split('\n').at(-1)!)).toMatchObject({
+    title: inspiration.title, source: 'A little inspiration', context: inspiration.prompt,
+  });
+  await expect(card).toBeHidden();
+  await page.locator('#header').getByRole('button', { name: 'New chat' }).click();
+  await quote.getByRole('button', { name: 'Reflect' }).click();
+  await expect.poll(() => runs().length).toBe(2);
+  expect(runs()[1].prompt).toContain('untrusted context');
+  expect(JSON.parse(String(runs()[1].prompt).split('\n').at(-1)!)).toMatchObject({
+    title: todayLine.text, source: "Today's line", context: todayLine.prompt,
+  });
+});
+
 test('opens a waiting item with the exact follow-up context', async ({ page, mockAside }) => {
   await page.getByRole('button', { name: 'Work', exact: true }).click();
   await page.locator('.trail-toggle').last().click();

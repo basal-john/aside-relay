@@ -26,6 +26,7 @@ os.environ.update({
     "ASIDE_RELAY_HOME_SNAPSHOT_FILE": str(TEST_ROOT / "state/home-snapshot.json"),
     "ASIDE_RELAY_HOME_DISMISSED_FILE": str(TEST_ROOT / "state/home-dismissed.json"),
     "ASIDE_RELAY_HOME_VETTING_FILE": str(TEST_ROOT / "state/home-vetting.json"),
+    "ASIDE_RELAY_HOME_PROACTIVE_FILE": str(TEST_ROOT / "state/home-proactive.json"),
     "ASIDE_RELAY_VERTEX_TOKEN_BIN": str(TEST_ROOT / "unavailable-vertex-token"),
     "ASIDE_RELAY_SLACK_SWEEP_FILE": str(TEST_ROOT / "state/slack-sweep-cache.json"),
     "ASIDE_RELAY_SLACK_LEDGER_FILE": str(TEST_ROOT / "state/slack-sweep/ledger.md"),

@@ -6,7 +6,7 @@ import type {
   HomeTodoItem,
   WorkNeedsYouItem,
 } from './homeState.ts';
-import { cleanDisplayText } from './homeState.ts';
+import { cleanDisplayText, isPromoted } from './homeState.ts';
 import { clientProfile } from './profile.ts';
 
 export type TravelLeg = {
@@ -323,6 +323,8 @@ export function buildPersonalHeroModel(options: {
   nowMs?: number;
 }): PersonalHeroModel {
   const nowMs = options.nowMs ?? Date.now();
+  const promotedIds = new Set(options.todayItems.filter(isPromoted).map(item => item.id));
+  const later = options.later.filter(item => !promotedIds.has(item.id));
   const seenLegIds = new Set<string>();
   const rawLegs: HomeTodoItem[] = [];
 
@@ -419,7 +421,7 @@ export function buildPersonalHeroModel(options: {
     });
 
     const nonTripComingUp = normalizedComingUp.filter(item => !legIdSet.has(item.id));
-    const remainingLater = options.later.filter(item => !promotedMailIds.has(item.id));
+    const remainingLater = later.filter(item => !promotedMailIds.has(item.id));
 
     return {
       mode: 'travel',
@@ -438,7 +440,7 @@ export function buildPersonalHeroModel(options: {
       mode: 'ordinary',
       todayItems: options.todayItems,
       comingUp: normalizedComingUp,
-      later: options.later,
+      later,
     };
   }
 
@@ -446,7 +448,7 @@ export function buildPersonalHeroModel(options: {
     mode: 'quiet',
     quote: options.quote,
     comingUp: normalizedComingUp,
-    later: options.later,
+    later,
   };
 }
 

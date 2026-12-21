@@ -35,6 +35,7 @@ import re
 import shutil
 import signal
 import sqlite3
+import stat
 import subprocess
 import sys
 import tempfile
@@ -51,6 +52,7 @@ from home_time import local_now as _local_now, parse_iso as _parse_iso
 import compass
 import work_away
 import home_freshness
+import home_proactive
 import home_vetting
 import user_profile
 
@@ -3997,7 +3999,7 @@ def _read_personal_cache_sync(
     tz = now_dt.tzinfo or _local_now().tzinfo
     now_epoch = now_dt.timestamp()
 
-    def _row_ts_and_age(row: dict[str, Any]) -> tuple[float, str]:
+    def _row_ts_and_age(row: dict[str, Any]) -> tuple[float, str, float | None]:
         raw_ts = row.get("timestamp")
         parsed_dt: dt.datetime | None = None
         if isinstance(raw_ts, (int, float)) and raw_ts > 0:
@@ -4011,10 +4013,11 @@ def _read_personal_cache_sync(
         if parsed_dt is None and isinstance(row.get("date"), str):
             parsed_dt = _parse_iso(row["date"], tz=tz)
         if parsed_dt is None:
-            return now_epoch, "Today"
+            return now_epoch, "Today", None
+        timestamp = parsed_dt.timestamp()
         if parsed_dt.date() == today:
-            return parsed_dt.timestamp(), "Today"
-        return parsed_dt.timestamp(), _short_date(parsed_dt.date())
+            return timestamp, "Today", timestamp
+        return timestamp, _short_date(parsed_dt.date()), timestamp
 
     deliveries: list[dict[str, Any]] = []
     for row in data.get("deliveries") or []:
@@ -4025,7 +4028,7 @@ def _read_personal_cache_sync(
             continue
         account = _clean_text(row.get("account"), limit=60).lower()
         tid = str(row.get("id") or "").strip()
-        ts, age = _row_ts_and_age(row)
+        ts, age, _ = _row_ts_and_age(row)
         deliveries.append({
             "id": f"deliv:{_stable_content_hash(account, tid or subject)}",
             **({"sourceKey": f"gmail:{account}:{tid.lower()}"} if tid else {}),
@@ -4058,7 +4061,7 @@ def _read_personal_cache_sync(
             if item_id in seen_mail_ids:
                 continue
             seen_mail_ids.add(item_id)
-            ts, age = _row_ts_and_age(row)
+            ts, age, source_ts = _row_ts_and_age(row)
             source_label = _mail_watch_source_label(row, bucket_key)
             mail_watch.append({
                 "id": item_id,
@@ -4067,6 +4070,9 @@ def _read_personal_cache_sync(
                 "title": subject,
                 "age": age,
                 "kind": "mail",
+                "_mailCategory": bucket_key,
+                "_mailText": home_vetting.sanitize_text(row.get("snippet"), limit=300),
+                "_mailTimestamp": source_ts,
                 "overdue": False,
                 "allDay": True,
                 "agentReady": True,
@@ -5151,7 +5157,7 @@ async def collect_snapshot(
     personal_needs_me = _strip_internal_fields(personal_needs_me_deduped, keep_legacy_id=True)
     personal_coming_up = _strip_internal_fields(coming_up_merged, keep_legacy_id=True)
     personal_routines = _strip_internal_fields(personal_routines_raw, keep_legacy_id=True)
-    personal_mail_watch = _strip_internal_fields(personal_mail_watch_deduped, keep_legacy_id=True)
+    personal_mail_watch = personal_mail_watch_deduped
     personal_active_project = results["personalProjects"].get("activeProject")
 
     # Time-horizon honesty (Work): separate distant (> 7 days out) follow-ups & commitments into work.later
@@ -5221,18 +5227,17 @@ async def collect_snapshot(
                 })
                 continue
 
-            verdict_matches_fp = (
-                isinstance(verdict, dict)
-                and str(verdict.get("fingerprint") or "") == raw_fp
+            verdict_matches = home_vetting.verdict_matches_item(
+                scope_name, bucket_name, item, raw_fp, verdict,
             )
             vet_title = (
                 str(verdict.get("displayTitle") or "").strip()
-                if (apply_vetting and verdict_matches_fp)
+                if (apply_vetting and verdict_matches)
                 else ""
             )
             vet_meta = (
                 str(verdict.get("displayMeta") or "").strip()
-                if (apply_vetting and verdict_matches_fp)
+                if (apply_vetting and verdict_matches)
                 else ""
             )
             # Rule b: an LLM label like "Re-check Mon" or yesterday's "Tomorrow" is only true on the
@@ -5253,6 +5258,11 @@ async def collect_snapshot(
             enriched["fingerprint"] = raw_fp
             enriched["displayTitle"] = vet_title or fallback_title or raw_primary
             enriched["displayMeta"] = vet_meta or fallback_meta
+            if apply_vetting and verdict_matches and scope_name == "personal" and bucket_name == "mailWatch":
+                action_label = home_vetting.mail_action_label(item, verdict)
+                if action_label:
+                    enriched["vettedOpen"] = True
+                    enriched["actionLabel"] = action_label
             kept.append(enriched)
         return kept
 
@@ -5268,8 +5278,9 @@ async def collect_snapshot(
 
     # Cap mailWatch to 4 high-signal items after vetting; mirror non-urgent admin/mail items under personal.later
     if apply_vetting:
-        personal_mail_watch = personal_mail_watch[:4]
-    personal_later = list(personal_mail_watch)
+        personal_mail_watch.sort(key=lambda item: not item.get("vettedOpen"))
+        personal_mail_watch = _strip_internal_fields(personal_mail_watch[:4], keep_legacy_id=True)
+    personal_later = [item for item in personal_mail_watch if not item.get("vettedOpen")]
 
     # Cap ONLY after vetting: unvetted collection keeps a deep candidate pool so items
     # beyond slot #12 are vetted in the same pass; vetted snapshots keep a 24-item buffer
@@ -5511,7 +5522,9 @@ def _write_snapshot_if_newer_sync(
         return True, mtime_ns, payload
 
 
-def _read_snapshot_sync(path: Path, cached_mtime_ns: int | None) -> tuple[str, int | None, dict[str, Any] | None]:
+def _read_snapshot_sync(
+    path: Path, cached_mtime_ns: int | None, *, max_bytes: int | None = None,
+) -> tuple[str, int | None, dict[str, Any] | None]:
     """Check file mtime and read JSON off the event loop."""
     try:
         st = path.stat()
@@ -5521,9 +5534,15 @@ def _read_snapshot_sync(path: Path, cached_mtime_ns: int | None) -> tuple[str, i
         return "error", cached_mtime_ns, None
     if cached_mtime_ns is not None and st.st_mtime_ns == cached_mtime_ns:
         return "unchanged", cached_mtime_ns, None
+    if not stat.S_ISREG(st.st_mode) or (max_bytes is not None and st.st_size > max_bytes):
+        return "invalid", st.st_mtime_ns, None
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+        with path.open("rb") as stream:
+            payload = stream.read(max_bytes + 1 if max_bytes is not None else -1)
+        if max_bytes is not None and len(payload) > max_bytes:
+            return "invalid", st.st_mtime_ns, None
+        data = json.loads(payload.decode("utf-8"))
+    except (OSError, UnicodeError, ValueError, RecursionError):
         return "invalid", st.st_mtime_ns, None
     if not isinstance(data, dict) or not isinstance(data.get("scopes"), dict):
         return "invalid", st.st_mtime_ns, None
@@ -6543,7 +6562,8 @@ def format_response(
     clean_snapshot = _apply_display_caps(_strip_snapshot_internal_fields(snapshot))
     # Local test override (a private file on this Mac, never a request parameter) moves the date
     # for the per-request parts only: the compass and Work away mode.
-    now_dt = work_away.as_of_override() or _local_now()
+    local_now = _local_now()
+    now_dt = work_away.as_of_override() or local_now
     away = work_away.work_away(now_dt)
     is_away_active = bool(away and away["state"] == "away")
     redact_work = bool(is_away_active and scope in (None, "work"))
@@ -6606,6 +6626,14 @@ def format_response(
         if not isinstance(personal, dict):
             personal = _empty_snapshot(now_dt)["scopes"]["personal"]
         scopes = {**scopes, "personal": {**personal, "compass": compass.compass_for_personal(personal, now_dt)}}
+    proactive = home_proactive.read_proactive_sync(now_dt=local_now)
+    for name in VALID_SCOPES if scope is None else (scope,):
+        if name in proactive:
+            baseline = scopes.get(name)
+            if not isinstance(baseline, dict):
+                baseline = _empty_snapshot(now_dt)["scopes"][name]
+            fields = {"inspiration": None} if name == "work" and redact_work else proactive[name]
+            scopes = {**scopes, name: {**baseline, **fields}}
     if scope in VALID_SCOPES:
         empty = _empty_snapshot(now_dt)["scopes"][scope]
         scoped = scopes.get(scope) if isinstance(scopes.get(scope), dict) else empty

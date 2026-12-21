@@ -1,4 +1,5 @@
 import type { HomeLaterItem, HomeScope, HomeTodoItem, WorkNeedsYouItem } from './homeState.ts';
+import { isPromoted } from './homeState.ts';
 
 export type PlanItem = HomeTodoItem | WorkNeedsYouItem | HomeLaterItem;
 export type AddedTask = { id: string; title: string; done: boolean };
@@ -25,7 +26,8 @@ export function updateAdded(scope: HomeScope, date: string, edit: (tasks: AddedT
 
 /** Route each row once, preserving its source identity even when titles repeat. */
 export function needsAttention(item: PlanItem) {
-  return ('overdue' in item && item.overdue) || ['reply', 'decision', 'mail', 'slack', 'followup'].includes(item.kind);
+  return isPromoted(item) || ('overdue' in item && item.overdue)
+    || ['reply', 'decision', 'mail', 'slack', 'followup'].includes(item.kind);
 }
 
 /** Treat source text as data, with external actions reserved for explicit approval. */

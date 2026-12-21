@@ -846,9 +846,11 @@ def build_compass(
 def read_journal_sync(path: Path) -> str | None:
     """Read the journal (read-only). Missing or unreadable means nothing reported."""
     try:
+        path = path.expanduser()
         if not path.is_file() or path.stat().st_size > 512_000:
             return None
-        return path.read_text(encoding="utf-8", errors="replace")
+        with path.open("r", encoding="utf-8", errors="replace") as stream:
+            return stream.read(512_000)
     except OSError:
         return None
 

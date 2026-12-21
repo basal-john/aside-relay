@@ -277,10 +277,20 @@
     font-size: 13px;
   }
 
-  .trail-panel .hr-row-main > svg {
+  .trail-panel .hr-row-main > svg,
+  .trail-panel .trail-row-action {
     grid-column: 2;
     grid-row: 1 / 3;
     color: var(--trail-blue);
+  }
+
+  .trail-panel .trail-row-action {
+    display: inline-flex;
+    align-items: center;
+    align-self: center;
+    gap: 2px;
+    font-size: 12px;
+    font-weight: 650;
   }
 
   .trail-pass {
@@ -347,8 +357,119 @@
     pointer-events: none;
   }
 
+  .trail-pass[data-inspiration] {
+    min-height: 122px;
+  }
+
+  .trail-pass[data-inspiration] .trail-map {
+    top: calc(50% - 8px);
+  }
+
+  .trail-pass .trail-pass-reason {
+    margin-top: 5px;
+    font-size: 12px;
+  }
+
+  .trail-pass .trail-pass-fit {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 3px 7px;
+    margin-top: 6px;
+  }
+
+  .trail-pass .trail-pass-fit > span {
+    font-size: 11px;
+  }
+
+  .trail-pass .trail-fit-bars {
+    display: inline-flex;
+    flex: none;
+    gap: 2px;
+  }
+
+  .trail-fit-bars i {
+    box-sizing: border-box;
+    width: 4px;
+    height: 7px;
+    border: 1px solid currentColor;
+    border-radius: 1px;
+  }
+
+  .trail-fit-bars [data-filled] {
+    background: currentColor;
+  }
+
+  .trail-pass .trail-pass-stub {
+    position: absolute;
+    right: 2%;
+    bottom: 10px;
+    width: 28%;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: .08em;
+    text-align: center;
+  }
+
+  .trail-next-rotation {
+    margin: 0;
+    padding-inline: 14px;
+    color: var(--trail-meta);
+    font-size: 12px;
+    overflow-wrap: anywhere;
+  }
+
+  .trail-quote-panel {
+    padding: 12px 13px 5px;
+    border: 1px solid var(--trail-border);
+    border-radius: 14px;
+    background: var(--trail-panel);
+    color: var(--trail-text);
+    overflow-wrap: anywhere;
+  }
+
+  .trail-quote-panel h2 {
+    margin: 0;
+    color: var(--trail-blue);
+    font-size: 14px;
+    font-weight: 650;
+  }
+
+  .trail-quote-panel blockquote {
+    margin: 6px 0 0;
+  }
+
+  .trail-quote-panel blockquote p {
+    margin: 0;
+    font: italic 18px/1.35 Georgia, serif;
+  }
+
+  .trail-quote-panel footer,
+  .trail-quote-bridge {
+    margin: 4px 0 0;
+    color: var(--trail-meta);
+    font-size: 12px;
+    line-height: 1.4;
+  }
+
+  .trail-reflect {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    min-height: 44px;
+    margin-inline-start: -7px;
+    padding: 0 7px;
+    border: 0;
+    border-radius: 8px;
+    background: transparent;
+    color: var(--trail-blue);
+    font: 650 13px/1.2 var(--home-font-sans);
+    cursor: pointer;
+  }
+
   .trail-toggle:focus-visible,
   .trail-pass:focus-visible,
+  .trail-reflect:focus-visible,
   [data-chat-main][data-trail-home] #header button:focus-visible {
     outline: 2px solid var(--trail-blue);
     outline-offset: -2px;

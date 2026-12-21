@@ -394,6 +394,49 @@ test('parseHomeSnapshot parses Personal V6 buckets (comingUp, routines, mailWatc
   assert.equal(nextChildDetail([]), 'School & Homework');
 });
 
+test('proactive snapshot cards require usable data and tolerate invalid optional fields', () => {
+  const inspiration = {
+    title: 'Read a page', detail: 'Pick a short essay', modality: 'read', domain: 'Ideas',
+    fit: 3, fitLabel: 'Good fit', reason: 'A short wait', prompt: 'Find an essay',
+    generatedAt: '2026-12-21T12:00:00Z', nextModality: 'watch', nextDomain: 'Nature',
+  };
+  const todayLine = { text: 'Notice the light', author: 'Test Author', prompt: 'Find one example', bridge: 'A quiet day' };
+  const parse = (fields) => parseHomeSnapshot({ version: 5, scope: 'personal', ...fields }).scopes.personal;
+  assert.deepEqual(parse({ inspiration }).inspiration, inspiration);
+  assert.deepEqual(parse({ todayLine }).todayLine, todayLine);
+  assert.deepEqual(parse({ inspiration: { ...inspiration, duration: 7, nextModality: 'listen' } }).inspiration,
+    Object.fromEntries(Object.entries(inspiration).filter(([key]) => key !== 'nextModality')));
+  assert.equal(parse({ inspiration: { ...inspiration, fit: 2.5 } }).inspiration, null);
+  assert.equal(parse({ inspiration: { ...inspiration, generatedAt: 'last night' } }).inspiration, null);
+  assert.equal(parse({ todayLine: { ...todayLine, prompt: '' } }).todayLine, null);
+  assert.deepEqual(parse({ todayLine: { ...todayLine, source: [], bridge: null } }).todayLine, { ...todayLine, bridge: '' });
+  assert.equal(parse({}).inspiration, null);
+  assert.equal(parse({}).todayLine, null);
+});
+
+test('adds vetted mail and promotion aliases to Personal today without duplicating existing tasks', () => {
+  const mail = (id, title, fields) => ({ id, title, source: 'Mail', kind: 'mail', ...fields });
+  const scope = parseHomeSnapshot({
+    version: 5, scope: 'personal',
+    needsMe: [mail('existing', 'Reply to the hotel', { prefill: 'Use this original context' })],
+    mailWatch: [
+      mail('existing', 'Reply to the hotel', { vettedOpen: true, actionLabel: ' Draft ' }),
+      mail('promoted', 'Check a booking', { promoted: true, actionLabel: 'Review' }),
+      mail('alias', 'Answer a message', { needsAttention: true }),
+      mail('unvetted', 'Monthly newsletter', { vettedOpen: 'true', actionLabel: 'Draft' }),
+      mail('bad-label', 'Long label', { actionLabel: 'A very long label' }),
+    ],
+  }).scopes.personal;
+  const items = buildPersonalToday(scope, [], new Set());
+  assert.deepEqual(items.map(item => item.id).sort(), ['alias', 'existing', 'promoted']);
+  const existing = items.find(item => item.id === 'existing');
+  assert.equal(existing.vettedOpen, true);
+  assert.equal(existing.actionLabel, 'Draft');
+  assert.equal(existing.prefill, 'Use this original context');
+  assert.equal(items.find(item => item.id === 'alias').promoted, true);
+  assert.equal(scope.mailWatch.find(item => item.id === 'bad-label').actionLabel, undefined);
+});
+
 test('mergeWorkCommitments and splitPersonalItems deduplicate by normalized title and strip PR noise', () => {
   const now = new Date('2026-12-15T10:00:00Z').getTime();
   const merged = mergeWorkCommitments(

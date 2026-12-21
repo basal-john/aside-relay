@@ -44,6 +44,7 @@ if str(ROOT) not in sys.path:
 
 import config
 from home_time import local_now as _local_now
+import home_proactive
 import home_snapshot
 import home_vetting
 import user_profile
@@ -890,31 +891,38 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--output",
-        type=Path,
+        type=lambda value: Path(value).expanduser(),
         default=config.PERSONAL_CACHE_PATH,
         help="Destination personal-cache.json path.",
     )
     parser.add_argument(
         "--snapshot-output",
-        type=Path,
+        type=lambda value: Path(value).expanduser(),
         default=config.HOME_SNAPSHOT_FILE,
         help="Destination home-snapshot.json path to refresh immediately.",
     )
     parser.add_argument(
         "--vetting-output",
-        type=Path,
+        type=lambda value: Path(value).expanduser(),
         default=config.HOME_VETTING_FILE,
         help="Destination home-vetting.json path for Vertex AI vetting.",
     )
     parser.add_argument(
+        "--proactive-output",
+        type=lambda value: Path(value).expanduser(),
+        default=config.HOME_PROACTIVE_FILE,
+        help="Destination home-proactive.json path.",
+    )
+    parser.add_argument(
         "--no-vet",
         action="store_true",
-        help="Skip the Vertex AI vetting pass.",
+        help="Skip Vertex AI vetting and proactive generation.",
     )
     parser.add_argument(
         "--force-vet",
+        "--force",
         action="store_true",
-        help="Bypass the Vertex AI input-hash / TTL gate and force a fresh vetting pass.",
+        help="Force fresh Vertex AI vetting and proactive generation.",
     )
     parser.add_argument(
         "--no-snapshot",
@@ -1027,9 +1035,12 @@ def _run(args: argparse.Namespace, budget: RunBudget, state: dict[str, Any]) -> 
         return 1
     state["cache_written"] = True
 
-    if not args.no_vet and budget.remaining() <= budget.reserve:
-        _warn(f"WARN: run budget low ({budget.remaining():.0f}s left); skipping home vetting")
-    elif not args.no_vet:
+    run_vet = not args.no_vet and budget.remaining() > budget.reserve
+    if args.no_vet:
+        _warn("SKIP: home vetting and proactive generation (--no-vet)")
+    elif not run_vet:
+        _warn(f"WARN: run budget low ({budget.remaining():.0f}s left); skipping home vetting and proactive generation")
+    else:
         state["stage"] = "home vetting"
         try:
             vet_result = _run_vetting_pass(
@@ -1057,6 +1068,15 @@ def _run(args: argparse.Namespace, budget: RunBudget, state: dict[str, Any]) -> 
         except Exception as exc:
             print(f"ERROR: home snapshot refresh failed: {type(exc).__name__}", file=sys.stderr)
             return 1
+
+    if run_vet:
+        if budget.remaining() > budget.reserve:
+            state["stage"] = "home proactive generation"
+            home_proactive.run_offline_pass(
+                output=args.proactive_output, snapshot_path=args.snapshot_output, force=args.force_vet,
+            )
+        else:
+            _warn(f"WARN: run budget low ({budget.remaining():.0f}s left); skipping home proactive generation")
 
     c = payload["counts"]
     print(

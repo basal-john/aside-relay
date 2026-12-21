@@ -9,7 +9,7 @@ import sqlite3
 import stat
 import threading
 import time
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 from tests.backend import support
 
@@ -259,17 +259,19 @@ class RefreshPersonalCacheTests(support.IsolatedBackendTest):
         fake_gmail = {"accounts": {"alex@example.com": 0}, "threads": []}
         vet_mock = MagicMock(return_value={"ok": True})
         snap_mock = MagicMock()
+        proactive_mock = MagicMock(return_value=True)
 
         with patch.object(feeder, "fetch_personal_gmail", return_value=fake_gmail), \
                 patch.object(feeder, "fetch_recent_apple_notes", return_value=[]), \
                 patch.object(feeder, "fetch_personal_calendar_events", return_value=[]), \
                 patch.object(feeder, "_run_vetting_pass", vet_mock), \
-                patch.object(feeder, "_refresh_home_snapshot", snap_mock):
+                patch.object(feeder, "_refresh_home_snapshot", snap_mock), \
+                patch.object(feeder.home_proactive, "run_offline_pass", proactive_mock):
             rc = feeder.main([
                 "--output", str(self.personal_cache),
                 "--snapshot-output", str(self.snapshot_file),
                 "--vetting-output", str(self.vetting_file),
-                "--force-vet",
+                "--force",
             ])
 
         self.assertEqual(rc, 0)
@@ -278,23 +280,71 @@ class RefreshPersonalCacheTests(support.IsolatedBackendTest):
         vet_mock.assert_called_once()
         self.assertTrue(vet_mock.call_args.kwargs["force_vet"])
         snap_mock.assert_called_once()
+        proactive_mock.assert_called_once()
+        self.assertEqual(proactive_mock.call_args.kwargs["snapshot_path"], self.snapshot_file)
+        self.assertTrue(proactive_mock.call_args.kwargs["force"])
 
-        # --no-vet skips vetting
         vet_mock.reset_mock()
         snap_mock.reset_mock()
+        proactive_mock.reset_mock()
         with patch.object(feeder, "fetch_personal_gmail", return_value=fake_gmail), \
                 patch.object(feeder, "fetch_recent_apple_notes", return_value=[]), \
                 patch.object(feeder, "fetch_personal_calendar_events", return_value=[]), \
                 patch.object(feeder, "_run_vetting_pass", vet_mock), \
-                patch.object(feeder, "_refresh_home_snapshot", snap_mock):
+                patch.object(feeder, "_refresh_home_snapshot", snap_mock), \
+                patch.object(feeder.home_proactive, "run_offline_pass", proactive_mock):
             rc2 = feeder.main([
                 "--output", str(self.personal_cache),
+                "--snapshot-output", str(self.snapshot_file),
+                "--force-vet",
                 "--no-vet",
-                "--no-snapshot",
             ])
         self.assertEqual(rc2, 0)
         vet_mock.assert_not_called()
-        snap_mock.assert_not_called()
+        proactive_mock.assert_not_called()
+        snap_mock.assert_called_once()
+
+    def test_cli_no_vet_preserves_expired_cache_until_enabled_run(self):
+        snapshot = {"scopes": {"personal": {"todo": [{"id": "rem:fixture", "title": "Review warranty notice"}]}}}
+        candidates = home_vetting.extract_candidates(snapshot)
+        self.assertEqual(len(candidates), 1)
+        verdict = {
+            "version": home_vetting.VETTING_VERSION,
+            "promptVersion": home_vetting.VETTING_PROMPT_VERSION,
+            "inputHash": home_vetting.compute_input_hash(candidates, {}),
+            "vettedAtEpoch": FIXED_NOW.timestamp() - config.VET_TTL_SEC - 1,
+            "candidateCount": 1,
+            "items": {},
+        }
+        home_vetting.write_vetting_atomic(self.vetting_file, verdict)
+        original = self.vetting_file.read_bytes()
+        with (
+            patch.object(config, "VET_ENABLED", True),
+            patch.object(config, "VET_PROJECT", "fixture-project"),
+            patch.object(feeder, "_local_now", return_value=FIXED_NOW),
+            patch.object(feeder, "fetch_personal_gmail", return_value={"accounts": {}, "threads": []}),
+            patch.object(feeder, "fetch_recent_apple_notes", return_value=[]),
+            patch.object(feeder, "fetch_personal_calendar_events", return_value=[]),
+            patch.object(feeder, "_refresh_home_snapshot"),
+            patch.object(home_snapshot, "collect_home_snapshot", AsyncMock(return_value=snapshot)),
+            patch.object(home_vetting, "gather_vetting_evidence", return_value={}),
+            patch.object(home_vetting, "call_vertex_vetting", return_value=("fixture-model", [], {})) as vet,
+            patch.object(feeder.home_proactive, "run_offline_pass", return_value=True) as proactive,
+        ):
+            self.assertEqual(feeder.main(["--no-vet", "--force-vet"]), 0)
+            self.assertEqual(self.vetting_file.read_bytes(), original)
+            vet.assert_not_called()
+            proactive.assert_not_called()
+
+            self.assertEqual(feeder.main([]), 0)
+            vet.assert_called_once()
+            proactive.assert_called_once_with(
+                output=config.HOME_PROACTIVE_FILE, snapshot_path=self.snapshot_file, force=False,
+            )
+
+        refreshed = home_vetting.read_vetting_sync(self.vetting_file)
+        self.assertEqual(refreshed["inputHash"], verdict["inputHash"])
+        self.assertEqual(refreshed["vettedAtEpoch"], FIXED_NOW.timestamp())
 
     def test_fetch_personal_calendar_events_caches_personal_events_and_fails_gracefully(self):
         cal_db = self.root / "Calendar.sqlitedb"

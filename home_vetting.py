@@ -42,7 +42,7 @@ import user_profile
 log = logging.getLogger("aside-relay.home_vetting")
 
 VETTING_VERSION = 1
-VETTING_PROMPT_VERSION = 7
+VETTING_PROMPT_VERSION = 8
 
 VALID_DECISIONS = frozenset({"keep", "handled", "stale"})
 VALID_CONFIDENCES = frozenset({"high", "medium", "low"})
@@ -64,9 +64,10 @@ _SECRET_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
     re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b"),
     re.compile(r"\bBearer\s+[A-Za-z0-9._~+/=-]{12,}\b", re.IGNORECASE),
+    re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|\Z)", re.DOTALL),
     re.compile(
-        r"\b(password|passwd|secret|api[_-]?key|access[_-]?token|auth[_-]?token|cookie|xoxd)"
-        r"\s*[:=]\s*['\"]?[^\s'\",;]{4,}",
+        r"\b(password|passwd|secret|api[_-]?key|access[_-]?token|auth[_-]?token|token|cookie|xoxd)"
+        r"""\b['"]?[ \t]*[:=][ \t]*(?:"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|[^\s'",;]{4,})""",
         re.IGNORECASE,
     ),
 )
@@ -142,7 +143,8 @@ Rules for EVERY candidate (both Work and Personal):
    - No filler, no AI clichés, no exclamation marks, no em dashes.
 13. CONSERVATIVE RULE: When in doubt or lacking concrete evidence, ALWAYS return "keep" with evidence "none". Never invent evidence.
 14. Keep "reason" concise (<= 140 chars) and cite the concrete source and date in "evidence" (or "none" if no evidence).
-15. COUNTERPARTY REPLY RULE: The slackLedger is a dated lead list, not live state. If `slackInboundMessages` or a Jira `lastComment` shows the awaited person replied, recommitted (e.g. "I'm on it, will complete it this week"), or delivered AFTER the ledger's "Last sweep" date, mark that ledger follow-up "stale" with high confidence citing the message date. Never write a relative weekday ("Mon", "Fri") into `displayMeta`; use an absolute date ("Re-check 14 Dec")."""
+15. COUNTERPARTY REPLY RULE: The slackLedger is a dated lead list, not live state. If `slackInboundMessages` or a Jira `lastComment` shows the awaited person replied, recommitted (e.g. "I'm on it, will complete it this week"), or delivered AFTER the ledger's "Last sweep" date, mark that ledger follow-up "stale" with high confidence citing the message date. Never write a relative weekday ("Mon", "Fri") into `displayMeta`; use an absolute date ("Re-check 14 Dec").
+16. PERSONAL MAIL RULE: For Personal mailWatch items in returnsAndClaims, suppress a resolved or stale claim only with concrete evidence. When recent evidence identifies a specific action still due from the user, return "keep", "high", "vettedOpen": true and a short "actionLabel" such as "Draft", "Check", or "Review" (at most 12 characters). Cite the evidence. Omit both fields when only waiting for a third party, when uncertain, or for other buckets."""
 
 
 def render_system_prompt() -> str:
@@ -239,13 +241,36 @@ def item_fingerprint(scope: str, bucket: str, item: dict[str, Any]) -> str:
     ).strip().lower()
     person = re.sub(r"\s+", " ", str(item.get("person") or "")).strip().lower()
     source = re.sub(r"\s+", " ", str(item.get("source") or "")).strip().lower()
-    timing = _stable_timing_key(norm_bucket, item)
+    timing = (
+        str(item.get("sourceKey") or "") if norm_bucket == "mailwatch"
+        else _stable_timing_key(norm_bucket, item)
+    )
     canonical = json.dumps(
         [norm_scope, norm_bucket, primary, person, source, timing],
         separators=(",", ":"),
         ensure_ascii=False,
     )
+    return hashlib.sha256(canonical.encode("utf-8", errors="replace")).hexdigest()[:16]
+
+
+def _mail_evidence_hash(item: dict[str, Any]) -> str:
+    payload = [item.get(key) for key in ("_mailCategory", "_mailText", "_mailTimestamp")]
+    canonical = json.dumps(payload, separators=(",", ":"))
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
+
+
+def verdict_matches_item(
+    scope: str,
+    bucket: str,
+    item: dict[str, Any],
+    fingerprint: str,
+    verdict: dict[str, Any] | None,
+) -> bool:
+    if not isinstance(verdict, dict) or verdict.get("fingerprint") != fingerprint:
+        return False
+    if scope == "personal" and bucket == "mailWatch":
+        return verdict.get("mailEvidenceHash") == _mail_evidence_hash(item)
+    return True
 
 
 def _cap_scope_buckets(
@@ -323,6 +348,10 @@ def extract_candidates(
                 entry["url"] = sanitize_text(item["url"], limit=200)
             if item.get("text"):
                 entry["text"] = sanitize_text(item["text"], limit=400)
+            if scope == "personal" and bucket == "mailWatch":
+                entry["mailCategory"] = item.get("_mailCategory")
+                entry["text"] = sanitize_text(item.get("_mailText"), limit=300)
+                entry["mailEvidenceHash"] = _mail_evidence_hash(item)
             if item.get("threadContext"):
                 entry["threadContext"] = sanitize_text(item["threadContext"], limit=260)
             collected.append(entry)
@@ -359,7 +388,8 @@ def compute_input_hash(
 ) -> str:
     """Compute a deterministic sha256 over prompt version, candidates, and evidence."""
     sorted_candidates = sorted(
-        [(str(c.get("id") or ""), str(c.get("fingerprint") or "")) for c in candidates]
+        (str(c.get("id") or ""), str(c.get("fingerprint") or ""), str(c.get("mailEvidenceHash") or ""))
+        for c in candidates
     )
     payload = {
         "promptVersion": VETTING_PROMPT_VERSION,
@@ -375,6 +405,29 @@ def _has_concrete_evidence(evidence_value: Any) -> bool:
     if not text:
         return False
     return text.lower() not in ("none", "n/a", "null", "no evidence", "unknown", "-")
+
+
+def _has_mail_evidence(verdict: dict[str, Any]) -> bool:
+    evidence = verdict.get("evidence")
+    return (
+        isinstance(evidence, str)
+        and _has_concrete_evidence(evidence)
+        and not evidence.lower().startswith(("no evidence", "no concrete evidence", "[redacted"))
+    )
+
+
+def mail_action_label(item: dict[str, Any], verdict: dict[str, Any]) -> str:
+    """Return a short action label for a confirmed open return or claim."""
+    if (
+        item.get("_mailCategory", item.get("mailCategory")) != "returnsAndClaims"
+        or verdict.get("decision") != "keep"
+        or verdict.get("confidence") != "high"
+        or verdict.get("vettedOpen") is not True
+        or not _has_mail_evidence(verdict)
+    ):
+        return ""
+    label = sanitize_text(verdict.get("actionLabel"), limit=40)
+    return label[:12].rstrip() if re.fullmatch(r"[A-Za-z][A-Za-z -]*", label) else ""
 
 
 def _is_active_upcoming_or_today_reminder(
@@ -402,10 +455,8 @@ def should_suppress_item(
     verdict: dict[str, Any] | None,
 ) -> bool:
     """Return True only when all conservative vetting suppression guards pass."""
-    if not isinstance(verdict, dict):
-        return False
     expected_fp = item_fingerprint(scope, bucket, item)
-    if str(verdict.get("fingerprint") or "") != expected_fp:
+    if not verdict_matches_item(scope, bucket, item, expected_fp, verdict):
         return False
 
     decision = str(verdict.get("decision") or "").strip().lower()
@@ -414,6 +465,9 @@ def should_suppress_item(
 
     confidence = str(verdict.get("confidence") or "").strip().lower()
     has_evidence = _has_concrete_evidence(verdict.get("evidence"))
+
+    if scope == "personal" and bucket == "mailWatch":
+        return confidence == "high" and _has_mail_evidence(verdict)
 
     # Extra reminder safety guard: never let "stale" or weak evidence drop an active upcoming/today reminder
     if _is_active_upcoming_or_today_reminder(bucket, item):
@@ -882,6 +936,10 @@ def _read_episodic_memory_evidence(
     episodic_dir: Path,
     cutoff_date: dt.date,
     max_sections: int = 35,
+    *,
+    max_file_chars: int | None = None,
+    max_files: int | None = None,
+    latest_date: dt.date | None = None,
 ) -> list[dict[str, Any]]:
     if not episodic_dir.is_dir():
         return []
@@ -898,15 +956,18 @@ def _read_episodic_memory_evidence(
             file_date = dt.date.fromisoformat(m.group(1))
         except ValueError:
             continue
-        if file_date < cutoff_date:
+        if file_date < cutoff_date or (latest_date is not None and file_date > latest_date):
+            continue
+        if max_file_chars is not None and (path.is_symlink() or not path.is_file()):
             continue
         files.append((file_date, path))
-    files.sort(key=lambda r: r[0], reverse=True)
+    files.sort(key=lambda r: (r[0], r[1].name), reverse=True)
 
     sections: list[dict[str, Any]] = []
-    for file_date, path in files:
+    for file_date, path in files[:max_files]:
         try:
-            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+            with path.open(encoding="utf-8", errors="replace") as stream:
+                lines = stream.read(max_file_chars if max_file_chars is not None else -1).splitlines()
         except OSError:
             continue
         current_heading: str | None = None
@@ -1615,6 +1676,8 @@ _VERTEX_RESPONSE_SCHEMA: dict[str, Any] = {
                     "evidence": {"type": "STRING"},
                     "displayTitle": {"type": "STRING"},
                     "displayMeta": {"type": "STRING"},
+                    "vettedOpen": {"type": "BOOLEAN"},
+                    "actionLabel": {"type": "STRING"},
                 },
                 "required": [
                     "id",
@@ -1666,7 +1729,10 @@ def build_vertex_request(
     berlin_now = now_dt.astimezone(_BERLIN_TZ)
     user_payload: dict[str, Any] = {
         "currentLocalTime": berlin_now.strftime("%Y-%m-%d %H:%M %Z (%A)"),
-        "candidates": candidates,
+        "candidates": [
+            {key: value for key, value in candidate.items() if key != "mailEvidenceHash"}
+            for candidate in candidates
+        ],
         "evidence": evidence,
     }
     if isinstance(active_project, dict) and active_project.get("title"):
@@ -1695,8 +1761,8 @@ def build_vertex_request(
     }
 
 
-def parse_vertex_payload(body: dict[str, Any]) -> tuple[list[dict[str, Any]], dict[str, str]]:
-    """Extract and strictly validate verdicts + editorial briefings from a Vertex AI response."""
+def parse_vertex_json(body: dict[str, Any]) -> Any:
+    """Read the JSON from a Vertex response, omitting thought parts."""
     if not isinstance(body, dict):
         raise VettingError("Vertex response is not a JSON object")
     candidates = body.get("candidates")
@@ -1726,10 +1792,14 @@ def parse_vertex_payload(body: dict[str, Any]) -> tuple[list[dict[str, Any]], di
         combined = fence_match.group(1).strip()
 
     try:
-        parsed = json.loads(combined)
-    except ValueError:
+        return json.loads(combined)
+    except (ValueError, RecursionError):
         raise VettingError("Vertex response text is not valid JSON") from None
 
+
+def parse_vertex_payload(body: dict[str, Any]) -> tuple[list[dict[str, Any]], dict[str, str]]:
+    """Extract and strictly validate vetting verdicts and editorials."""
+    parsed = parse_vertex_json(body)
     if not isinstance(parsed, dict) or not isinstance(parsed.get("verdicts"), list):
         raise VettingError("Vertex JSON missing verdicts array")
 
@@ -1748,6 +1818,8 @@ def parse_vertex_payload(body: dict[str, Any]) -> tuple[list[dict[str, Any]], di
             "confidence": confidence,
             "reason": sanitize_text(row.get("reason") or "", limit=180),
             "evidence": sanitize_text(row.get("evidence") or "none", limit=140) or "none",
+            "vettedOpen": row.get("vettedOpen") is True,
+            "actionLabel": sanitize_text(row.get("actionLabel"), limit=40),
             "displayTitle": _sanitize_editorial_text(row.get("displayTitle") or "", limit=68),
             "displayMeta": _sanitize_editorial_text(row.get("displayMeta") or "", limit=24),
         })
@@ -1806,6 +1878,29 @@ def call_vertex_vetting(
     active_project: dict[str, Any] | None = None,
 ) -> tuple[str, list[dict[str, Any]], dict[str, str]]:
     """Call Vertex AI with primary model and retry once with fallback model on error."""
+    used_model, (verdicts, briefings) = call_vertex_json(
+        lambda selected: build_vertex_request(
+            candidates, evidence, now_dt, selected, active_project=active_project
+        ),
+        parse_vertex_payload,
+        project=project, location=location, model=model, fallback_model=fallback_model,
+        token_bin=token_bin, timeout=timeout,
+    )
+    return used_model, verdicts, briefings
+
+
+def call_vertex_json(
+    build_request,
+    parse_response,
+    *,
+    project: str | None = None,
+    location: str | None = None,
+    model: str | None = None,
+    fallback_model: str | None = None,
+    token_bin: str | None = None,
+    timeout: float | None = None,
+) -> tuple[str, Any]:
+    """Use the configured Vertex transport and fallback for a validated JSON response."""
     proj = project or config.VET_PROJECT
     if not proj:
         raise VettingError("Vertex AI project is not configured (ASIDE_RELAY_VERTEX_PROJECT)")
@@ -1822,13 +1917,7 @@ def call_vertex_vetting(
     last_error = "Vertex AI request failed"
     for attempt_model in models_to_try:
         url = _vertex_endpoint(proj, loc, attempt_model)
-        request_body = build_vertex_request(
-            candidates,
-            evidence,
-            now_dt,
-            attempt_model,
-            active_project=active_project,
-        )
+        request_body = build_request(attempt_model)
         try:
             response = httpx.post(
                 url,
@@ -1843,8 +1932,7 @@ def call_vertex_vetting(
                 last_error = f"Vertex AI HTTP {response.status_code} ({attempt_model})"
                 continue
             body = response.json()
-            verdicts, briefings = parse_vertex_payload(body)
-            return attempt_model, verdicts, briefings
+            return attempt_model, parse_response(body)
         except VettingError as exc:
             last_error = f"{exc} ({attempt_model})"
             continue
@@ -1973,7 +2061,7 @@ async def vet_home_snapshot(
         if (
             prev_hash == input_hash
             and isinstance(prev_epoch, (int, float))
-            and (now_epoch - float(prev_epoch)) <= config.VET_TTL_SEC
+            and 0 <= now_epoch - float(prev_epoch) <= config.VET_TTL_SEC
         ):
             return {
                 **existing,
@@ -2044,12 +2132,18 @@ async def vet_home_snapshot(
             "reason": row["reason"],
             "evidence": row["evidence"],
         }
+        if "mailEvidenceHash" in cand:
+            item_entry["mailEvidenceHash"] = cand["mailEvidenceHash"]
         disp_title = _sanitize_editorial_text(row.get("displayTitle") or "", limit=68)
         disp_meta = _sanitize_editorial_text(row.get("displayMeta") or "", limit=24)
         if disp_title:
             item_entry["displayTitle"] = disp_title
         if disp_meta:
             item_entry["displayMeta"] = disp_meta
+        action_label = mail_action_label(cand, row)
+        if action_label:
+            item_entry["vettedOpen"] = True
+            item_entry["actionLabel"] = action_label
         items_map[row["id"]] = item_entry
 
     payload = {

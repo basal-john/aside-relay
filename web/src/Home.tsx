@@ -11,10 +11,12 @@ import {
   formatIsoDate,
   formatCompactSweepAge,
   formatSweepAge,
+  isPromoted,
   parseHomeSnapshot,
   personalTiming,
   playbookSetToScope,
   type HomeLaterItem,
+  type HomeInspirationModality,
   type HomeScope,
   type HomeScopeData,
   type HomeSnapshot,
@@ -54,6 +56,9 @@ import { clientProfile } from './profile';
 import { dismissWelcomeBack, isWelcomeBackDismissed, rememberWorkAwayWindow, type WorkAway } from './workAway';
 
 export type StarterCard = { title: string; detail: string; text: string; skill?: string };
+
+const MODALITY_LABELS: Record<HomeInspirationModality, string> = { read: 'Read', watch: 'Watch', do: 'Do' };
+
 /** Desktop starter cards. Prompts that name accounts, channels or people come from the profile. */
 export function workStarters(): StarterCard[] {
   const prompts = clientProfile().prompts;
@@ -104,6 +109,7 @@ type HeroCheckRowProps = {
   id: string;
   title: string;
   meta?: string;
+  actionLabel?: string;
   overdue?: boolean;
   checked: boolean;
   onToggleCheck: (id: string, title: string, dismissMeta?: DismissMetadata) => void;
@@ -115,6 +121,7 @@ function HeroCheckRow({
   id,
   title,
   meta,
+  actionLabel,
   overdue,
   checked,
   onToggleCheck,
@@ -142,7 +149,9 @@ function HeroCheckRow({
             {meta}
           </span>
         )}
-        <ArrowUpRight size={16} aria-hidden="true" />
+        {actionLabel ? (
+          <span className="trail-row-action">{actionLabel}<ChevronRight size={14} aria-hidden="true" /></span>
+        ) : <ArrowUpRight size={16} aria-hidden="true" />}
       </button>
     </li>
   );
@@ -634,6 +643,10 @@ export function V5Home({
       ? meta.date
       : effectiveNowMs;
   const todayQuote = useMemo(() => dailyPresentQuote(quoteSourceDate), [quoteSourceDate]);
+  const todayLine = scope === 'personal' ? scopeData?.todayLine : null;
+  const quote = todayLine ?? todayQuote;
+  const compass = scope === 'personal' ? scopeData?.compass : null;
+  const compassMode = compass && (compass.modeLabel || (compass.mode.charAt(0).toUpperCase() + compass.mode.slice(1)));
 
   // Suppress server-dismissed live sessions while keeping just-checked items visible for immediate Undo.
   const { dismissedIds: liveDismissedIds, dismissedSessions: liveDismissedSessions } = useMemo(
@@ -923,7 +936,11 @@ export function V5Home({
   const completed = (item: PlanItem) => checkedIds.has(item.id) || clearedLegIds.has(item.id);
   const totalTasks = items.length + added.length;
   const progress = totalTasks ? Math.round(100 * (items.filter(completed).length + added.filter(task => task.done).length) / totalTasks) : 0;
-  const [ideaTitle, ideaDetail] = trailIdea(scope, isoDate);
+  const inspiration = scopeData?.inspiration;
+  const [ideaTitle, ideaDetail] = inspiration ? [inspiration.title, inspiration.detail] : trailIdea(scope, isoDate);
+  const modalityLabel = inspiration && MODALITY_LABELS[inspiration.modality];
+  const nextRotation = [inspiration?.nextModality && MODALITY_LABELS[inspiration.nextModality], inspiration?.nextDomain]
+    .filter(Boolean).join(' · ');
   const dateLabel = new Date(isoDate + 'T12:00:00').toLocaleDateString('en-GB', {
     weekday: 'long', day: 'numeric', month: 'long',
   });
@@ -938,7 +955,9 @@ export function V5Home({
       + Number(!needs && !!meeting);
     const emptyLabel = rawScopeData ? 'All clear'
       : failedScope === scope || !canFetch ? 'Unable to load' : 'Loading…';
-    const subtitle = nextDay.length && rows.length
+    const subtitle = !needs && compassMode
+      ? `${compassMode}${/\bmode$/i.test(compassMode) ? '' : ' mode'}${compass?.move ? ' · 1 compass move' : ''}`
+      : nextDay.length && rows.length
       ? local.length ? 'Today and upcoming' : 'Next 24h'
       : needs ? null : 'Today’s must-do';
     const visible = more[index] ? rows : rows.slice(0, 2);
@@ -967,10 +986,12 @@ export function V5Home({
             {visible.map(item => (
               <HeroCheckRow key={item.id} id={item.id} title={item.displayTitle || item.title} meta={item.displayMeta || item.source}
                 overdue={item.overdue} checked={completed(item)} onTap={() => startItem(item)}
+                actionLabel={needs && 'actionLabel' in item ? item.actionLabel : undefined}
                 dismissMeta={{ title: item.title, sessionId: item.sessionId, sourceKey: item.sourceKey, ts: item.ts,
                   bucket: scope === 'work'
                     ? item.kind === 'slack' ? 'slackActions' : item.kind === 'followup' ? 'followups' : 'commitments'
-                    : nextDay.length ? 'comingUp' : item.kind === 'mail' ? 'mailWatch' : item.overdue ? 'overdue' : 'todo' }}
+                    : scopeData?.mailWatch?.some(mail => mail.id === item.id && isPromoted(mail)) ? 'mailWatch'
+                      : nextDay.length ? 'comingUp' : item.kind === 'mail' ? 'mailWatch' : item.overdue ? 'overdue' : 'todo' }}
                 onToggleCheck={(id, title, dm) => {
                   if (clearedLegIds.has(id) && 'age' in item) {
                     handleToggleLeg({ id, title: item.title, time: item.displayMeta, label: item.displayTitle,
@@ -1036,15 +1057,6 @@ export function V5Home({
             <div className="hr-progress-fill" style={{ width: progress + '%' }} />
           </div>
         </div>
-      )}
-      {personalHero && (
-        <aside className={personalHero.mode === 'quiet' ? 'hr-hero-quote' : 'hr-quote-footer'} aria-label="Daily quote">
-          {personalHero.mode === 'quiet' && <h2 className="hr-hero-label">Today's line</h2>}
-          <blockquote className="hr-quote-block">
-            <p className="hr-quote-text hr-quote-footer-text">“{todayQuote.text}”</p>
-            <footer className="hr-quote-attr">{formatQuoteAttribution(todayQuote)}</footer>
-          </blockquote>
-        </aside>
       )}
       <div className="hr-rail">
         {scope === 'personal' ? (
@@ -1338,13 +1350,44 @@ export function V5Home({
       <div className="trail-plan" role="region" aria-label={set + ' focus'}>
         {renderPanel(0)}
         {renderPanel(1)}
-      <button type="button" className="trail-pass" onClick={() => onStart(taskPrompt(scope, isoDate, {
-        title: ideaTitle, source: 'A little inspiration', prefill: ideaDetail + ' Suggest one concrete way to try this today.',
-      }), () => rememberIdea(scope, ideaTitle))}>
-        <span><small>A little inspiration <ArrowUpRight size={16} aria-hidden="true" /></small>
-          <strong>{ideaTitle}</strong><span>{ideaDetail}</span></span>
-        <PassArt />
-      </button>
+        <button type="button" className="trail-pass" data-inspiration={Boolean(inspiration) || undefined}
+          onClick={() => onStart(taskPrompt(scope, isoDate, {
+            title: ideaTitle, source: 'A little inspiration',
+            prefill: inspiration?.prompt ?? (ideaDetail + ' Suggest one concrete way to try this today.'),
+          }), inspiration ? undefined : () => rememberIdea(scope, ideaTitle))}>
+          <span>
+            <small>A little inspiration{modalityLabel && ` · ${modalityLabel}`} <ArrowUpRight size={16} aria-hidden="true" /></small>
+            <strong>{ideaTitle}</strong><span>{ideaDetail}</span>
+            {inspiration && (
+              <>
+                <span className="trail-pass-reason">{inspiration.reason}</span>
+                <span className="trail-pass-fit">
+                  <span className="trail-fit-bars" role="img" aria-label={`${inspiration.fitLabel}, ${inspiration.fit} of 4`}>
+                    {[1, 2, 3, 4].map(bar => <i key={bar} data-filled={bar <= inspiration.fit || undefined} />)}
+                  </span>
+                  <span>{[inspiration.domain, inspiration.duration].filter(Boolean).join(' · ')}</span>
+                </span>
+              </>
+            )}
+          </span>
+          <PassArt />
+          {modalityLabel && <span className="trail-pass-stub" aria-hidden="true">{modalityLabel.toUpperCase()}</span>}
+        </button>
+        {nextRotation && <p className="trail-next-rotation">Next rotation · {nextRotation}</p>}
+        {scope === 'personal' && (
+          <aside className="trail-quote-panel" aria-label="Today's line">
+            <h2>Today's line</h2>
+            <blockquote>
+              <p>“{quote.text}”</p>
+              <footer>{formatQuoteAttribution(quote)}</footer>
+            </blockquote>
+            {todayLine?.bridge && <p className="trail-quote-bridge"><strong>Why today:</strong> {todayLine.bridge}</p>}
+            <button type="button" className="trail-reflect" onClick={() => onStart(taskPrompt(scope, isoDate, {
+              title: quote.text, source: "Today's line", displayMeta: formatQuoteAttribution(quote),
+              prefill: todayLine?.prompt ?? 'Help me reflect on this line and find one way to apply it today.',
+            }))}>Reflect <ChevronRight size={16} aria-hidden="true" /></button>
+          </aside>
+        )}
         <div hidden={!expanded[scope][1]} id="plan-tools">{renderRail()}</div>
       </div>
       <dialog className="trail-dialog" ref={addDialog} aria-label="Add to today">

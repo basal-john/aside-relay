@@ -96,6 +96,9 @@ HOME_SNAPSHOT_FILE = Path(_env(
 HOME_DISMISSED_FILE = Path(_env(
     "ASIDE_RELAY_HOME_DISMISSED_FILE", str(HOME / ".local/state/aside-relay/home-dismissed.json")
 )).expanduser()
+HOME_PROACTIVE_FILE = Path(_env(
+    "ASIDE_RELAY_HOME_PROACTIVE_FILE", str(HOME / ".local/state/aside-relay/home-proactive.json")
+)).expanduser()
 HOME_VETTING_FILE = Path(_env(
     "ASIDE_RELAY_HOME_VETTING_FILE", str(HOME / ".local/state/aside-relay/home-vetting.json")
 )).expanduser()

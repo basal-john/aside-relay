@@ -4,7 +4,8 @@
 Collects an unvetted home snapshot across both Work and Personal scopes, gathers
 bounded local evidence, invokes Vertex AI (only when candidates/evidence changed
 or --force is passed), writes ~/.local/state/aside-relay/home-vetting.json
-atomically (0o600), and refreshes ~/.local/state/aside-relay/home-snapshot.json.
+atomically (0o600), refreshes the home snapshot, and generates daily home cards
+in a separate batch gated by the local date and input fingerprints.
 """
 from __future__ import annotations
 
@@ -19,6 +20,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 import config
+import home_proactive
 import home_snapshot
 import home_vetting
 
@@ -29,15 +31,21 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--output",
-        type=Path,
+        type=lambda value: Path(value).expanduser(),
         default=config.HOME_VETTING_FILE,
         help="Destination home-vetting.json path.",
     )
     parser.add_argument(
         "--snapshot-output",
-        type=Path,
+        type=lambda value: Path(value).expanduser(),
         default=config.HOME_SNAPSHOT_FILE,
         help="Destination home-snapshot.json path to refresh immediately.",
+    )
+    parser.add_argument(
+        "--proactive-output",
+        type=lambda value: Path(value).expanduser(),
+        default=config.HOME_PROACTIVE_FILE,
+        help="Destination home-proactive.json path.",
     )
     parser.add_argument(
         "--no-snapshot",
@@ -47,12 +55,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--force",
         action="store_true",
-        help="Bypass input-hash / TTL gate and force a fresh Vertex AI call.",
+        help="Force fresh Vertex AI vetting and proactive generation.",
     )
     parser.add_argument(
         "--dry-run",
         action="store_true",
-        help="Run vetting without writing home-vetting.json or refreshing home-snapshot.json.",
+        help="Run the Vertex AI passes without writing or refreshing caches.",
     )
     parser.add_argument(
         "--stdout",
@@ -109,7 +117,10 @@ def main(argv: list[str] | None = None) -> int:
                 f"{prefix}: vetted {len(items)} items via {result.get('model')} "
                 f"(flagged={suppressed})"
             )
-    return 0
+    return 0 if home_proactive.run_offline_pass(
+        output=args.proactive_output, snapshot_path=args.snapshot_output,
+        force=args.force, dry_run=args.dry_run, model=args.model,
+    ) else 1
 
 
 if __name__ == "__main__":

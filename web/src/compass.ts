@@ -7,6 +7,7 @@ export type HomeCompass = {
   week: string;
   checkIn: { label: string; prompt: string; skill?: string };
   mode: string;
+  modeLabel?: string;
   reportedDays: number;
 };
 
@@ -27,7 +28,9 @@ export function parseCompass(raw: unknown): HomeCompass | null {
   const data = rec(raw);
   if (!data) return null;
   const move = str(rec(data.oneMove)?.text);
-  if (!move) return null;
+  const mode = str(data.mode);
+  const modeLabel = str(data.modeLabel);
+  if (!move && !modeLabel && !['ordinary', 'busy', 'travel'].includes(mode)) return null;
   const checkIn = rec(data.checkIn);
   const lines = Array.isArray(data.lines) ? data.lines.map(str).filter(Boolean).slice(0, 3) : [];
   return {
@@ -40,7 +43,8 @@ export function parseCompass(raw: unknown): HomeCompass | null {
       prompt: str(checkIn?.prompt) || COMPASS_CHECKIN_PROMPT,
       ...(/^[a-z0-9-]{1,64}$/.test(str(checkIn?.skill)) ? { skill: str(checkIn?.skill) } : {}),
     },
-    mode: str(data.mode) || 'ordinary',
+    mode: mode || 'ordinary',
+    ...(modeLabel ? { modeLabel } : {}),
     reportedDays: Math.max(0, Math.floor(typeof data.reportedDays === 'number' ? data.reportedDays : 0)),
   };
 }

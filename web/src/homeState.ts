@@ -29,6 +29,9 @@ export type HomeTodoItem = {
   overdue?: boolean;
   allDay?: boolean;
   agentReady?: boolean;
+  actionLabel?: string;
+  vettedOpen?: boolean;
+  promoted?: boolean;
   account?: string | null;
   prefill: string;
   url?: string | null;
@@ -175,9 +178,36 @@ export type HomeScopeData = {
   briefingLine?: string;
   activeProject?: HomeActiveProject | null;
   compass?: HomeCompass | null;
+  inspiration?: HomeInspiration | null;
+  todayLine?: HomeTodayLine | null;
   todo: HomeTodoItem[];
   counts: HomeScopeCounts;
   oneOnOne?: string;
+};
+
+export type HomeInspirationModality = 'read' | 'watch' | 'do';
+
+export type HomeInspiration = {
+  title: string;
+  detail: string;
+  modality: HomeInspirationModality;
+  domain: string;
+  duration?: string;
+  fit: number;
+  fitLabel: string;
+  reason: string;
+  prompt: string;
+  generatedAt: string;
+  nextModality?: HomeInspirationModality;
+  nextDomain?: string;
+};
+
+export type HomeTodayLine = {
+  text: string;
+  author: string;
+  source?: string;
+  bridge: string;
+  prompt: string;
 };
 
 export type HomeSnapshot = {
@@ -357,6 +387,11 @@ const VALID_TODO_KINDS = new Set<HomeTodoKind>([
   'mail',
 ]);
 
+/** Read the explicit backend promotion flags. */
+export function isPromoted(item: object): boolean {
+  return ('vettedOpen' in item && item.vettedOpen === true) || ('promoted' in item && item.promoted === true);
+}
+
 function parseTodoItem(raw: unknown, index: number): HomeTodoItem | undefined {
   const row = asRecord(raw);
   if (!row) return;
@@ -368,6 +403,8 @@ function parseTodoItem(raw: unknown, index: number): HomeTodoItem | undefined {
   const displayTitle = asString(row.displayTitle).trim() || undefined;
   const displayMeta = asString(row.displayMeta).trim() || undefined;
   const sourceKey = asString(row.sourceKey).trim() || undefined;
+  const actionLabel = asString(row.actionLabel).trim();
+  const promoted = typeof row.promoted === 'boolean' ? row.promoted : row.needsAttention;
   return {
     id: asString(row.id) || `todo-${index}`,
     source,
@@ -380,12 +417,57 @@ function parseTodoItem(raw: unknown, index: number): HomeTodoItem | undefined {
     overdue: Boolean(row.overdue),
     allDay: Boolean(row.allDay),
     ...(row.agentReady !== undefined ? { agentReady: Boolean(row.agentReady) } : {}),
+    ...(actionLabel && Array.from(actionLabel).length <= 12 ? { actionLabel } : {}),
+    ...(typeof row.vettedOpen === 'boolean' ? { vettedOpen: row.vettedOpen } : {}),
+    ...(typeof promoted === 'boolean' ? { promoted } : {}),
     ...(typeof row.account === 'string' && row.account.trim() ? { account: row.account.trim() } : {}),
     prefill: asString(row.prefill) || `Handle: ${title}`,
     url: typeof row.url === 'string' ? row.url : null,
     sessionId: typeof row.sessionId === 'string' && row.sessionId ? row.sessionId : null,
     ts: typeof row.ts === 'number' && Number.isFinite(row.ts) ? row.ts : undefined,
   };
+}
+
+function parseModality(raw: unknown): HomeInspirationModality | undefined {
+  if (raw === 'read' || raw === 'watch' || raw === 'do') return raw;
+}
+
+function parseInspiration(raw: unknown): HomeInspiration | null {
+  const row = asRecord(raw);
+  if (!row) return null;
+  const title = asString(row.title).trim();
+  const detail = asString(row.detail).trim();
+  const modality = parseModality(row.modality);
+  const domain = asString(row.domain).trim();
+  const duration = asString(row.duration).trim();
+  const { fit } = row;
+  const fitLabel = asString(row.fitLabel).trim();
+  const reason = asString(row.reason).trim();
+  const prompt = asString(row.prompt).trim();
+  const generatedAt = asString(row.generatedAt).trim();
+  if (!title || !detail || !modality || !domain || !fitLabel || !reason || !prompt
+    || typeof fit !== 'number' || !Number.isInteger(fit) || fit < 1 || fit > 4
+    || !/^\d{4}-\d{2}-\d{2}T/.test(generatedAt) || !Number.isFinite(Date.parse(generatedAt))) return null;
+  const nextModality = parseModality(row.nextModality);
+  const nextDomain = asString(row.nextDomain).trim();
+  return {
+    title, detail, modality, domain, fit, fitLabel, reason, prompt, generatedAt,
+    ...(duration ? { duration } : {}),
+    ...(nextModality ? { nextModality } : {}),
+    ...(nextDomain ? { nextDomain } : {}),
+  };
+}
+
+function parseTodayLine(raw: unknown): HomeTodayLine | null {
+  const row = asRecord(raw);
+  if (!row) return null;
+  const text = asString(row.text).trim();
+  const author = asString(row.author).trim();
+  const source = asString(row.source).trim();
+  const bridge = asString(row.bridge).trim();
+  const prompt = asString(row.prompt).trim();
+  if (!text || !author || !prompt) return null;
+  return { text, author, bridge, prompt, ...(source ? { source } : {}) };
 }
 
 function parseFollowupItem(raw: unknown, index: number): HomeFollowupItem | undefined {
@@ -629,6 +711,8 @@ function parseScopeData(raw: unknown): HomeScopeData | undefined {
     ...(briefingLine ? { briefingLine } : {}),
     activeProject,
     ...(compass ? { compass } : {}),
+    inspiration: parseInspiration(data.inspiration),
+    todayLine: parseTodayLine(data.todayLine),
     todo,
     counts,
     ...(oneOnOne ? { oneOnOne } : {}),
@@ -878,17 +962,25 @@ export function splitPersonalItems(
   const combined: HomeTodoItem[] = [];
   const seenIds = new Set<string>();
   const seenTitles = new Set<string>();
+  const promotedMail = new Map((scopeData?.mailWatch ?? []).filter(isPromoted).map(item => [item.id, item]));
   const add = (item: HomeTodoItem) => {
     if (item.source === 'PR' || isPrReviewText(item.title)) return;
     const normTitle = normalizeDedupTitle(item.title);
     if (seenIds.has(item.id) || (normTitle && seenTitles.has(normTitle))) return;
     seenIds.add(item.id);
     if (normTitle) seenTitles.add(normTitle);
-    combined.push(item);
+    const promotion = promotedMail.get(item.id);
+    combined.push(promotion ? {
+      ...item,
+      ...(promotion.vettedOpen !== undefined ? { vettedOpen: promotion.vettedOpen } : {}),
+      ...(promotion.promoted !== undefined ? { promoted: promotion.promoted } : {}),
+      ...(promotion.actionLabel ? { actionLabel: promotion.actionLabel } : {}),
+    } : item);
   };
   for (const item of scopeData?.overdue ?? []) add({ ...item, overdue: true });
   for (const item of scopeData?.needsMe ?? []) add(item);
   for (const item of scopeData?.todo ?? []) add(item);
+  for (const item of promotedMail.values()) add(item);
 
   const merged = mergeNeedsYou(combined, sessions, 'personal', nowMs, dismissedIds, dismissedSessions);
   const overdue: HomeTodoItem[] = [];

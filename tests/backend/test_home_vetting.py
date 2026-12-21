@@ -377,7 +377,21 @@ class HomeVettingTests(support.IsolatedBackendTest):
             self.assertEqual(second["reason"], "unchanged")
             self.assertEqual(post_mock.call_count, 1)
 
-            # 3rd run after evidence changes -> triggers Vertex AI call again!
+            refreshed_at = FIXED_NOW + dt.timedelta(minutes=16)
+            home_vetting.write_vetting_atomic(self.vetting_file, {
+                **first, "vettedAtEpoch": (refreshed_at + dt.timedelta(minutes=1)).timestamp(),
+            })
+            refreshed = await home_vetting.vet_home_snapshot(
+                now_dt=refreshed_at,
+                snapshot=snap,
+                vetting_path=self.vetting_file,
+                include_completed_reminders=False,
+            )
+            self.assertTrue(refreshed["ok"])
+            self.assertFalse(refreshed["skipped"])
+            self.assertEqual(refreshed["vettedAtEpoch"], refreshed_at.timestamp())
+            self.assertEqual(post_mock.call_count, 2)
+
             self.brief_file.parent.mkdir(parents=True, exist_ok=True)
             self.brief_file.write_text(
                 json.dumps({"ts": "2026-12-15T09:55:00+01:00", "done": "Replied to Morgan on staging outage"}) + "\n",
@@ -391,7 +405,7 @@ class HomeVettingTests(support.IsolatedBackendTest):
             )
             self.assertTrue(third["ok"])
             self.assertFalse(third["skipped"])
-            self.assertEqual(post_mock.call_count, 2)
+            self.assertEqual(post_mock.call_count, 3)
 
     # ------------------------------------------------------------------
     # Fallback model retry & preservation of existing vetting on failure
@@ -637,10 +651,12 @@ class HomeVettingTests(support.IsolatedBackendTest):
             "items": {"fu-1": {"decision": "handled"}},
         })
         save_mock = AsyncMock(return_value={"ok": True})
+        proactive_mock = MagicMock(return_value=True)
         out = io.StringIO()
         with (
             patch.object(home_vetting, "vet_home_snapshot", vet_mock),
             patch.object(home_snapshot, "collect_and_save", save_mock),
+            patch.object(vet_cli.home_proactive, "run_offline_pass", proactive_mock),
             redirect_stdout(out),
         ):
             rc = vet_cli.main([
@@ -652,6 +668,10 @@ class HomeVettingTests(support.IsolatedBackendTest):
         self.assertEqual(rc, 0)
         vet_mock.assert_awaited_once()
         save_mock.assert_awaited_once_with(self.snapshot_file)
+        proactive_mock.assert_called_once_with(
+            output=config.HOME_PROACTIVE_FILE, snapshot_path=self.snapshot_file,
+            force=True, dry_run=False, model=None,
+        )
         self.assertIn("vetted 1 items", out.getvalue())
 
     def test_vet_cli_exits_nonzero_on_error_without_refreshing_snapshot(self):
@@ -894,7 +914,7 @@ class HomeVettingTests(support.IsolatedBackendTest):
         self.assertEqual(home_vetting._read_aside_chat_outcomes(corrupt_db, FIXED_NOW - dt.timedelta(days=7)), [])
 
     def test_prompt_v4_rules_and_candidate_full_slack_text_and_thread_context(self):
-        self.assertEqual(home_vetting.VETTING_PROMPT_VERSION, 7)
+        self.assertEqual(home_vetting.VETTING_PROMPT_VERSION, 8)
         self.assertIn("Routine FYI / status-report / done-list", home_vetting._SYSTEM_PROMPT)
         self.assertIn("@Alex Example", home_vetting._SYSTEM_PROMPT)
         self.assertIn("JIRA LIVE STATUS RULE", home_vetting._SYSTEM_PROMPT)
@@ -1349,7 +1369,7 @@ class HomeVettingTests(support.IsolatedBackendTest):
             )
 
         self.assertTrue(vet_res["ok"])
-        self.assertEqual(vet_res["promptVersion"], 7)
+        self.assertEqual(vet_res["promptVersion"], 8)
         self.assertNotIn("—", vet_res["briefings"]["work"])
         self.assertNotIn("!", vet_res["briefings"]["work"])
         self.assertEqual(
@@ -1390,4 +1410,83 @@ class HomeVettingTests(support.IsolatedBackendTest):
         self.assertEqual(hm_item["displayTitle"], "H&M torn jeans claim")
         self.assertEqual(hm_item["fingerprint"], raw_hm_fp)
         self.assertEqual(home_vetting.item_fingerprint("personal", "mailWatch", hm_item), raw_hm_fp)
+
+    async def test_personal_claim_vetting_promotes_only_supported_action_in_get(self):
+        self.personal_cache_file.parent.mkdir(parents=True)
+        self.personal_cache_file.write_text(json.dumps({
+            "version": 1,
+            "returnsAndClaims": [
+                {"id": "open", "subject": "Warranty claim for desk", "snippet": "Please send photos by Friday."},
+                {"id": "resolved", "subject": "Return for monitor", "snippet": "Refund credited yesterday."},
+                {"id": "uncertain", "subject": "Warranty claim for cabinet", "snippet": "We received your email."},
+                {"id": "waiting", "subject": "Return for toaster", "snippet": "We will send the label."},
+            ],
+        }), encoding="utf-8")
+        with patch.object(home_snapshot, "collect_reminders", new_callable=AsyncMock, return_value={"ok": True}):
+            first = await home_snapshot.collect_home_snapshot(now_dt=FIXED_NOW, apply_vetting=False)
+            following_day = FIXED_NOW + dt.timedelta(days=1)
+            later = await home_snapshot.collect_home_snapshot(now_dt=following_day, apply_vetting=False)
+        candidates = {item["title"]: item for item in home_vetting.extract_candidates(first)}
+        open_claim = candidates["Warranty claim for desk"]
+        resolved = candidates["Return for monitor"]
+        uncertain = candidates["Warranty claim for cabinet"]
+        waiting = candidates["Return for toaster"]
+        self.assertEqual(open_claim["mailCategory"], "returnsAndClaims")
+        self.assertEqual(open_claim["text"], "Please send photos by Friday.")
+        self.assertEqual(
+            {item["id"]: item["fingerprint"] for item in home_vetting.extract_candidates(later)},
+            {item["id"]: item["fingerprint"] for item in candidates.values()},
+        )
+        verdicts = [
+            {"id": open_claim["id"], "decision": "keep", "confidence": "high", "evidence": "Seller asks for photos by Friday.",
+             "vettedOpen": True, "actionLabel": "Review claim status"},
+            {"id": resolved["id"], "decision": "handled", "confidence": "high", "evidence": "Refund credited yesterday."},
+            {"id": uncertain["id"], "decision": "stale", "confidence": "high", "evidence": "No concrete evidence"},
+            {"id": waiting["id"], "decision": "keep", "confidence": "medium", "evidence": "Seller will send a label.",
+             "vettedOpen": True, "actionLabel": "Draft"},
+        ]
+        with (
+            patch.object(home_vetting, "_fetch_vertex_token", return_value="fixture-token"),
+            patch.object(home_vetting.httpx, "post", return_value=_vertex_ok_response(verdicts)) as post,
+        ):
+            result = await home_vetting.vet_home_snapshot(
+                snapshot=first, now_dt=FIXED_NOW, include_completed_reminders=False,
+            )
+        self.assertTrue(result["ok"])
+        post.assert_called_once()
+        verdict_props = home_vetting._VERTEX_RESPONSE_SCHEMA["properties"]["verdicts"]["items"]["properties"]
+        self.assertEqual(verdict_props["vettedOpen"]["type"], "BOOLEAN")
+        self.assertEqual(verdict_props["actionLabel"]["type"], "STRING")
+
+        home_snapshot.store.reset_memory()
+        self.addCleanup(home_snapshot.store.reset_memory)
+        with (
+            patch.object(home_snapshot.store, "_path_override", self.snapshot_file),
+            patch.object(home_snapshot.store, "_dismissed_path_override", self.root / "dismissed.json"),
+            patch.object(home_snapshot, "_local_now", return_value=FIXED_NOW),
+            patch.object(home_snapshot, "collect_reminders", new_callable=AsyncMock, return_value={"ok": True}),
+        ):
+            await home_snapshot.collect_and_save(output_path=self.snapshot_file)
+            async with support.api_client() as client:
+                response = await client.get("/api/home-snapshot", params={"scope": "personal"})
+        self.assertEqual(response.status_code, 200)
+        personal = response.json()["scopes"]["personal"]
+        self.assertEqual([item["id"] for item in personal["mailWatch"]], [open_claim["id"], uncertain["id"], waiting["id"]])
+        self.assertEqual({item["id"] for item in personal["later"]}, {uncertain["id"], waiting["id"]})
+        promoted = personal["mailWatch"][0]
+        self.assertIs(promoted["vettedOpen"], True)
+        self.assertEqual(promoted["actionLabel"], "Review claim")
+        self.assertNotIn("_mailText", promoted)
+        self.assertNotIn("_mailCategory", promoted)
+        self.assertNotIn("vettedOpen", personal["mailWatch"][1])
+        self.assertNotIn("vettedOpen", personal["mailWatch"][2])
+
+        mail_cache = json.loads(self.personal_cache_file.read_text(encoding="utf-8"))
+        mail_cache["returnsAndClaims"][0]["snippet"] = "The seller will send a replacement."
+        self.personal_cache_file.write_text(json.dumps(mail_cache), encoding="utf-8")
+        with patch.object(home_snapshot, "collect_reminders", new_callable=AsyncMock, return_value={"ok": True}):
+            updated = await home_snapshot.collect_home_snapshot(now_dt=FIXED_NOW)
+        updated_claim = next(item for item in updated["scopes"]["personal"]["mailWatch"] if item["id"] == open_claim["id"])
+        self.assertEqual(home_vetting.item_fingerprint("personal", "mailWatch", updated_claim), open_claim["fingerprint"])
+        self.assertNotIn("vettedOpen", updated_claim)
 
