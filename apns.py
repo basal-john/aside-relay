@@ -15,7 +15,8 @@ import tempfile
 import threading
 import time
 import uuid
-from collections import deque
+from collections import Counter, deque
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -33,6 +34,8 @@ ENVIRONMENTS = {"production": "production", "development": "development", "sandb
 MAX_PAYLOAD_BYTES = 4096
 TOKEN_REFRESH_SEC = 50 * 60  # Apple rejects provider tokens older than one hour.
 PUSH_TIMEOUT_SEC = 10
+RETRY_BACKOFF_SEC = 1.0
+CLI_DELIVERY_TIMEOUT_SEC = 17
 TOKEN_LIMIT = 16
 _DEVICE_TOKEN = re.compile(r"[0-9a-f]{64,200}")
 _TOPIC = re.compile(r"[A-Za-z0-9.-]{1,155}")
@@ -272,6 +275,7 @@ class ApnsSender:
         self._transport = transport
         self._signer = signer
         self._client: httpx.AsyncClient | None = None
+        self._inflight: Counter[httpx.AsyncClient] = Counter()
         self._slots = asyncio.Semaphore(4)
         self.results: deque[dict] = deque(maxlen=20)
         self.receipts: deque[dict] = deque(maxlen=20)
@@ -295,13 +299,34 @@ class ApnsSender:
     def _http(self) -> httpx.AsyncClient:
         if self._client is None:
             self._client = httpx.AsyncClient(http2=self._transport is None, transport=self._transport,
-                                             timeout=PUSH_TIMEOUT_SEC)
+                                             timeout=httpx.Timeout(PUSH_TIMEOUT_SEC, connect=7.0))
         return self._client
 
+    @asynccontextmanager
+    async def _connection(self):
+        """Detach failed pools immediately; the last borrower closes the retired pool."""
+        client = self._http()
+        self._inflight[client] += 1
+        try:
+            yield client
+        except httpx.TransportError:
+            if self._transport is None and self._client is client:
+                self._client = None
+            raise
+        finally:
+            self._inflight[client] -= 1
+            if not self._inflight[client]:
+                del self._inflight[client]
+                if self._client is not client:
+                    try:
+                        await client.aclose()
+                    except Exception as error:
+                        log.warning("Closing retired APNs connection failed (%s).", type(error).__name__)
+
     async def close(self) -> None:
-        if self._client is not None:
-            await self._client.aclose()
-            self._client = None
+        client, self._client = self._client, None
+        if client is not None and client not in self._inflight:
+            await client.aclose()
 
     async def send(self, title: str, body: str, *, session_id: str = "", run_id: str = "",
                    event: str = "") -> list[Result]:
@@ -322,7 +347,8 @@ class ApnsSender:
         topic = self.settings.topic
         result = Result(token, None)
         async with self._slots:
-            for attempt in range(2):
+            transport_retried = token_refreshed = False
+            while True:
                 headers = {
                     "authorization": f"bearer {self._signer.token()}",
                     "apns-topic": topic, "apns-push-type": "alert", "apns-priority": "10",
@@ -331,8 +357,19 @@ class ApnsSender:
                 if collapse:
                     headers["apns-collapse-id"] = collapse
                 try:
-                    response = await self._http().post(f"{host}/3/device/{token}", content=payload, headers=headers)
+                    async with self._connection() as client:
+                        response = await client.post(f"{host}/3/device/{token}", content=payload, headers=headers)
                 except Exception as error:
+                    # A read/write failure can follow delivery. Only replay those alerts
+                    # when the caller supplied a collapse ID for APNs to coalesce.
+                    transient = isinstance(error, (httpx.ConnectTimeout, httpx.ConnectError,
+                                                   httpx.PoolTimeout, httpx.RemoteProtocolError))
+                    if collapse and isinstance(error, (httpx.ReadError, httpx.WriteError)):
+                        transient = True
+                    if transient and not transport_retried:
+                        transport_retried = True
+                        await asyncio.sleep(RETRY_BACKOFF_SEC)
+                        continue
                     result = Result(token, None, reason=type(error).__name__)
                     break
                 reason = None
@@ -342,7 +379,8 @@ class ApnsSender:
                     except ValueError:
                         reason = None
                 result = Result(token, response.status_code, response.headers.get("apns-id"), reason)
-                if response.status_code == 403 and reason == "ExpiredProviderToken" and attempt == 0:
+                if response.status_code == 403 and reason == "ExpiredProviderToken" and not token_refreshed:
+                    token_refreshed = True
                     self._signer.invalidate()
                     continue
                 break
@@ -398,7 +436,13 @@ async def _cli(title: str, body: str, session_id: str, event: str = "Test", run_
         print(f"APNs not configured ({sender.error or 'missing settings'}).")
         return 2
     try:
-        results = await sender.send(title, body, session_id=session_id, run_id=run_id, event=event)
+        results = await asyncio.wait_for(
+            sender.send(title, body, session_id=session_id, run_id=run_id, event=event),
+            timeout=CLI_DELIVERY_TIMEOUT_SEC,
+        )
+    except asyncio.TimeoutError:
+        print("APNs delivery timed out.")
+        return 1
     finally:
         await sender.close()
     if not results:

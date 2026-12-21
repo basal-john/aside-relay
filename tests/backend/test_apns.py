@@ -118,12 +118,16 @@ class SenderTests(support.IsolatedBackendTest):
         self.settings = apns.ApnsConfig("ABCDEFGHIJ", "TEAMID1234", self.root / "k.p8", "com.example.app",
                                         "production")
         self.store = apns.TokenStore(self.root / "tokens.json")
+        self.enterContext(patch.object(apns, "RETRY_BACKOFF_SEC", 0))
         self.requests = []
         self.replies = []
 
         def handler(request: httpx.Request) -> httpx.Response:
             self.requests.append(request)
-            return self.replies.pop(0) if self.replies else httpx.Response(200, headers={"apns-id": "ID-1"})
+            reply = self.replies.pop(0) if self.replies else httpx.Response(200, headers={"apns-id": "ID-1"})
+            if isinstance(reply, Exception):
+                raise reply
+            return reply
 
         self.sender = apns.ApnsSender(self.settings, self.store, transport=httpx.MockTransport(handler),
                                       signer=apns.TokenSigner(pem, "ABCDEFGHIJ", "TEAMID1234"))
@@ -168,6 +172,7 @@ class SenderTests(support.IsolatedBackendTest):
                         httpx.Response(410, json={"reason": "Unregistered"})]
         results = await self.sender.send("t", "b")
         self.assertEqual(sorted(r.reason for r in results), ["BadDeviceToken", "Unregistered"])
+        self.assertEqual(len(self.requests), 2)
         self.assertEqual(self.store.records, {})
         self.assertFalse(self.sender.active)
 
@@ -183,6 +188,7 @@ class SenderTests(support.IsolatedBackendTest):
         self.store.register(TOKEN, environment="production", device_id="a", bundle_id=None)
         self.replies = [httpx.Response(403, json={"reason": "InvalidProviderToken"})]
         results = await self.sender.send("t", "b")
+        self.assertEqual(len(self.requests), 1)
         self.assertEqual((results[0].status, results[0].reason), (403, "InvalidProviderToken"))
         self.assertIn(TOKEN, self.store.records)
         self.assertEqual(self.sender.status()["results"][-1]["reason"], "InvalidProviderToken")
@@ -196,6 +202,93 @@ class SenderTests(support.IsolatedBackendTest):
         results = await sender.send("t", "b")
         await sender.close()
         self.assertEqual((results[0].status, results[0].reason), (None, "ConnectError"))
+
+    async def test_transient_retry_and_ambiguous_delivery_policy(self):
+        self.store.register(TOKEN, environment="production", device_id="a", bundle_id=None)
+        for error, run_id, should_retry in (
+            (httpx.ConnectTimeout, "", True), (httpx.ConnectError, "", True),
+            (httpx.RemoteProtocolError, "", True), (httpx.PoolTimeout, "", True),
+            (httpx.WriteError, "", False), (httpx.ReadError, "", False),
+            (httpx.WriteError, "run", True), (httpx.ReadError, "run", True),
+        ):
+            with self.subTest(error=error.__name__, run_id=run_id):
+                self.requests.clear()
+                self.replies = [error("transient")]
+                result, = await self.sender.send("t", "b", run_id=run_id)
+                self.assertEqual(len(self.requests), 2 if should_retry else 1)
+                self.assertEqual(result.ok, should_retry)
+                if should_retry:
+                    self.assertEqual(self.requests[0].content, self.requests[1].content)
+                self.assertIn(TOKEN, self.store.records)
+
+    async def test_repeated_transport_or_provider_failure_stops(self):
+        self.store.register(TOKEN, environment="production", device_id="a", bundle_id=None)
+        for reply, reason in ((httpx.ConnectTimeout("down"), "ConnectTimeout"),
+                              (httpx.Response(403, json={"reason": "ExpiredProviderToken"}), "ExpiredProviderToken")):
+            with self.subTest(reason=reason):
+                self.requests.clear()
+                self.replies = [reply, reply]
+                result, = await self.sender.send("t", "b")
+                self.assertEqual(len(self.requests), 2)
+                self.assertEqual(result.reason, reason)
+                self.assertEqual(self.sender.results[-1]["reason"], reason)
+                self.assertIn(TOKEN, self.store.records)
+
+    async def test_transport_and_expired_token_have_independent_retry_limits(self):
+        self.store.register(TOKEN, environment="production", device_id="a", bundle_id=None)
+        expired = httpx.Response(403, json={"reason": "ExpiredProviderToken"})
+        transient = httpx.ConnectError("offline")
+        for replies in ([expired, transient], [transient, expired]):
+            with self.subTest(replies=replies):
+                self.requests.clear()
+                self.replies = list(replies)
+                result, = await self.sender.send("t", "b")
+                self.assertTrue(result.ok)
+                self.assertEqual(len(self.requests), 3)
+
+    async def test_rotated_client_stays_open_for_inflight_sibling(self):
+        for token in (TOKEN, OTHER):
+            self.store.register(token, environment="production", device_id=None, bundle_id=None)
+        self.sender._transport = None
+        sibling_started = asyncio.Event()
+        retried = asyncio.Event()
+        original = AsyncMock()
+        original.aclose.side_effect = httpx.CloseError("closed by peer")
+        replacement = AsyncMock()
+
+        async def original_post(url, **kwargs):
+            if url.endswith(TOKEN):
+                await sibling_started.wait()
+                raise httpx.ConnectError("offline")
+            sibling_started.set()
+            await retried.wait()
+            original.aclose.assert_not_awaited()
+            return httpx.Response(200)
+
+        async def replacement_post(url, **kwargs):
+            self.assertTrue(url.endswith(TOKEN))
+            retried.set()
+            return httpx.Response(200)
+
+        original.post.side_effect = original_post
+        replacement.post.side_effect = replacement_post
+        with patch.object(httpx, "AsyncClient", side_effect=[original, replacement]) as clients:
+            results = await asyncio.wait_for(self.sender.send("t", "b"), 2)
+        self.assertTrue(all(r.ok for r in results))
+        self.assertEqual(clients.call_count, 2)
+        self.assertEqual(clients.call_args.kwargs["timeout"].connect, 7.0)
+        original.aclose.assert_awaited_once()
+        replacement.aclose.assert_not_awaited()
+        self.assertIs(self.sender._client, replacement)
+
+    async def test_watchdog_cli_deadline_closes_sender_and_returns_failure(self):
+        sender = Mock(configured=True, close=AsyncMock())
+        async def stalled(*args, **kwargs):
+            await asyncio.Event().wait()
+        sender.send = stalled
+        with patch.object(apns, "create", return_value=sender), patch.object(apns, "CLI_DELIVERY_TIMEOUT_SEC", 0.01):
+            self.assertEqual(await apns._cli("t", "b", ""), 1)
+        sender.close.assert_awaited_once()
 
     def test_store_keeps_one_token_per_device_and_persists_privately(self):
         self.store.register(TOKEN, environment="production", device_id="dev", bundle_id=None)

@@ -16,6 +16,7 @@ import contextlib
 import json
 import logging
 import time
+from collections.abc import Callable
 from typing import Any
 
 import config
@@ -196,12 +197,14 @@ class MCPClient:
         return text
 
     async def repl(self, code: str, *, title: str = "Bridge", timeout: float | None = None,
-                   wrap: bool = True) -> str:
+                   wrap: bool = True, on_session: Callable[[str | None], None] | None = None) -> str:
         """JS 실행 후 console.log 출력을 문자열로 반환."""
         timeout = timeout or config.MCP_CALL_TIMEOUT
         body = _WRAP % code if wrap else code
         async with self._call_lock:
             await self.ensure()
+            if on_session is not None:
+                on_session(self.session_pwd)
             try:
                 out = await self._raw_repl(body, title, timeout)
             except (ConnectionError, BrokenPipeError, TimeoutError, RuntimeError) as exc:
@@ -219,9 +222,9 @@ class MCPClient:
             return out
 
     async def repl_json(self, code: str, *, title: str = "Bridge",
-                        timeout: float | None = None) -> Any:
+                        timeout: float | None = None, on_session: Callable[[str | None], None] | None = None) -> Any:
         """마지막 줄을 JSON으로 파싱. JS 쪽에서 console.log(JSON.stringify(...)) 할 것."""
-        out = await self.repl(code, title=title, timeout=timeout)
+        out = await self.repl(code, title=title, timeout=timeout, on_session=on_session)
         for line in reversed(out.strip().splitlines()):
             line = line.strip()
             if line.startswith(("{", "[")):

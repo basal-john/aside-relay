@@ -20,6 +20,7 @@ import logging
 import math
 import tempfile
 import time
+import uuid
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -96,6 +97,50 @@ _ATTACH = """
 """ % ATTACH_TIMEOUT_MS
 
 
+async def _browser_json(code: str, *, title: str, timeout: float):
+    """Emit small results inline and keep large results out of the REPL stdout buffer."""
+    filename = f".relay-{uuid.uuid4().hex}.json"
+    session_pwd = mcp.session_pwd
+
+    def remember_session(pwd: str | None) -> None:
+        nonlocal session_pwd
+        session_pwd = pwd
+    code += f"""
+  const json = JSON.stringify(result);
+  if (json.length <= 12000) {{
+    console.log(json);
+  }} else {{
+    const dir = pwd + '/artifacts';
+    const fp = dir + '/' + {_jsq(filename)};
+    await fs.mkdir(dir, {{ recursive: true }});
+    await fs.writeFile(fp, json);
+    console.log(JSON.stringify({{ __relayArtifactPath: fp }}));
+  }}
+"""
+    try:
+        reply = await mcp.repl_json(code, title=title, timeout=timeout, on_session=remember_session)
+    except BaseException:
+        if session_pwd:
+            directory = Path(session_pwd).resolve() / "artifacts"
+            if directory.resolve() == directory:
+                (directory / filename).unlink(missing_ok=True)
+        raise
+    if not isinstance(reply, dict) or "__relayArtifactPath" not in reply:
+        return reply
+    marker = reply["__relayArtifactPath"]
+    if not isinstance(marker, str):
+        raise ValueError("Invalid browser artifact path")
+    path = Path(marker)
+    root = Path(session_pwd).resolve() if session_pwd else path.parent.parent.resolve()
+    if (not path.is_absolute() or path.name != filename or path.is_symlink()
+            or path.parent.name != "artifacts" or path.parent.resolve() != root / "artifacts"):
+        raise ValueError("Invalid browser artifact path")
+    try:
+        return json.loads(path.read_bytes())
+    finally:
+        path.unlink(missing_ok=True)
+
+
 # --------------------------------------------------------------------- 목록
 async def list_tabs(force: bool = False, session_id: str | None = None, *, show_all: bool = False) -> list[dict]:
     global _tabs_cache
@@ -110,13 +155,15 @@ async def list_tabs(force: bool = False, session_id: str | None = None, *, show_
         code = """
   const bt = await listBrowserTabs();
   const ct = await chrome.tabs.query({});
-  const merged = bt.map(t => {
+  const result = bt.map(t => {
     const c = ct.find(c => c.id === t.id) || ct.find(c => c.url === t.url && c.windowId === t.windowId);
     return {
       targetId: t.targetId,
       title: c?.title?.trim() || t.title || '',
       url: t.url,
-      favicon: t.faviconUrl || null,
+      favicon: typeof t.faviconUrl === 'string' && t.faviconUrl.length <= 2048 &&
+        ['http://', 'https://', 'data:image/'].some(prefix => t.faviconUrl.toLowerCase().startsWith(prefix))
+        ? t.faviconUrl : null,
       active: !!t.active,
       windowId: t.windowId,
       index: c ? c.index : null,
@@ -126,9 +173,8 @@ async def list_tabs(force: bool = False, session_id: str | None = None, *, show_
       lastAccessed: c ? (c.lastAccessed || null) : null,   // 마지막 활성 시각(ms) — 최근 사용 정렬용
     };
   });
-  console.log(JSON.stringify(merged));
 """
-        tabs = await mcp.repl_json(code, title="Listing browser tabs", timeout=45)
+        tabs = await _browser_json(code, title="Listing browser tabs", timeout=45)
         current_targets = {tab["targetId"] for tab in tabs}
         for target in list(_page_titles):
             if target not in current_targets:
@@ -285,13 +331,13 @@ async def tab_text(target_id: str, *, interactive: bool = False, session_id: str
     try {{ text = await pg.evaluate(() => document.body ? document.body.innerText : ''); }} catch (e) {{}}
   }}
   const useTree = tree.trim().length >= 80;
-  console.log(JSON.stringify({{
+  const result = {{
     url: pg.url(), title: await pg.title(),
     mode: useTree ? 'snapshot' : 'innerText',
     content: (useTree ? tree : text).slice(0, 200000),
-  }}));
+  }};
 """
-    return await mcp.repl_json(code, title="Reading page", timeout=90)
+    return await _browser_json(code, title="Reading page", timeout=90)
 
 
 # --------------------------------------------------------------------- 수명주기
