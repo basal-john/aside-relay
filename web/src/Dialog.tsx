@@ -57,8 +57,12 @@ export function Dialog({ title, description, back, headerMeta, children, onClose
     };
     const start = (event: PointerEvent) => {
       if (gesture || event.pointerType !== 'touch' || !(event.target instanceof Element) || !event.target.closest('[data-sheet-grip]')) return;
-      returnAnimation?.stop();
-      returnAnimation = undefined;
+      if (returnAnimation) {
+        const grabbedOffset = offset;
+        returnAnimation.stop();
+        returnAnimation = undefined;
+        setOffset(grabbedOffset);
+      }
       gesture = { id: event.pointerId, y: event.clientY - offset, time: event.timeStamp, velocity: 0 };
     };
     const move = (event: PointerEvent) => {
