@@ -1,6 +1,6 @@
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { PlaneArt, PassArt } from './TrailArt';
-import { needsAttention, readAdded, updateAdded, taskPrompt, trailIdea, rememberIdea, type AddedTask, type PlanItem } from './trailPlan';
+import { needsAttention, readAdded, updateAdded, taskPrompt, trailIdea, rememberIdea, availableInspiration, rememberInspiration, commitInspiration, subscribeInspiration, type AddedTask, type PlanItem } from './trailPlan';
 import './trailDialog.css';
 import { ArrowUpRight, Check, ChevronDown, ChevronRight, RefreshCw, X } from 'lucide-react';
 import {
@@ -634,6 +634,9 @@ export function V5Home({
     () => filterStaleResurrections(syncState, scope, rawScopeData),
     [rawScopeData, scope, syncState],
   );
+  const inspiration = useSyncExternalStore(subscribeInspiration,
+    () => availableInspiration(scope, isoDate, scopeData?.inspiration),
+    () => scopeData?.inspiration ?? null);
   const compactAge = formatCompactSweepAge(meta.generatedAtEpoch, effectiveNowMs);
   const updatedAge = formatSweepAge(meta.generatedAtEpoch, effectiveNowMs);
 
@@ -936,7 +939,6 @@ export function V5Home({
   const completed = (item: PlanItem) => checkedIds.has(item.id) || clearedLegIds.has(item.id);
   const totalTasks = items.length + added.length;
   const progress = totalTasks ? Math.round(100 * (items.filter(completed).length + added.filter(task => task.done).length) / totalTasks) : 0;
-  const inspiration = scopeData?.inspiration;
   const [ideaTitle, ideaDetail] = inspiration ? [inspiration.title, inspiration.detail] : trailIdea(scope, isoDate);
   const modalityLabel = inspiration && MODALITY_LABELS[inspiration.modality];
   const nextRotation = [inspiration?.nextModality && MODALITY_LABELS[inspiration.nextModality], inspiration?.nextDomain]
@@ -1354,7 +1356,21 @@ export function V5Home({
           onClick={() => onStart(taskPrompt(scope, isoDate, {
             title: ideaTitle, source: 'A little inspiration',
             prefill: inspiration?.prompt ?? (ideaDetail + ' Suggest one concrete way to try this today.'),
-          }), inspiration ? undefined : () => rememberIdea(scope, ideaTitle))}>
+          }), () => {
+            rememberIdea(scope, ideaTitle);
+            if (!inspiration) return;
+            rememberInspiration(scope, isoDate, inspiration);
+            void request(`/api/home-snapshot/inspiration/advance?scope=${scope}`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ id: inspiration.id, title: inspiration.title }),
+            }).then(async response => {
+              if (!response.ok) return;
+              const snapshot = parseHomeSnapshot(await response.json());
+              const updated = snapshot?.scopes[scope];
+              if (updated) commitInspiration(scope, isoDate, updated.inspiration ?? null);
+            }).catch(() => {});
+          })}>
           <span>
             <small>A little inspiration{modalityLabel && ` · ${modalityLabel}`} <ArrowUpRight size={16} aria-hidden="true" /></small>
             <strong>{ideaTitle}</strong><span>{ideaDetail}</span>

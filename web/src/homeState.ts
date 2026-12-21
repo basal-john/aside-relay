@@ -188,6 +188,7 @@ export type HomeScopeData = {
 export type HomeInspirationModality = 'read' | 'watch' | 'do';
 
 export type HomeInspiration = {
+  id?: string;
   title: string;
   detail: string;
   modality: HomeInspirationModality;
@@ -432,7 +433,7 @@ function parseModality(raw: unknown): HomeInspirationModality | undefined {
   if (raw === 'read' || raw === 'watch' || raw === 'do') return raw;
 }
 
-function parseInspiration(raw: unknown): HomeInspiration | null {
+export function parseInspiration(raw: unknown): HomeInspiration | null {
   const row = asRecord(raw);
   if (!row) return null;
   const title = asString(row.title).trim();
@@ -451,6 +452,7 @@ function parseInspiration(raw: unknown): HomeInspiration | null {
   const nextModality = parseModality(row.nextModality);
   const nextDomain = asString(row.nextDomain).trim();
   return {
+    ...(typeof row.id === 'string' && row.id.trim() ? { id: row.id.trim() } : {}),
     title, detail, modality, domain, fit, fitLabel, reason, prompt, generatedAt,
     ...(duration ? { duration } : {}),
     ...(nextModality ? { nextModality } : {}),

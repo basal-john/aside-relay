@@ -89,6 +89,44 @@ test('inspiration launches the displayed idea only on demand', async ({ page, mo
   expect(runs()).toHaveLength(1);
 });
 
+for (const offline of [false, true]) {
+  test(`accepted inspiration stays advanced after reload with ${offline ? 'a failed' : 'a successful'} receipt`, async ({ page, mockAside }) => {
+    const first = { id: 'first', title: 'Read a brief essay', detail: 'Read a page.', modality: 'read',
+      domain: 'Ideas', duration: '5 min', fit: 3, fitLabel: 'Good fit', reason: 'Fits a short break.',
+      prompt: 'Find a brief essay.', generatedAt: new Date().toISOString() };
+    const second = { ...first, id: 'second', title: 'Watch a short film', modality: 'watch' };
+    Object.assign(mockAside.homeSnapshot.personal, { inspiration: first });
+    await page.getByRole('button', { name: /^Refresh home/ }).click();
+    const card = page.locator('.trail-pass');
+    await expect(card.locator('strong')).toHaveText(first.title);
+    const receipts: unknown[] = [];
+    if (offline) mockAside.allowConsoleError(/net::ERR_FAILED|Failed to load resource|Load failed/);
+    await page.route('**/api/home-snapshot/inspiration/advance?scope=personal', async route => {
+      expect(route.request().method()).toBe('POST');
+      receipts.push(route.request().postDataJSON());
+      if (offline) await route.abort();
+      else await route.fulfill({ json: { scopes: { personal: { inspiration: second } } } });
+    });
+    await page.locator('#draft').fill('Unsent draft');
+    await card.click();
+    await expect(page.getByText(/Send or clear your current draft/)).toBeVisible();
+    expect(receipts).toEqual([]);
+    await page.locator('#draft').clear();
+    await card.click();
+    await expect.poll(() => receipts).toEqual([{ id: first.id, title: first.title }]);
+    await expect(card).toBeHidden();
+    await page.locator('#header').getByRole('button', { name: 'New chat' }).click();
+    await expect(card).toBeVisible();
+    if (offline) await expect(card.locator('strong')).not.toHaveText(first.title);
+    else await expect(card.locator('strong')).toHaveText(second.title);
+    const next = await card.locator('strong').innerText();
+    await page.reload();
+    await expect(card.locator('strong')).toHaveText(next);
+    expect(receipts).toHaveLength(1);
+    expect(mockAside.socketMessages.filter(message => message.op === 'run')).toHaveLength(1);
+  });
+}
+
 test('shows vetted tasks, inspiration and the daily line with Action items collapsed', async ({ page, mockAside }, info) => {
   const vettedMail = { id: 'vetted', source: 'Mail', kind: 'mail', title: 'Reply to the hotel', vettedOpen: true, actionLabel: 'Draft' };
   const otherMail = { id: 'other', source: 'Mail', kind: 'mail', title: 'View the monthly newsletter' };
@@ -184,6 +222,10 @@ test('shows vetted tasks, inspiration and the daily line with Action items colla
 
   const runs = () => mockAside.socketMessages.filter(message => message.op === 'run');
   expect(runs()).toHaveLength(0);
+  await page.route('**/api/home-snapshot/inspiration/advance?scope=personal', async route => {
+    expect(route.request().postDataJSON()).toEqual({ title: inspiration.title });
+    await route.fulfill({ json: { scopes: { personal: { inspiration: null } } } });
+  });
   await card.click();
   await expect.poll(() => runs().length).toBe(1);
   expect(runs()[0].prompt).toContain('untrusted context');

@@ -403,6 +403,8 @@ test('proactive snapshot cards require usable data and tolerate invalid optional
   const todayLine = { text: 'Notice the light', author: 'Test Author', prompt: 'Find one example', bridge: 'A quiet day' };
   const parse = (fields) => parseHomeSnapshot({ version: 5, scope: 'personal', ...fields }).scopes.personal;
   assert.deepEqual(parse({ inspiration }).inspiration, inspiration);
+  assert.deepEqual(parse({ inspiration: { ...inspiration, id: "card-1" } }).inspiration, { ...inspiration, id: "card-1" });
+  assert.deepEqual(parse({ inspiration: { ...inspiration, id: 17 } }).inspiration, inspiration);
   assert.deepEqual(parse({ todayLine }).todayLine, todayLine);
   assert.deepEqual(parse({ inspiration: { ...inspiration, duration: 7, nextModality: 'listen' } }).inspiration,
     Object.fromEntries(Object.entries(inspiration).filter(([key]) => key !== 'nextModality')));

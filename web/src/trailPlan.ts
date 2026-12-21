@@ -1,5 +1,5 @@
-import type { HomeLaterItem, HomeScope, HomeTodoItem, WorkNeedsYouItem } from './homeState.ts';
-import { isPromoted } from './homeState.ts';
+import type { HomeInspiration, HomeLaterItem, HomeScope, HomeTodoItem, WorkNeedsYouItem } from './homeState.ts';
+import { isPromoted, parseInspiration } from './homeState.ts';
 
 export type PlanItem = HomeTodoItem | WorkNeedsYouItem | HomeLaterItem;
 export type AddedTask = { id: string; title: string; done: boolean };
@@ -120,4 +120,71 @@ export function rememberIdea(scope: HomeScope, title: string) {
   sessionIdeas.set(scope, used);
   try { localStorage.setItem('relay.ideas.' + scope, JSON.stringify([...used])); }
   catch { return; }
+}
+
+const inspirationChanges = new EventTarget();
+const sessionCards = new Map<HomeScope, { date: string; keys: Set<string> }>();
+const advancedCards = new Map<HomeScope, { date: string; card: HomeInspiration | null }>();
+
+/** Subscribe across Home remounts and across tabs while a chat is opening. */
+export function subscribeInspiration(listener: () => void) {
+  inspirationChanges.addEventListener('change', listener);
+  window.addEventListener('storage', listener);
+  return () => {
+    inspirationChanges.removeEventListener('change', listener);
+    window.removeEventListener('storage', listener);
+  };
+}
+
+function cardKeys(card: HomeInspiration) {
+  const title = card.title.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}_]+/gu, '');
+  return card.id ? ['id:' + card.id, 'title:' + title] : ['title:' + title];
+}
+
+function consumedKeys(scope: HomeScope, date: string) {
+  const session = sessionCards.get(scope);
+  const keys = new Set(session?.date === date ? session.keys : []);
+  try {
+    const saved = JSON.parse(localStorage.getItem('relay.inspiration.' + scope) ?? 'null');
+    if (saved?.date === date && Array.isArray(saved.keys)) {
+      for (const key of saved.keys) if (typeof key === 'string') keys.add(key);
+    }
+  } catch { /* The in-memory record survives navigation when storage is unavailable. */ }
+  return keys;
+}
+
+/** Hide an accepted ticket immediately, even if posting its receipt fails. */
+export function rememberInspiration(scope: HomeScope, date: string, card: HomeInspiration) {
+  const keys = consumedKeys(scope, date);
+  for (const key of cardKeys(card)) keys.add(key);
+  sessionCards.set(scope, { date, keys });
+  try { localStorage.setItem('relay.inspiration.' + scope, JSON.stringify({ date, keys: [...keys] })); }
+  catch { /* Use the in-memory record. */ }
+  inspirationChanges.dispatchEvent(new Event('change'));
+}
+
+/** Keep the acknowledged head available when navigation races an earlier snapshot. */
+export function commitInspiration(scope: HomeScope, date: string, card: HomeInspiration | null) {
+  advancedCards.set(scope, { date, card });
+  try { sessionStorage.setItem('relay.inspiration.next.' + scope, JSON.stringify({ date, card })); }
+  catch { /* The next card remains available in memory. */ }
+  inspirationChanges.dispatchEvent(new Event('change'));
+}
+
+export function availableInspiration(scope: HomeScope, date: string, head?: HomeInspiration | null) {
+  if (!head) return null;
+  const used = consumedKeys(scope, date);
+  if (!cardKeys(head).some(key => used.has(key))) return head;
+  let next = advancedCards.get(scope);
+  if (!next) {
+    try {
+      const saved = JSON.parse(sessionStorage.getItem('relay.inspiration.next.' + scope) ?? 'null');
+      if (saved?.date === date) {
+        next = { date, card: parseInspiration(saved.card) };
+        advancedCards.set(scope, next);
+      }
+    } catch { /* Use the fallback idea if the saved receipt is unavailable. */ }
+  }
+  if (next?.date === date && next.card && !cardKeys(next.card).some(key => used.has(key))) return next.card;
+  return null;
 }

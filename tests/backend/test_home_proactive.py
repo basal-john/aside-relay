@@ -1,3 +1,4 @@
+import asyncio
 import datetime as dt
 import json
 import stat
@@ -80,15 +81,21 @@ class HomeProactiveTests(support.IsolatedBackendTest):
         body = kwargs["json"]
         evidence = json.loads(body["contents"][0]["parts"][0]["text"])
         self.requests.append(evidence)
-        scopes = {key: {"inspiration": card(f"{key} {self.title_suffix}", self.modality)} for key in evidence}
+        scopes = {}
+        for scope in evidence:
+            title = f"{scope} {self.title_suffix}"
+            others = [{**card(f"{title} {mode}", mode), "domain": f"{mode} domain"}
+                      for mode in ("read", "watch", "do") if mode != self.modality]
+            scopes[scope] = {"queue": [card(title, self.modality), *others]}
         if "personal" in scopes:
             scopes["personal"]["todayLine"] = {
-                "text": "Small steps count.", "author": "Original", "source": "https://fixture.test/source",
+                "text": "A different line." if evidence["personal"].get("refill") else "Small steps count.",
+                "author": "Original", "source": "https://fixture.test/source",
                 "bridge": "Choose something that suits the day. api_key=fixture-output-credential",
                 "prompt": "How can I make a small start?",
             }
         if self.bad_field:
-            next(iter(scopes.values()))["inspiration"]["fit"] = True
+            next(iter(scopes.values()))["queue"][0]["fit"] = True
         raw = "```json\n" + json.dumps(scopes) + "\n```"
         return httpx.Response(200, json={"candidates": [{"content": {"parts": [
             {"thought": True, "text": "ignored reasoning"}, {"text": raw},
@@ -159,11 +166,11 @@ class HomeProactiveTests(support.IsolatedBackendTest):
         self.assertEqual(self.output.read_bytes(), prior)
         self.modality, self.title_suffix = "watch", "new perspective"
         skipped = await home_proactive.generate_home_proactive(now_dt=next_day)
-        self.assertEqual(skipped["skipped"], "same day and inputs")
+        self.assertEqual(skipped["skipped"], "daily attempt used")
         self.assertEqual(self.posts.call_count, 2)
         refreshed = await home_proactive.generate_home_proactive(now_dt=next_day, force=True)
         self.assertEqual(refreshed["scopes"], ["work", "personal"])
-        self.assertEqual(self.requests[-1]["work"]["rotation"][0]["modality"], "read")
+        self.assertEqual(self.requests[-1]["work"]["rotation"][-1]["modality"], "read")
 
         self.title_suffix = "forced perspective"
         forced = await home_proactive.generate_home_proactive(now_dt=next_day, force=True)
@@ -231,7 +238,9 @@ class HomeProactiveTests(support.IsolatedBackendTest):
             schema = self.posts.call_args.kwargs["json"]["generationConfig"]["responseSchema"]
             for scope, allowed in expected.items():
                 with self.subTest(scope=scope):
-                    inspiration = schema["properties"][scope]["properties"]["inspiration"]["properties"]
+                    queue = schema["properties"][scope]["properties"]["queue"]
+                    self.assertEqual((queue["minItems"], queue["maxItems"]), (3, 3))
+                    inspiration = queue["items"]["properties"]
                     self.assertEqual(inspiration["modality"]["enum"], allowed)
                     self.assertEqual(inspiration["nextModality"]["enum"], ["read", "watch", "do"])
 
@@ -250,9 +259,14 @@ class HomeProactiveTests(support.IsolatedBackendTest):
         }}), encoding="utf-8")
         rotated = await home_proactive.generate_home_proactive(now_dt=NOW, dry_run=True)
         self.assertTrue(rotated["ok"])
-        assert_modalities({"work": ["read", "do"], "personal": ["read", "watch"]})
+        assert_modalities({"work": all_modalities, "personal": all_modalities})
+        for scope, previous in (("work", "watch"), ("personal", "do")):
+            self.assertEqual(self.requests[-1][scope]["rotation"][-1]["modality"], previous)
+        self.modality = "watch"
+        invalid = await home_proactive.generate_home_proactive(now_dt=NOW, dry_run=True)
+        self.assertFalse(invalid["ok"])
 
-    async def test_invalid_first_batch_spends_its_scope_hashes_until_forced_or_changed(self):
+    async def test_failed_daily_attempt_stays_spent_even_if_inputs_change(self):
         self.write_snapshot()
         self.bad_field = True
 
@@ -269,25 +283,24 @@ class HomeProactiveTests(support.IsolatedBackendTest):
         failed = await home_proactive.generate_home_proactive(now_dt=NOW)
         self.assertFalse(failed["ok"])
         same = await home_proactive.generate_home_proactive(now_dt=NOW)
-        self.assertEqual(same["skipped"], "same day and inputs")
+        self.assertEqual(same["skipped"], "daily attempt used")
         self.posts.assert_called_once()
 
         original = self.conversations["p"]
         self.conversations["p"] = [{"role": "user", "content": "Family reading project."}]
         self.posts.side_effect = self.vertex
         failed_change = await home_proactive.generate_home_proactive(now_dt=NOW)
-        self.assertFalse(failed_change["ok"])
-        self.assertEqual(set(self.requests[-1]), {"personal"})
+        self.assertEqual(failed_change["skipped"], "daily attempt used")
         self.conversations["p"] = original
         reverted = await home_proactive.generate_home_proactive(now_dt=NOW)
-        self.assertEqual(reverted["skipped"], "same day and inputs")
-        self.assertEqual(self.posts.call_count, 2)
+        self.assertEqual(reverted["skipped"], "daily attempt used")
+        self.posts.assert_called_once()
         self.assertFalse(self.output.exists())
 
         self.bad_field = False
         forced = await home_proactive.generate_home_proactive(now_dt=NOW, force=True)
         self.assertEqual(forced["scopes"], ["work", "personal"])
-        self.assertEqual(self.posts.call_count, 3)
+        self.assertEqual(self.posts.call_count, 2)
         self.assertIsNotNone(home_proactive.read_proactive_sync(self.output, now_dt=NOW)["personal"]["todayLine"])
 
     async def test_enable_gate_dry_run_and_corrupt_snapshot(self):
@@ -315,6 +328,113 @@ class HomeProactiveTests(support.IsolatedBackendTest):
         invalid = await home_proactive.generate_home_proactive(now_dt=NOW, force=True)
         self.assertFalse(invalid["ok"])
         self.assertEqual(self.output.read_bytes(), valid)
+
+    async def test_concurrent_receipts_advance_each_card_only_once(self):
+        self.write_snapshot()
+        await home_proactive.generate_home_proactive(now_dt=NOW)
+        self.posts.assert_called_once()
+
+        def current():
+            return home_proactive.read_proactive_sync(self.output, now_dt=NOW)["personal"]["inspiration"]
+
+        def advance(**receipt):
+            return home_proactive.advance_inspiration("personal", now_dt=NOW, **receipt)
+
+        first = current()
+        self.assertEqual((first["modality"], first["nextModality"], first["nextDomain"]), ("read", "watch", "watch domain"))
+        results = await asyncio.gather(*(asyncio.to_thread(advance, card_id=first["id"]) for _ in range(2)))
+        self.assertCountEqual(results, [{"advanced": advanced, "remaining": 2} for advanced in (True, False)])
+        second = current()
+        self.assertEqual((second["modality"], second["nextModality"], second["nextDomain"]), ("watch", "do", "do domain"))
+        self.assertEqual(advance(card_id="stale", title=second["title"]), {"advanced": False, "remaining": 2})
+        self.assertEqual(current(), second)
+        self.assertEqual(advance(card_id=second["id"]), {"advanced": True, "remaining": 1})
+        self.assertEqual(current()["modality"], "do")
+        self.assertEqual(advance(title=current()["title"].upper()), {"advanced": True, "remaining": 0})
+        self.assertIsNone(current())
+        self.assertEqual(stat.S_IMODE(self.output.stat().st_mode), 0o600)
+
+    async def test_legacy_card_advances_by_normalized_title(self):
+        legacy = {**card("Legacy book"), "generatedAt": NOW.isoformat()}
+        self.output.write_text(json.dumps({"version": 1, "scopes": {"personal": {"inspiration": legacy}}}))
+        first = home_proactive.read_proactive_sync(self.output, now_dt=NOW)["personal"]["inspiration"]
+        result = home_proactive.advance_inspiration("personal", now_dt=NOW, title="LEGACY-BOOK")
+        self.assertEqual(result, {"advanced": True, "remaining": 0})
+        self.assertIsNone(home_proactive.read_proactive_sync(self.output, now_dt=NOW)["personal"]["inspiration"])
+        saved = json.loads(self.output.read_text())["scopes"]["personal"]
+        self.assertEqual(saved["consumed"][0]["id"], first["id"])
+        self.assertEqual(saved["queue"][0]["id"], first["id"])
+        self.posts.assert_not_called()
+
+    async def test_http_exhaustion_reserves_only_one_refill_and_preserves_daily_line(self):
+        self.write_snapshot()
+        await home_proactive.generate_home_proactive(now_dt=NOW)
+        home_snapshot.store.reset_memory()
+        self.addCleanup(home_snapshot.store.reset_memory)
+        self.enterContext(patch.object(home_snapshot.store, "_path_override", self.snapshot))
+        self.enterContext(patch.object(home_snapshot.store, "_dismissed_path_override", self.root / "dismissed.json"))
+        self.enterContext(patch.object(home_snapshot, "_local_now", return_value=NOW))
+        release, finished = asyncio.Event(), asyncio.Event()
+        original = home_proactive.refill_inspiration
+
+        async def delayed(*args):
+            await release.wait()
+            try:
+                await original(*args)
+            finally:
+                finished.set()
+
+        refill = self.enterContext(patch.object(home_proactive, "refill_inspiration", side_effect=delayed))
+        self.title_suffix = "fresh deck"
+        url = "/api/home-snapshot?scope=personal"
+        advance = "/api/home-snapshot/inspiration/advance?scope=personal"
+        async with support.api_client() as client:
+            head = (await client.get(url)).json()
+            line = head["todayLine"]
+            for batch in range(2):
+                self.assertEqual(self.posts.call_count, batch + 1)
+                for mode in ("read", "watch", "do"):
+                    ticket = head["inspiration"]
+                    self.assertEqual(ticket["modality"], mode)
+                    receipt = {"id": ticket["id"], "title": ticket["title"]}
+                    response = await client.post(advance, json=receipt)
+                    self.assertEqual(response.status_code, 200)
+                    self.assertEqual(response.headers["Cache-Control"], "private, no-store")
+                    head = response.json()
+                self.assertIsNone(head["inspiration"])
+                self.assertEqual(head["todayLine"], line)
+                duplicate = await client.post(advance, json=receipt)
+                self.assertIsNone(duplicate.json()["inspiration"])
+                if batch == 0:
+                    self.assertIsNone((await client.get(url)).json()["inspiration"])
+                    self.posts.assert_called_once()
+                    release.set()
+                    await asyncio.wait_for(finished.wait(), 5)
+                    head = (await client.get(url)).json()
+                    self.assertEqual(head["todayLine"], line)
+            self.assertEqual(self.posts.call_count, 2)
+            refill.assert_awaited_once()
+        consumed = self.requests[-1]["personal"]["consumed"]
+        self.assertEqual({row["modality"] for row in consumed}, {"read", "watch", "do"})
+        self.assertEqual({row["title"] for row in consumed}, {"personalexamples", "personalexampleswatch", "personalexamplesdo"})
+        self.assertEqual(json.loads(self.attempts.read_text())["scopes"]["personal"]["refillsUsed"], 1)
+        self.assertEqual(stat.S_IMODE(self.attempts.stat().st_mode), 0o600)
+
+    async def test_work_refill_requires_enabled_project_and_active_work(self):
+        self.write_snapshot()
+        await home_proactive.generate_home_proactive(now_dt=NOW)
+        queue = json.loads(self.output.read_text())["scopes"]["work"]["queue"]
+        for ticket in queue:
+            home_proactive.advance_inspiration("work", now_dt=NOW, card_id=ticket["id"])
+        with patch.object(work_away, "work_away", return_value={"state": "away"}):
+            self.assertFalse(home_proactive.reserve_refill("work", NOW, self.output))
+        with patch.object(work_away, "work_away", return_value=None):
+            for setting, value in (("VET_ENABLED", False), ("VET_PROJECT", "")):
+                with patch.object(config, setting, value):
+                    self.assertFalse(home_proactive.reserve_refill("work", NOW, self.output))
+            self.assertTrue(home_proactive.reserve_refill("work", NOW, self.output))
+            self.assertFalse(home_proactive.reserve_refill("work", NOW, self.output))
+        self.posts.assert_called_once()
 
     async def test_absent_daemon_uses_local_evidence(self):
         self.write_snapshot()

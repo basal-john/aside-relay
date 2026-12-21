@@ -7184,7 +7184,7 @@ async def _parse_json_body(request: Request) -> dict[str, Any]:
         return {}
     try:
         parsed = json.loads(raw)
-    except json.JSONDecodeError as exc:
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
         raise HTTPException(status_code=400, detail="invalid JSON body") from exc
     if not isinstance(parsed, dict):
         raise HTTPException(status_code=400, detail="JSON body must be an object")
@@ -7210,6 +7210,40 @@ def attach(
         response.headers["Cache-Control"] = "private, no-store"
         normalized = _validate_scope(scope)
         return await store.get(normalized)
+
+    refill_tasks: set[asyncio.Task] = set()
+
+    async def run_refill(scope, now, path):
+        try:
+            await home_proactive.refill_inspiration(scope, now, path)
+        except Exception as exc:
+            log.warning("Home inspiration refill failed (%s)", type(exc).__name__)
+
+    @router.post("/api/home-snapshot/inspiration/advance", dependencies=[Depends(auth_dependency)])
+    async def api_advance_inspiration(request: Request, response: Response, scope: str = Query(...)):
+        response.headers["Cache-Control"] = "private, no-store"
+        normalized = _validate_scope(scope)
+        body = await _parse_json_body(request)
+        limits = {"id": 64, "title": 90}
+        if not normalized or not body or any(
+            key not in limits or not isinstance(value, str) or not value.strip() or len(value) > limits[key]
+            for key, value in body.items()
+        ):
+            raise HTTPException(status_code=400, detail="A scope and valid card id or title are required")
+        now = _local_now()
+        path = config.HOME_PROACTIVE_FILE.expanduser()
+        result = await asyncio.to_thread(home_proactive.advance_inspiration, normalized, now_dt=now,
+                                         output=path, card_id=body.get("id"), title=body.get("title"))
+        snapshot = await store.get(normalized)
+        if result["remaining"] == 0:
+            try:
+                if await asyncio.to_thread(home_proactive.reserve_refill, normalized, now, path):
+                    task = asyncio.create_task(run_refill(normalized, now, path))
+                    refill_tasks.add(task)
+                    task.add_done_callback(refill_tasks.discard)
+            except OSError as exc:
+                log.warning("Home inspiration refill reservation failed (%s)", type(exc).__name__)
+        return snapshot
 
     @router.post("/api/home-snapshot/refresh", dependencies=[Depends(auth_dependency)])
     async def api_home_snapshot_refresh(response: Response, scope: str | None = Query(default=None)):
