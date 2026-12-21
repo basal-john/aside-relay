@@ -32,6 +32,46 @@ def _apple(moment: dt.datetime) -> float:
     return moment.timestamp() - home_snapshot._APPLE_EPOCH_OFFSET
 
 
+def _open_calendar(path) -> sqlite3.Connection:
+    """Create an empty Calendar.sqlitedb copy with one personal calendar (ROWID 1)."""
+    conn = sqlite3.connect(path)
+    conn.execute("CREATE TABLE Calendar (ROWID INTEGER PRIMARY KEY, title TEXT)")
+    conn.execute(
+        "CREATE TABLE CalendarItem (ROWID INTEGER PRIMARY KEY, UUID TEXT, summary TEXT, description TEXT, "
+        "start_date REAL, start_tz TEXT, end_date REAL, all_day INTEGER, calendar_id INTEGER, "
+        "hidden INTEGER DEFAULT 0, status INTEGER DEFAULT 0)"
+    )
+    conn.execute(
+        "CREATE TABLE OccurrenceCache (day REAL, event_id INTEGER, calendar_id INTEGER, store_id INTEGER, "
+        "occurrence_date REAL, occurrence_start_date REAL, occurrence_end_date REAL)"
+    )
+    conn.execute("INSERT INTO Calendar (ROWID, title) VALUES (1, ?)", (home_snapshot.PERSONAL_CALENDAR_TITLES[0],))
+    return conn
+
+
+def _add_event(conn, rowid: int, uuid: str, summary: str, start: float, end: float, *, all_day: bool, start_tz: str) -> None:
+    """Insert one `CalendarItem` row on the personal calendar with Calendar.sqlitedb `start`/`end` seconds."""
+    conn.execute(
+        "INSERT INTO CalendarItem (ROWID, UUID, summary, description, start_date, start_tz, end_date, all_day, calendar_id) "
+        "VALUES (?, ?, ?, '', ?, ?, ?, ?, 1)",
+        (rowid, uuid, summary, start, start_tz, end, int(all_day)),
+    )
+
+
+def _add_first_day_occurrence(conn, rowid: int, start: dt.datetime, end: dt.datetime, cache_zone: ZoneInfo) -> None:
+    """Insert an occurrence's first-day `OccurrenceCache` row as macOS writes it.
+
+    `day` is local midnight of `cache_zone`, the start sits in `occurrence_date`, and
+    `occurrence_start_date` stays NULL.
+    """
+    local = start.astimezone(cache_zone)
+    day = dt.datetime(local.year, local.month, local.day, tzinfo=cache_zone)
+    conn.execute(
+        "INSERT INTO OccurrenceCache VALUES (?, ?, 1, 5, ?, NULL, ?)",
+        (_apple(day), rowid, _apple(start), _apple(end)),
+    )
+
+
 def _write_stay_calendar(path, cache_zone: str) -> None:
     """Write a Calendar.sqlitedb copy of the 22-23 Dec "Stay at coming" all-day booking.
 
@@ -44,21 +84,10 @@ def _write_stay_calendar(path, cache_zone: str) -> None:
     first = dt.datetime(2026, 12, 22, tzinfo=zone)
     second = dt.datetime(2026, 12, 23, tzinfo=zone)
     end = dt.datetime(2026, 12, 23, 23, 59, 59, tzinfo=zone)
-    conn = sqlite3.connect(path)
-    conn.execute("CREATE TABLE Calendar (ROWID INTEGER PRIMARY KEY, title TEXT)")
+    conn = _open_calendar(path)
     conn.execute(
-        "CREATE TABLE CalendarItem (ROWID INTEGER PRIMARY KEY, UUID TEXT, summary TEXT, description TEXT, "
-        "start_date REAL, end_date REAL, all_day INTEGER, calendar_id INTEGER, "
-        "hidden INTEGER DEFAULT 0, status INTEGER DEFAULT 0)"
-    )
-    conn.execute(
-        "CREATE TABLE OccurrenceCache (day REAL, event_id INTEGER, calendar_id INTEGER, store_id INTEGER, "
-        "occurrence_date REAL, occurrence_start_date REAL, occurrence_end_date REAL)"
-    )
-    conn.execute("INSERT INTO Calendar (ROWID, title) VALUES (1, ?)", (home_snapshot.PERSONAL_CALENDAR_TITLES[0],))
-    conn.execute(
-        "INSERT INTO CalendarItem (ROWID, UUID, summary, description, start_date, end_date, all_day, calendar_id) "
-        "VALUES (7, ?, 'Stay at coming', '', ?, ?, 1, 1)",
+        "INSERT INTO CalendarItem (ROWID, UUID, summary, description, start_date, start_tz, end_date, all_day, calendar_id) "
+        "VALUES (7, ?, 'Stay at coming', '', ?, '_float', ?, 1, 1)",
         (STAY_UUID, _apple(dt.datetime(2026, 12, 22, tzinfo=utc)), _apple(dt.datetime(2026, 12, 23, 23, 59, 59, tzinfo=utc))),
     )
     conn.executemany(
@@ -95,6 +124,98 @@ class HomeTimezoneTests(support.IsolatedBackendTest):
                 self.assertEqual([r["title"] for r in today], [])
                 self.assertEqual([r["age"] for r in upcoming], ["Tomorrow", "Wed 23 Dec"])
                 self.assertEqual([r["occurrenceDate"] for r in upcoming], ["2026-12-22", "2026-12-23"])
+
+    def test_recurring_occurrence_first_day_rows_reach_home_once(self):
+        utc = dt.timezone.utc
+        berlin = ZoneInfo("Europe/Berlin")
+        cases = (
+            ("Asia/Kolkata", "Asia/Kolkata"),
+            ("Europe/Berlin", "Europe/Berlin"),
+            ("America/Los_Angeles", "America/Los_Angeles"),
+            ("Pacific/Auckland", "Pacific/Auckland"),
+            ("Europe/Berlin", "Asia/Kolkata"),
+        )
+        choir = dt.datetime(2026, 12, 23, 18, 0, tzinfo=berlin)
+        pottery = dt.datetime(2026, 12, 22, 10, 0, tzinfo=berlin)
+        for reference, cache_name in cases:
+            with self.subTest(reference=reference, cache_zone=cache_name):
+                zone, cache_zone = ZoneInfo(reference), ZoneInfo(cache_name)
+                db = self.root / f"Recurring-{reference.replace('/', '-')}-{cache_name.replace('/', '-')}.sqlitedb"
+                conn = _open_calendar(db)
+                _add_event(conn, 11, "0A11CE00-0000-4000-8000-000000000011", "Ada Example birthday",
+                           _apple(dt.datetime(1990, 12, 23, tzinfo=utc)),
+                           _apple(dt.datetime(1990, 12, 23, 23, 59, 59, tzinfo=utc)), all_day=True, start_tz="_float")
+                birthday = dt.datetime(2026, 12, 23, tzinfo=cache_zone)
+                _add_first_day_occurrence(conn, 11, birthday, birthday + dt.timedelta(days=1, seconds=-1), cache_zone)
+                _add_event(conn, 12, "0A11CE00-0000-4000-8000-000000000012", "Choir practice",
+                           _apple(dt.datetime(2026, 9, 2, 18, 0, tzinfo=berlin)),
+                           _apple(dt.datetime(2026, 9, 2, 19, 30, tzinfo=berlin)), all_day=False, start_tz="Europe/Berlin")
+                _add_first_day_occurrence(conn, 12, choir, choir + dt.timedelta(minutes=90), cache_zone)
+                _add_event(conn, 13, "0A11CE00-0000-4000-8000-000000000013", "Pottery class",
+                           _apple(pottery), _apple(pottery + dt.timedelta(hours=2)), all_day=False, start_tz="Europe/Berlin")
+                _add_first_day_occurrence(conn, 13, pottery, pottery + dt.timedelta(hours=2), cache_zone)
+                conn.commit()
+                conn.close()
+
+                now = dt.datetime(2026, 12, 21, 10, 0, tzinfo=zone)
+                events, reason = home_snapshot.read_personal_calendar_events_sync(db, now, timeout=10)
+                self.assertIsNone(reason)
+                self.assertEqual(
+                    sorted((ev["summary"], ev["date"], ev["startAt"]) for ev in events),
+                    [
+                        ("Ada Example birthday", "2026-12-23", dt.datetime(2026, 12, 23, tzinfo=zone).isoformat()),
+                        ("Choir practice", choir.astimezone(zone).date().isoformat(), choir.astimezone(zone).isoformat()),
+                        ("Pottery class", pottery.astimezone(zone).date().isoformat(), pottery.astimezone(zone).isoformat()),
+                    ],
+                )
+                today, upcoming = home_snapshot._build_personal_calendar_buckets(events, now)
+                birthday_rows = [r for r in today + upcoming if r["title"] == "Ada Example birthday"]
+                self.assertEqual([(r["age"], r["occurrenceDate"]) for r in birthday_rows], [("Wed 23 Dec", "2026-12-23")])
+
+    def test_floating_timed_events_keep_their_wall_clock_in_the_reference_zone(self):
+        utc = dt.timezone.utc
+        berlin = ZoneInfo("Europe/Berlin")
+        cases = (
+            ("Asia/Kolkata", "Asia/Kolkata"),
+            ("Europe/Berlin", "Europe/Berlin"),
+            ("America/Los_Angeles", "America/Los_Angeles"),
+            ("Pacific/Auckland", "Pacific/Auckland"),
+            ("Europe/Berlin", "Asia/Kolkata"),
+        )
+        call = dt.datetime(2026, 12, 22, 15, 0, tzinfo=berlin)
+        for reference, cache_name in cases:
+            with self.subTest(reference=reference, cache_zone=cache_name):
+                zone, cache_zone = ZoneInfo(reference), ZoneInfo(cache_name)
+                db = self.root / f"Floating-{reference.replace('/', '-')}-{cache_name.replace('/', '-')}.sqlitedb"
+                conn = _open_calendar(db)
+                _add_event(conn, 21, "0A11CE00-0000-4000-8000-000000000021", "Dentist check-up",
+                           _apple(dt.datetime(2026, 12, 22, 9, 30, tzinfo=utc)),
+                           _apple(dt.datetime(2026, 12, 22, 10, 15, tzinfo=utc)), all_day=False, start_tz="_float")
+                _add_event(conn, 22, "0A11CE00-0000-4000-8000-000000000022", "Swim lesson",
+                           _apple(dt.datetime(2026, 10, 6, 17, 15, tzinfo=utc)),
+                           _apple(dt.datetime(2026, 10, 6, 18, 0, tzinfo=utc)), all_day=False, start_tz="_float")
+                swim = dt.datetime(2026, 12, 23, 17, 15, tzinfo=cache_zone)
+                _add_first_day_occurrence(conn, 22, swim, swim + dt.timedelta(minutes=45), cache_zone)
+                _add_event(conn, 23, "0A11CE00-0000-4000-8000-000000000023", "Video call",
+                           _apple(call), _apple(call + dt.timedelta(hours=1)), all_day=False, start_tz="Europe/Berlin")
+                conn.commit()
+                conn.close()
+
+                now = dt.datetime(2026, 12, 21, 10, 0, tzinfo=zone)
+                events, reason = home_snapshot.read_personal_calendar_events_sync(db, now, timeout=10)
+                self.assertIsNone(reason)
+                self.assertEqual(
+                    sorted((ev["summary"], ev["startAt"]) for ev in events),
+                    [
+                        ("Dentist check-up", dt.datetime(2026, 12, 22, 9, 30, tzinfo=zone).isoformat()),
+                        ("Swim lesson", dt.datetime(2026, 12, 23, 17, 15, tzinfo=zone).isoformat()),
+                        ("Video call", call.astimezone(zone).isoformat()),
+                    ],
+                )
+                today, upcoming = home_snapshot._build_personal_calendar_buckets(events, now)
+                labels = {r["title"]: r["age"] for r in today + upcoming}
+                self.assertEqual(labels["Dentist check-up"], "Tomorrow · 09:30")
+                self.assertEqual(labels["Swim lesson"], "Wed 23 Dec · 17:15")
 
     def test_all_day_calendar_date_reads_floating_and_local_midnights(self):
         kolkata = ZoneInfo("Asia/Kolkata")

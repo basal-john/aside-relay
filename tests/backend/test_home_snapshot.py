@@ -2400,7 +2400,7 @@ class HomeSnapshotTests(support.IsolatedBackendTest):
         conn.execute(
             "CREATE TABLE CalendarItem ("
             "ROWID INTEGER PRIMARY KEY, UUID TEXT, summary TEXT, description TEXT, "
-            "start_date REAL, end_date REAL, all_day INTEGER, calendar_id INTEGER, "
+            "start_date REAL, start_tz TEXT, end_date REAL, all_day INTEGER, calendar_id INTEGER, "
             "hidden INTEGER DEFAULT 0, status INTEGER DEFAULT 0)"
         )
         conn.executemany(

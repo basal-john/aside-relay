@@ -3141,7 +3141,7 @@ def _query_calendar_rows_in_child(
     rows = parsed.get("rows")
     if not isinstance(rows, list):
         return None, "child:invalid"
-    return [row for row in rows if isinstance(row, list) and len(row) in (7, 8)], None
+    return [row for row in rows if isinstance(row, list) and len(row) in (7, 8, 9)], None
 
 
 def _all_day_calendar_date(epoch: float, tz: dt.tzinfo | None) -> dt.date:
@@ -3165,6 +3165,38 @@ def _all_day_calendar_date(epoch: float, tz: dt.tzinfo | None) -> dt.date:
     return dt.datetime.fromtimestamp(nearest_midnight, tz=dt.timezone.utc).date()
 
 
+_FLOATING_TZ = "_float"
+
+
+def _floating_wall_clock(start_epoch: float, day_epoch: float | None, tz: dt.tzinfo | None) -> dt.datetime:
+    """Return a floating timed event's start as the same wall-clock time in `tz`.
+
+    Floating events (`start_tz == "_float"`) have no zone of their own. `CalendarItem`
+    stores their wall-clock start as if it were UTC (`day_epoch` is None). `OccurrenceCache`
+    stores the instant of that wall-clock time in the zone the cache was built in, and its
+    `day` column is local midnight of that zone. The cache zone is the reference or system
+    zone whose midnight `day_epoch` is, else the zone implied by the nearest UTC midnight.
+    """
+    if day_epoch is None:
+        wall = dt.datetime.fromtimestamp(start_epoch, tz=dt.timezone.utc).replace(tzinfo=None)
+        return wall.replace(tzinfo=tz)
+    midnight = dt.time(0, 0)
+    for zone in (tz, None):
+        try:
+            day_local = (
+                dt.datetime.fromtimestamp(day_epoch, tz=zone) if zone else dt.datetime.fromtimestamp(day_epoch).astimezone()
+            )
+            if day_local.time() != midnight:
+                continue
+            start_local = dt.datetime.fromtimestamp(start_epoch, tz=day_local.tzinfo)
+        except (OSError, OverflowError, ValueError):
+            continue
+        return start_local.replace(tzinfo=None).replace(tzinfo=tz)
+    offset = round(day_epoch / 86400.0) * 86400.0 - day_epoch
+    wall = dt.datetime.fromtimestamp(start_epoch + offset, tz=dt.timezone.utc).replace(tzinfo=None)
+    return wall.replace(tzinfo=tz)
+
+
 # ---------------------------------------------------------------------------
 # Collector 7b: Personal Calendar via read-only Calendar.sqlitedb + cache fallback
 # ---------------------------------------------------------------------------
@@ -3183,6 +3215,15 @@ def read_personal_calendar_events_sync(
 
     All-day dates come from `_all_day_calendar_date`. `OccurrenceCache` rows are dated by
     their covered `day`, so a multi-day all-day event appears once per covered day.
+
+    macOS leaves `occurrence_start_date` NULL on an occurrence's first-day row and keeps its
+    start in `occurrence_date`; continuation-day rows carry the start in
+    `occurrence_start_date`. Each row therefore starts at their COALESCE, which brings in
+    recurring events whose `CalendarItem` master lies outside the window. A row that
+    repeats a `CalendarItem` event on the same day is dropped by its `(UUID, date)` key.
+
+    Timed events with `start_tz == "_float"` keep their wall-clock time in the reference
+    zone (see `_floating_wall_clock`); zone-bound timed events keep their instant.
     """
     deadline = config.PERSONAL_CALENDAR_READ_TIMEOUT if timeout is None else float(timeout)
     tz = now_dt.tzinfo or _local_now().tzinfo
@@ -3201,7 +3242,7 @@ def read_personal_calendar_events_sync(
         {
             "sql": f"""
                 SELECT ci.UUID, ci.summary, ci.description, ci.start_date, ci.end_date,
-                       ci.all_day, c.title, NULL
+                       ci.all_day, c.title, NULL, ci.start_tz
                 FROM CalendarItem ci
                 JOIN Calendar c ON c.ROWID = ci.calendar_id
                 WHERE c.title IN ({placeholders})
@@ -3216,18 +3257,19 @@ def read_personal_calendar_events_sync(
         },
         {
             "sql": f"""
-                SELECT ci.UUID, ci.summary, ci.description, oc.occurrence_start_date,
-                       oc.occurrence_end_date, ci.all_day, c.title, oc.day
+                SELECT ci.UUID, ci.summary, ci.description,
+                       COALESCE(oc.occurrence_start_date, oc.occurrence_date),
+                       oc.occurrence_end_date, ci.all_day, c.title, oc.day, ci.start_tz
                 FROM OccurrenceCache oc
                 JOIN CalendarItem ci ON ci.ROWID = oc.event_id
                 JOIN Calendar c ON c.ROWID = oc.calendar_id
                 WHERE c.title IN ({placeholders})
-                  AND oc.occurrence_start_date IS NOT NULL
-                  AND COALESCE(oc.day, oc.occurrence_start_date) >= ?
-                  AND COALESCE(oc.day, oc.occurrence_start_date) < ?
+                  AND COALESCE(oc.occurrence_start_date, oc.occurrence_date) IS NOT NULL
+                  AND COALESCE(oc.day, oc.occurrence_start_date, oc.occurrence_date) >= ?
+                  AND COALESCE(oc.day, oc.occurrence_start_date, oc.occurrence_date) < ?
                   AND COALESCE(ci.hidden, 0) = 0
                   AND COALESCE(ci.status, 0) != 3
-                ORDER BY oc.occurrence_start_date ASC
+                ORDER BY COALESCE(oc.occurrence_start_date, oc.occurrence_date) ASC
                 """,
             "params": params,
             "optional": True,
@@ -3242,6 +3284,7 @@ def read_personal_calendar_events_sync(
     for row in raw_rows:
         uuid_raw, summary_raw, desc_raw, start_raw, _end_raw, all_day_raw, cal_title_raw = row[:7]
         day_raw = row[7] if len(row) > 7 else None
+        floating = (row[8] if len(row) > 8 else None) == _FLOATING_TZ
         summary = _clean_text(summary_raw, limit=110)
         if not summary:
             continue
@@ -3265,6 +3308,18 @@ def read_personal_calendar_events_sync(
                     date_epoch = start_epoch
             event_date = _all_day_calendar_date(date_epoch, tz)
             event_dt = dt.datetime(event_date.year, event_date.month, event_date.day, 0, 0, tzinfo=tz)
+        elif floating:
+            day_epoch: float | None = None
+            if day_raw is not None:
+                try:
+                    day_epoch = float(day_raw) + _APPLE_EPOCH_OFFSET
+                except (TypeError, ValueError):
+                    day_epoch = None
+            try:
+                event_dt = _floating_wall_clock(start_epoch, day_epoch, tz)
+            except (OSError, OverflowError, ValueError):
+                continue
+            event_date = event_dt.date()
         else:
             event_dt = dt.datetime.fromtimestamp(start_epoch, tz=tz)
             event_date = event_dt.date()
