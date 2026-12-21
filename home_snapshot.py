@@ -56,7 +56,7 @@ import user_profile
 
 log = logging.getLogger("aside-relay.home_snapshot")
 
-SNAPSHOT_VERSION = 5
+SNAPSHOT_VERSION = 6  # all-day events are occurrences, not one action per covered day
 DISMISSED_VERSION = 1
 VALID_SCOPES = ("work", "personal")
 
@@ -2575,6 +2575,9 @@ def _personal_item_date_key(item: dict[str, Any], tz: dt.tzinfo | None = None) -
 
 def _personal_items_near_duplicate(a: dict[str, Any], b: dict[str, Any], *, require_same_day: bool = True, tz: dt.tzinfo | None = None) -> bool:
     """Return True if two personal items represent the same task/event."""
+    # Two independent calendar occurrences can have identical names and times.
+    if all(str(item.get("sourceKey") or "").startswith("cal-uuid:") for item in (a, b)):
+        return a["sourceKey"] == b["sourceKey"]
     if require_same_day:
         date_a = _personal_item_date_key(a, tz=tz)
         date_b = _personal_item_date_key(b, tz=tz)
@@ -3092,9 +3095,13 @@ uri = "file:" + quote(os.path.realpath(path), safe="/") + "?mode=ro"
 rows = []
 try:
     with closing(sqlite3.connect(uri, uri=True, timeout=1.0)) as conn:
+        columns = {col[1] for col in conn.execute('PRAGMA table_info(CalendarItem)')}
         for q in req["queries"]:
             try:
-                rows.extend(list(r) for r in conn.execute(q["sql"], q["params"]).fetchall())
+                sql = q["sql"]
+                if "has_recurrences" in columns:
+                    sql += q.get("with_recurrence_flag", "")
+                rows.extend(list(r) for r in conn.execute(sql, q["params"]).fetchall())
             except sqlite3.Error:
                 if not q.get("optional"):
                     raise
@@ -3213,8 +3220,8 @@ def read_personal_calendar_events_sync(
     (default `config.PERSONAL_CALENDAR_READ_TIMEOUT`), so a pending TCC/AppData consent
     prompt yields `(None, "timeout")` instead of blocking the caller forever.
 
-    All-day dates come from `_all_day_calendar_date`. `OccurrenceCache` rows are dated by
-    their covered `day`, so a multi-day all-day event appears once per covered day.
+    All-day dates come from `_all_day_calendar_date`. The occurrence start is its stable
+    identity, even on continuation days. `endDate` is the last covered date (inclusive).
 
     macOS leaves `occurrence_start_date` NULL on an occurrence's first-day row and keeps its
     start in `occurrence_date`; continuation-day rows carry the start in
@@ -3230,10 +3237,10 @@ def read_personal_calendar_events_sync(
     today = now_dt.date()
     ceil_date = today + dt.timedelta(days=max(1, int(days_ahead)))
     today_start = now_dt.replace(hour=0, minute=0, second=0, microsecond=0)
-    # Pad window by 12h on both ends to handle floating UTC all-day timestamps cleanly
-    window_start_apple = (today_start - dt.timedelta(hours=12)).timestamp() - _APPLE_EPOCH_OFFSET
+    # Allow the DB cache zone and the viewing zone to be on opposite sides of UTC.
+    window_start_apple = (today_start - dt.timedelta(hours=27)).timestamp() - _APPLE_EPOCH_OFFSET
     window_end_apple = (
-        today_start + dt.timedelta(days=max(1, int(days_ahead)) + 1, hours=12)
+        today_start + dt.timedelta(days=max(1, int(days_ahead)) + 1, hours=27)
     ).timestamp() - _APPLE_EPOCH_OFFSET
 
     placeholders = ",".join("?" for _ in PERSONAL_CALENDAR_TITLES)
@@ -3247,7 +3254,7 @@ def read_personal_calendar_events_sync(
                 JOIN Calendar c ON c.ROWID = ci.calendar_id
                 WHERE c.title IN ({placeholders})
                   AND ci.start_date IS NOT NULL
-                  AND ci.start_date >= ? AND ci.start_date < ?
+                  AND COALESCE(ci.end_date, ci.start_date) >= ? AND ci.start_date < ?
                   AND COALESCE(ci.hidden, 0) = 0
                   AND COALESCE(ci.status, 0) != 3
                 ORDER BY ci.start_date ASC
@@ -3269,8 +3276,11 @@ def read_personal_calendar_events_sync(
                   AND COALESCE(oc.day, oc.occurrence_start_date, oc.occurrence_date) < ?
                   AND COALESCE(ci.hidden, 0) = 0
                   AND COALESCE(ci.status, 0) != 3
-                ORDER BY COALESCE(oc.occurrence_start_date, oc.occurrence_date) ASC
                 """,
+            # For one-off all-day events the master already carries authoritative
+            # floating dates. A stale +13/+14 cache from before travel can otherwise
+            # look like a second, earlier range. Older schemas still use both reads.
+            "with_recurrence_flag": " AND (ci.all_day != 1 OR ci.has_recurrences IS NOT 0 OR ci.start_date IS NULL)",
             "params": params,
             "optional": True,
         },
@@ -3282,7 +3292,7 @@ def read_personal_calendar_events_sync(
     events: list[dict[str, Any]] = []
     seen_keys: set[tuple[str, str]] = set()
     for row in raw_rows:
-        uuid_raw, summary_raw, desc_raw, start_raw, _end_raw, all_day_raw, cal_title_raw = row[:7]
+        uuid_raw, summary_raw, desc_raw, start_raw, end_raw, all_day_raw, cal_title_raw = row[:7]
         day_raw = row[7] if len(row) > 7 else None
         floating = (row[8] if len(row) > 8 else None) == _FLOATING_TZ
         summary = _clean_text(summary_raw, limit=110)
@@ -3300,13 +3310,18 @@ def read_personal_calendar_events_sync(
             continue
         all_day = bool(all_day_raw)
         if all_day:
-            date_epoch = start_epoch
-            if day_raw is not None:
+            # oc.day indexes the cache, not the event. Both the master and every
+            # continuation must resolve to the same start, including after midnight.
+            event_date = _all_day_calendar_date(start_epoch, tz)
+            end_date = event_date
+            if end_raw is not None:
                 try:
-                    date_epoch = float(day_raw) + _APPLE_EPOCH_OFFSET
-                except (TypeError, ValueError):
-                    date_epoch = start_epoch
-            event_date = _all_day_calendar_date(date_epoch, tz)
+                    # Calendar uses 23:59:59 or an exclusive midnight. Normalize to
+                    # the boundary before resolving its civil date (including DST).
+                    boundary = round((float(end_raw) + _APPLE_EPOCH_OFFSET) / 60) * 60
+                    end_date = max(event_date, _all_day_calendar_date(boundary, tz) - dt.timedelta(days=1))
+                except (OSError, OverflowError, TypeError, ValueError):
+                    pass
             event_dt = dt.datetime(event_date.year, event_date.month, event_date.day, 0, 0, tzinfo=tz)
         elif floating:
             day_epoch: float | None = None
@@ -3324,7 +3339,7 @@ def read_personal_calendar_events_sync(
             event_dt = dt.datetime.fromtimestamp(start_epoch, tz=tz)
             event_date = event_dt.date()
 
-        if event_date < today or event_date > ceil_date:
+        if (end_date if all_day else event_date) < today or event_date > ceil_date:
             continue
 
         dedup_key = (str(uuid_raw or summary.lower()).strip().lower(), event_date.isoformat())
@@ -3338,6 +3353,7 @@ def read_personal_calendar_events_sync(
             "summary": summary,
             "description": desc,
             "date": event_date.isoformat(),
+            **({"endDate": end_date.isoformat()} if all_day else {}),
             "startAt": event_dt.isoformat(timespec="seconds"),
             "startTimestamp": round(event_dt.timestamp(), 3),
             "allDay": all_day,
@@ -3345,6 +3361,39 @@ def read_personal_calendar_events_sync(
 
     events.sort(key=lambda ev: float(ev.get("startTimestamp") or 0.0))
     return events, None
+
+
+def _is_imported_stay(ev: dict[str, Any]) -> bool:
+    return bool(ev.get("allDay") and str(ev.get("summary") or "").startswith("Stay at ")
+                and "automatically created events" in str(ev.get("description") or "").lower())
+
+
+def _calendar_occurrences(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Bridge pre-range personal caches until the next successful calendar read.
+
+    Old rows lack endDate, so adjacent days might be real repeats. Only reconstruct
+    one-off imported lodging reservations, never ordinary calendar series. A new
+    cache writes endDate even for one-day occurrences and needs no inference.
+    """
+    result = []
+    legacy: dict[str, list[dict[str, Any]]] = {}
+    for ev in events:
+        if not isinstance(ev, dict):
+            continue
+        if ("endDate" not in ev and ev.get("uuid") and _is_imported_stay(ev)
+                and _valid_iso_day(ev.get("date"))):
+            legacy.setdefault(str(ev["uuid"]).lower(), []).append(ev)
+        else:
+            result.append(ev)
+    for rows in legacy.values():
+        previous = None
+        for row in sorted(rows, key=lambda r: r["date"]):
+            day = dt.date.fromisoformat(_valid_iso_day(row["date"]))
+            if previous is None or (day - previous).days > 1:
+                result.append(dict(row))
+            result[-1]["endDate"] = day.isoformat()
+            previous = day
+    return result
 
 
 def _build_personal_calendar_buckets(
@@ -3360,9 +3409,7 @@ def _build_personal_calendar_buckets(
     coming_up_items: list[dict[str, Any]] = []
     seen_keys: set[tuple[str, str]] = set()
 
-    for ev in events:
-        if not isinstance(ev, dict):
-            continue
+    for ev in _calendar_occurrences(events):
         summary = _clean_text(ev.get("summary") or ev.get("title"), limit=110)
         if not summary:
             continue
@@ -3411,8 +3458,10 @@ def _build_personal_calendar_buckets(
 
         if event_dt is None or event_date is None:
             continue
+        last_day = _valid_iso_day(ev.get("endDate")) if all_day else ""
+        end_date = max(event_date, dt.date.fromisoformat(last_day)) if last_day else event_date
         in_transit_grace = (not all_day) and (event_dt >= now_dt - dt.timedelta(hours=3))
-        if (event_date < today and not in_transit_grace) or event_date > ceil_date:
+        if (end_date < today and not in_transit_grace) or event_date > ceil_date:
             continue
 
         uuid_raw = str(ev.get("uuid") or "").strip()
@@ -3421,57 +3470,47 @@ def _build_personal_calendar_buckets(
             continue
         seen_keys.add(dedup_key)
 
-        agent_ready, prefill = _personal_prompt_meta(summary, notes=desc, source="Calendar")
         legacy_cal_id = f"cal:{_stable_content_hash(cal_title, summary, event_date.isoformat())}"
+        # An email importer can mistake a lower-case gerund in a greeting for
+        # a venue. Don't invent a property name or rewrite user-authored events.
+        if _is_imported_stay(ev) and re.fullmatch(r"Stay at [a-z]+ing", summary):
+            summary = "Hotel stay"
+        agent_ready, prefill = _personal_prompt_meta(summary, notes=desc, source="Calendar")
         if uuid_raw:
             item_id = f"cal:{_stable_content_hash(cal_title, uuid_raw, event_date.isoformat())}"
             source_key: str | None = f"cal-uuid:{uuid_raw.lower()}:{event_date.isoformat()}"
         else:
             item_id = legacy_cal_id
             source_key = None
-        if event_date <= today:
+        if end_date > event_date:
+            same_month = (event_date.year, event_date.month) == (end_date.year, end_date.month)
+            start = str(event_date.day) if same_month else _short_date(event_date)
+            age = f"{start}–{_short_date(end_date)}"
+        elif event_date <= today:
             age = "Today" if all_day else event_dt.strftime("%H:%M")
-            row_dict: dict[str, Any] = {
-                "id": item_id,
-                "source": "Calendar",
-                "title": summary,
-                "age": age,
-                "kind": "event",
-                "overdue": False,
-                "allDay": all_day,
-                "agentReady": agent_ready,
-                "prefill": prefill,
-                "url": None,
-                "sessionId": None,
-                "ts": event_dt.timestamp(),
-                "_dueDate": event_date.isoformat(),
-                "occurrenceDate": event_date.isoformat(),
-            }
-            if source_key:
-                row_dict["sourceKey"] = source_key
-                row_dict["_legacyId"] = legacy_cal_id
-            today_items.append(row_dict)
         else:
-            row_dict = {
-                "id": item_id,
-                "source": "Calendar",
-                "title": summary,
-                "age": _format_coming_up_badge(event_dt, today, all_day=all_day),
-                "kind": "event",
-                "overdue": False,
-                "allDay": all_day,
-                "agentReady": agent_ready,
-                "prefill": prefill,
-                "url": None,
-                "sessionId": None,
-                "ts": event_dt.timestamp(),
-                "_dueDate": event_date.isoformat(),
-                "occurrenceDate": event_date.isoformat(),
-            }
-            if source_key:
-                row_dict["sourceKey"] = source_key
-                row_dict["_legacyId"] = legacy_cal_id
-            coming_up_items.append(row_dict)
+            age = _format_coming_up_badge(event_dt, today, all_day=all_day)
+        row_dict: dict[str, Any] = {
+            "id": item_id,
+            "source": "Calendar",
+            "title": summary,
+            "age": age,
+            "kind": "event",
+            "overdue": False,
+            "allDay": all_day,
+            "agentReady": agent_ready,
+            "prefill": prefill,
+            "url": None,
+            "sessionId": None,
+            "ts": event_dt.timestamp(),
+            "_dueDate": event_date.isoformat(),
+            "occurrenceDate": event_date.isoformat(),
+        }
+        if source_key:
+            row_dict["sourceKey"] = source_key
+            row_dict["_legacyId"] = legacy_cal_id
+        bucket = today_items if event_date <= today else coming_up_items
+        bucket.append(row_dict)
 
     today_items.sort(key=lambda item: float(item.get("ts") or 0.0))
     coming_up_items.sort(key=lambda item: float(item.get("ts") or 0.0))
@@ -6049,6 +6088,10 @@ def _matches_dismissal(
         for sk in skeys:
             if sk in scoped_keys or sk in any_keys:
                 return True
+    # Calendar identity includes the occurrence start; a different event with the
+    # same title on that date must not disappear with it.
+    if any(sk.startswith("cal-uuid:") for sk in skeys):
+        return False
     # Avoid cross-suppressing two distinct upstream Gmail threads (distinct `gmail:` source keys)
     # solely via fingerprint, canonical fingerprint, or title fallback.
     has_distinct_gmail_key = any(sk.startswith("gmail:") for sk in skeys)
@@ -6663,7 +6706,9 @@ class HomeSnapshotStore:
             _read_snapshot_sync, self.snapshot_path, self._cached_mtime_ns
         )
         if status == "loaded" and disk_data is not None:
-            self._cached = disk_data
+            # A pre-range snapshot can contain two actionable IDs for one event.
+            # Treat that schema as a cold start, not stale-while-revalidate data.
+            self._cached = None if disk_data.get("version") == 5 else disk_data
             self._cached_mtime_ns = mtime_ns
         elif status == "missing":
             self._cached = None

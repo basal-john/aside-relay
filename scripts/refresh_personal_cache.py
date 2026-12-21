@@ -679,6 +679,7 @@ def fetch_personal_calendar_events(
             "summary": summary,
             "description": home_vetting.sanitize_text(ev.get("description") or "", limit=200),
             "date": home_vetting.sanitize_text(ev.get("date") or "", limit=16),
+            **({"endDate": home_vetting.sanitize_text(ev["endDate"], limit=16)} if ev.get("endDate") else {}),
             "startAt": home_vetting.sanitize_text(ev.get("startAt") or "", limit=40),
             "startTimestamp": round(float(ev.get("startTimestamp") or 0.0), 3),
             "allDay": bool(ev.get("allDay")),

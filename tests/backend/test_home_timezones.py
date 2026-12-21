@@ -24,7 +24,7 @@ CASES = (
 )
 
 
-STAY_UUID = "58F0517D-578E-4BF6-9736-7F0997C1FC73"
+STAY_UUID = "00000000-0000-4000-8000-000000000007"
 
 
 def _apple(moment: dt.datetime) -> float:
@@ -39,7 +39,7 @@ def _open_calendar(path) -> sqlite3.Connection:
     conn.execute(
         "CREATE TABLE CalendarItem (ROWID INTEGER PRIMARY KEY, UUID TEXT, summary TEXT, description TEXT, "
         "start_date REAL, start_tz TEXT, end_date REAL, all_day INTEGER, calendar_id INTEGER, "
-        "hidden INTEGER DEFAULT 0, status INTEGER DEFAULT 0)"
+        "hidden INTEGER DEFAULT 0, status INTEGER DEFAULT 0, has_recurrences INTEGER)"
     )
     conn.execute(
         "CREATE TABLE OccurrenceCache (day REAL, event_id INTEGER, calendar_id INTEGER, store_id INTEGER, "
@@ -73,7 +73,7 @@ def _add_first_day_occurrence(conn, rowid: int, start: dt.datetime, end: dt.date
 
 
 def _write_stay_calendar(path, cache_zone: str) -> None:
-    """Write a Calendar.sqlitedb copy of the 22-23 Dec "Stay at coming" all-day booking.
+    """Write a synthetic 22-23 Dec all-day booking.
 
     `CalendarItem` holds the floating UTC-midnight start, and `OccurrenceCache` holds one
     row per covered day at local midnight of `cache_zone`, with `occurrence_start_date`
@@ -87,9 +87,10 @@ def _write_stay_calendar(path, cache_zone: str) -> None:
     conn = _open_calendar(path)
     conn.execute(
         "INSERT INTO CalendarItem (ROWID, UUID, summary, description, start_date, start_tz, end_date, all_day, calendar_id) "
-        "VALUES (7, ?, 'Stay at coming', '', ?, '_float', ?, 1, 1)",
+        "VALUES (7, ?, 'Stay at arriving', 'Automatically created events like this one', ?, '_float', ?, 1, 1)",
         (STAY_UUID, _apple(dt.datetime(2026, 12, 22, tzinfo=utc)), _apple(dt.datetime(2026, 12, 23, 23, 59, 59, tzinfo=utc))),
     )
+    conn.execute("UPDATE CalendarItem SET has_recurrences = 0 WHERE ROWID = 7")
     conn.executemany(
         "INSERT INTO OccurrenceCache VALUES (?, 7, 1, 5, ?, ?, ?)",
         [
@@ -110,6 +111,7 @@ class HomeTimezoneTests(support.IsolatedBackendTest):
             ("Pacific/Auckland", "Pacific/Auckland"),
             ("UTC", "UTC"),
             ("Europe/Berlin", "Asia/Kolkata"),
+            ("Europe/Berlin", "Pacific/Auckland"),
         )
         for reference, cache_zone in cases:
             with self.subTest(reference=reference, cache_zone=cache_zone):
@@ -118,12 +120,129 @@ class HomeTimezoneTests(support.IsolatedBackendTest):
                 now = dt.datetime(2026, 12, 21, 10, 0, tzinfo=ZoneInfo(reference))
                 events, reason = home_snapshot.read_personal_calendar_events_sync(db, now, timeout=10)
                 self.assertIsNone(reason)
-                stay = [ev for ev in events if ev["summary"] == "Stay at coming"]
-                self.assertEqual([ev["date"] for ev in stay], ["2026-12-22", "2026-12-23"])
                 today, upcoming = home_snapshot._build_personal_calendar_buckets(events, now)
-                self.assertEqual([r["title"] for r in today], [])
-                self.assertEqual([r["age"] for r in upcoming], ["Tomorrow", "Wed 23 Dec"])
-                self.assertEqual([r["occurrenceDate"] for r in upcoming], ["2026-12-22", "2026-12-23"])
+                self.assertEqual(today, [])
+                self.assertEqual(len(upcoming), 1, 'A continuation day must not become a second checkbox')
+                self.assertEqual(upcoming[0]['age'], '22–23 Dec')
+                self.assertEqual(upcoming[0]['title'], 'Hotel stay')
+                self.assertEqual(upcoming[0]['occurrenceDate'], '2026-12-22')
+                self.assertEqual([(ev['date'], ev['endDate']) for ev in events], [('2026-12-22', '2026-12-23')])
+
+    async def test_one_calendar_check_survives_refresh_restart_fallback_and_last_day(self):
+        db = self.root / 'calendar.db'
+        cache = self.root / 'cache.json'
+        now = dt.datetime(2026, 12, 21, 10, tzinfo=ZoneInfo('Asia/Kolkata'))
+        _write_stay_calendar(db, 'Europe/Berlin')
+        events = refresh_personal_cache.fetch_personal_calendar_events(now, db_path=db)
+        cache.write_text(json.dumps({'calendarEvents': events}))
+        paths = dict(snapshot_path=self.root / 'home.json', dismissed_path=self.root / 'checks.json')
+        store = home_snapshot.HomeSnapshotStore(**paths)
+
+        def snapshot_for(moment, database):
+            result = home_snapshot._read_personal_calendar_sync(database, moment, cache_path=cache)
+            self.assertTrue(result['ok'])
+            snap = home_snapshot._empty_snapshot(moment, stale=False)
+            snap['generatedAtEpoch'] = moment.timestamp()
+            snap['scopes']['personal'].update(needsMe=result['today'], comingUp=result['comingUp'])
+            return snap
+
+        first = snapshot_for(now, db)
+        self.assertEqual(len(first['scopes']['personal']['comingUp']), 1)
+        row = first['scopes']['personal']['comingUp'][0]
+        paths['snapshot_path'].write_text(json.dumps(first))
+        with patch.object(home_snapshot, '_local_now', return_value=now):
+            checked = await store.dismiss(row['id'], scope='personal')
+            self.assertEqual(checked['comingUp'], [])
+        for day in (22, 23, 24):
+            moment = now.replace(day=day)
+            for database in (self.root / 'unavailable.db', db):
+                with self.subTest(day=day, database=database), patch.object(home_snapshot, '_local_now', return_value=moment):
+                    snap = snapshot_for(moment, database)
+                    personal = snap['scopes']['personal']
+                    self.assertEqual(personal['comingUp'], [])
+                    self.assertEqual([item['id'] for item in personal['needsMe']], [row['id']] if day <= 23 else [])
+                    paths['snapshot_path'].write_text(json.dumps(snap))
+                    restarted = home_snapshot.HomeSnapshotStore(**paths)
+                    self.assertEqual((await restarted.get('personal', auto_refresh=False))['needsMe'], [])
+
+    def test_distinct_all_day_instances_are_not_combined_or_cross_dismissed(self):
+        now = dt.datetime(2026, 12, 21, 10, tzinfo=dt.timezone.utc)
+        events = [dict(summary='Stay at River Lodge', uuid=uid, date=day, endDate=day, allDay=True)
+                  for uid, day in [('a', '2026-12-22'), ('b', '2026-12-22'), ('a', '2026-12-23')]]
+        _, rows = home_snapshot._build_personal_calendar_buckets(events, now)
+        kept = home_snapshot._dedup_personal_by_date_and_title([], rows)
+        self.assertEqual(len(kept), 3)
+        self.assertTrue(all(row['title'] == 'Stay at River Lodge' for row in kept))
+        matcher = home_snapshot._build_dismissed_matcher({rows[0]['id']: dict(
+            scope='personal', title=rows[0]['title'], sourceKeys=[rows[0]['sourceKey']], occurrenceDate='2026-12-22')})
+        self.assertEqual([home_snapshot._is_item_dismissed('personal', 'comingUp', row, matcher) for row in rows],
+                         [True, False, False])
+
+    def test_legacy_cache_imported_booking_uses_one_start_before_filtering_days(self):
+        now = dt.datetime(2026, 12, 21, 10, tzinfo=dt.timezone.utc)
+        events = [dict(summary='Stay at arriving', description='Automatically created events like this one',
+                       uuid='booking', allDay=True, date=f'2026-12-{day}') for day in (23, 22)]
+        _, upcoming = home_snapshot._build_personal_calendar_buckets(events, now)
+        self.assertEqual([item['age'] for item in upcoming], ['22–23 Dec'])
+        today, _ = home_snapshot._build_personal_calendar_buckets(events, now.replace(day=23))
+        self.assertEqual([item['id'] for item in today], [upcoming[0]['id']])
+
+    async def test_restart_replaces_pre_range_snapshot_before_serving_checkboxes(self):
+        now = dt.datetime(2026, 12, 21, 10, tzinfo=dt.timezone.utc)
+        path = self.root / 'home.json'
+        store = home_snapshot.HomeSnapshotStore(snapshot_path=path, dismissed_path=self.root / 'checks.json')
+        old = home_snapshot._empty_snapshot(now, stale=False)
+        old.update(version=5, generatedAtEpoch=now.timestamp())
+        old['scopes']['personal']['comingUp'] = [{'id': 'cal:a'}, {'id': 'cal:b'}]
+        path.write_text(json.dumps(old))
+        fresh = home_snapshot._empty_snapshot(now, stale=False)
+        fresh['generatedAtEpoch'] = now.timestamp()
+        fresh['scopes']['personal']['comingUp'] = [{'id': 'cal:a', 'age': '22–23 Dec'}]
+        with patch.object(home_snapshot, '_local_now', return_value=now), \
+                patch.object(home_snapshot, 'collect_snapshot', return_value=fresh) as collect:
+            first = await store.get('personal')
+            self.assertEqual(first['comingUp'], [])
+            self.assertTrue(first['refreshing'])
+            await store._refresh_task
+            store.reset_memory()
+            loaded = await store.get('personal')
+            self.assertEqual([item['age'] for item in loaded['comingUp']], ['22–23 Dec'])
+            self.assertFalse(loaded['stale'])
+            collect.assert_awaited_once()
+
+    def test_recurring_ranges_use_occurrence_start_even_when_master_is_outside_window(self):
+        zone = ZoneInfo('Asia/Kolkata')
+        db = self.root / 'recurring.db'
+        _write_stay_calendar(db, 'Asia/Kolkata')
+        conn = sqlite3.connect(db)
+        conn.execute("UPDATE CalendarItem SET start_date = 0, end_date = 172799, has_recurrences = 1, summary = 'Open studio'")
+        second = dt.datetime(2026, 12, 24, tzinfo=zone)
+        _add_first_day_occurrence(conn, 7, second, second + dt.timedelta(days=2, seconds=-1), zone)
+        conn.commit()
+        conn.close()
+        now = dt.datetime(2026, 12, 23, 11, tzinfo=zone)
+        events, err = home_snapshot.read_personal_calendar_events_sync(db, now)
+        self.assertIsNone(err)
+        today, coming = home_snapshot._build_personal_calendar_buckets(events, now)
+        self.assertEqual([item['age'] for item in today], ['22–23 Dec'])
+        self.assertEqual([item['age'] for item in coming], ['24–25 Dec'])
+        self.assertNotEqual(today[0]['id'], coming[0]['id'])
+
+    def test_all_day_range_across_dst_without_occurrence_cache(self):
+        db = self.root / 'dst.db'
+        zone = ZoneInfo('America/New_York')
+        start = dt.datetime(2026, 3, 7, tzinfo=zone)
+        end = dt.datetime(2026, 3, 9, tzinfo=zone)
+        conn = _open_calendar(db)
+        _add_event(conn, 7, 'weekend', 'Open studio', _apple(start), _apple(end), all_day=True, start_tz='_float')
+        conn.commit()
+        conn.close()
+        now = dt.datetime(2026, 3, 8, 12, tzinfo=zone)
+        events, err = home_snapshot.read_personal_calendar_events_sync(db, now)
+        self.assertIsNone(err)
+        today, coming = home_snapshot._build_personal_calendar_buckets(events, now)
+        self.assertEqual([item['age'] for item in today], ['7–8 Mar'])
+        self.assertEqual(coming, [])
 
     def test_recurring_occurrence_first_day_rows_reach_home_once(self):
         utc = dt.timezone.utc

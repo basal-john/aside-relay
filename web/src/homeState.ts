@@ -982,12 +982,18 @@ function formatSlackSkillDetail(slackCount: number, cached?: boolean, lastSweep?
   return 'All clear';
 }
 
+export function personalTiming(text: string): string {
+  // Date spans are a single occurrence, not two unrelated labels.
+  if (/^\d{1,2}(?: [A-Za-z]{3})?–\d{1,2} [A-Za-z]{3}$/.test(text)) return text;
+  return text.replace(/\s*·\s*/g, ' ').replace(/\s*[—–]\s*/g, ', ');
+}
+
 function personalRowMeta(item: HomeTodoItem): string {
   if (item.overdue) {
     return (item.displayMeta && /^overdue\b/i.test(item.displayMeta) ? item.displayMeta : item.age)
       .replace(/\s*[—–]\s*/g, ', ');
   }
-  if (item.displayMeta) return item.displayMeta.replace(/\s*[—–]\s*/g, ', ');
+  if (item.displayMeta) return personalTiming(item.displayMeta);
   if (item.kind === 'decision' || item.sessionId) return 'Open chat';
   if (item.kind === 'delivery') {
     if (/abholbereit|pickup|ready/i.test(item.title)) return 'Ready';
@@ -997,7 +1003,7 @@ function personalRowMeta(item: HomeTodoItem): string {
   }
   const age = (item.age || '').trim();
   if (!age || /^today$/i.test(age) || /^now$/i.test(age)) return '';
-  return age.replace(/\s*·\s*/g, ' ').replace(/\s*[—–]\s*/g, ', ');
+  return personalTiming(age);
 }
 
 /** Unified Work "Needs you" list combining Slack actions, open chats, waiting team follow-ups, and commitments within 7 days. */

@@ -9,6 +9,7 @@ import {
   formatIsoDate,
   formatSweepAge,
   parseHomeSnapshot,
+  personalTiming,
   playbookSetToScope,
   type HomeLaterItem,
   type HomeScope,
@@ -672,7 +673,7 @@ export function V5Home({
     return (scopeData?.comingUp ?? []).map(item => ({
       ...item,
       displayTitle: cleanDisplayText(item.displayTitle || item.title, projectTitle),
-      displayMeta: (item.displayMeta || item.age || '').replace(/\s*·\s*/g, ' ').replace(/\s*[—–]\s*/g, ', '),
+      displayMeta: personalTiming(item.displayMeta || item.age || ''),
     }));
   }, [personalActiveProject?.title, scope, scopeData?.comingUp]);
   const personalRoutines = useMemo(() => {
@@ -1296,7 +1297,8 @@ export function V5Home({
         {scope === 'personal' ? (
           <>
             {personalRailComingUp.length > 0 && (
-              <section className="hr-rail-group" aria-label="Next 48 hours">
+              <section className="hr-rail-group" aria-label="Coming up">
+                <h2 className="hr-hero-label">Coming up</h2>
                 <ul className="hr-list hr-rail-list">
                   {visiblePersonalComingUp.map(item => {
                     const isClearedTravelLeg = clearedLegIds.has(item.id);

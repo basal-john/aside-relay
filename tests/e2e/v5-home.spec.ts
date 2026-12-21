@@ -41,7 +41,7 @@ for (const { width, height } of VIEWPORTS) {
           await expect(hero.getByRole('button', { name: /^Reply to Morgan on staging DB/ })).toBeVisible();
         } else {
           await expect(hero.getByRole('progressbar', { name: "Today's progress" })).toHaveAttribute('aria-valuenow', '0');
-          await expect(rail.getByRole('region', { name: 'Next 48 hours' })).toBeVisible();
+          await expect(rail.getByRole('heading', { name: 'Coming up' })).toBeVisible();
         }
         const copy = await home.innerText();
         expect(copy).not.toMatch(FORBIDDEN_JARGON_RE);
@@ -112,7 +112,7 @@ test('Hero Rail expands lists, prefills drafts, checks and restores items, refre
   await personal.getByRole('checkbox', { name: 'Uncheck: Send parcel return label', exact: true }).click();
   await expect(progress).toHaveAttribute('aria-valuenow', '0');
   await expect.poll(() => mockAside.dismissedHomeIds.has('po1')).toBe(false);
-  const coming = page.getByRole('region', { name: 'Next 48 hours' });
+  const coming = page.getByRole('region', { name: 'Coming up' });
   await expect(coming.getByRole('listitem')).toHaveCount(4);
   await coming.getByRole('button', { name: '+1 more' }).click();
   await expect(coming.getByRole('listitem')).toHaveCount(5);
@@ -133,10 +133,19 @@ test('Hero Rail expands lists, prefills drafts, checks and restores items, refre
   await expect(draft).toHaveValue(/for deliveries, returns, refunds, and urgent personal admin$/);
   await draft.fill('');
 
-  Object.assign(mockAside.homeSnapshot.personal, { overdue: [], needsMe: [], comingUp: [], routines: [], mailWatch: [], later: [] });
+  const booking = { id: 'cal:booking', source: 'Calendar', kind: 'event', title: 'Hotel stay', allDay: true, age: '22–23 Dec' };
+  Object.assign(mockAside.homeSnapshot.personal, { overdue: [], needsMe: [], comingUp: [booking], routines: [], mailWatch: [], later: [] });
   await page.getByRole('button', { name: /^Refresh home/ }).click();
   await expect(personal.getByRole('heading', { name: "Today's line" })).toBeVisible();
   await expect(personal.getByText('All clear')).toBeVisible();
+  await expect(coming.getByRole('heading', { name: 'Coming up' })).toBeVisible();
+  await expect(coming.getByRole('checkbox')).toHaveCount(1);
+  await expect(coming.getByText('22–23 Dec')).toBeVisible();
+  await page.reload();
+  // The init script deliberately opens Work on every new document.
+  await page.getByRole('button', { name: 'Personal', exact: true }).click();
+  await expect(coming.getByRole('checkbox')).toHaveCount(1);
+  await expect(coming.getByText('22–23 Dec')).toBeVisible();
   expect(mockAside.calls.some(call => call.method === 'POST' && call.path.startsWith('/api/home-snapshot/refresh'))).toBe(true);
   await page.getByRole('button', { name: 'Work', exact: true }).click();
   await work.getByRole('button', { name: /Bravo conversation/ }).click();
