@@ -1,6 +1,4 @@
 .trail-dialog {
-  --trail-blue: initial;
-  --trail-send-ink: initial;
   width: min(90vw, 360px); background: var(--trail-panel, Canvas); color: var(--home-text);
   border-radius: 20px; border: 1px solid var(--home-hairline); padding: 18px;
 }

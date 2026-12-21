@@ -6,9 +6,9 @@
     --trail-meta: #51627a;
     --trail-border: #d7e1f0;
     --trail-active: #fff;
-    --trail-blue: #234eae;
+    --trail-home-blue: #234eae;
     --trail-count: #dceaff;
-    --trail-send-ink: #fff;
+    --trail-home-send-ink: #fff;
     --trail-pass-bg: #d2f1dc;
     --trail-pass-ink: #164438;
     --trail-perforation: #528562;
@@ -37,9 +37,9 @@
     --trail-meta: #b2b9c5;
     --trail-border: #30343c;
     --trail-active: #303238;
-    --trail-blue: #95bcff;
+    --trail-home-blue: #95bcff;
     --trail-count: #1d304d;
-    --trail-send-ink: #061833;
+    --trail-home-send-ink: #061833;
     --trail-pass-bg: #0c3026;
     --trail-pass-ink: #ccf7df;
     --trail-perforation: #427a62;
@@ -148,7 +148,7 @@
 
   .hr-home.trail .hr-header-right .hr-refresh-btn {
     margin: 0 0 -4px;
-    color: var(--trail-blue);
+    color: var(--trail-home-blue);
     font-size: 12px;
     font-weight: 600;
   }
@@ -207,7 +207,7 @@
     padding-inline: 4px;
     border-radius: 999px;
     background: var(--trail-count);
-    color: var(--trail-blue);
+    color: var(--trail-home-blue);
     font: 600 12px/1 var(--home-font-sans);
     vertical-align: middle;
   }
@@ -240,14 +240,14 @@
     inset-inline-start: 8px;
     top: -13px;
     height: 26px;
-    border-inline-start: 2px dotted var(--trail-blue);
+    border-inline-start: 2px dotted var(--trail-home-blue);
     opacity: .64;
     pointer-events: none;
   }
 
   .trail-panel .hr-check-circle {
     position: relative;
-    border-color: var(--trail-blue);
+    border-color: var(--trail-home-blue);
   }
 
   .trail-panel .hr-row-main {
@@ -280,7 +280,7 @@
   .trail-panel .hr-row-main > svg {
     grid-column: 2;
     grid-row: 1 / 3;
-    color: var(--trail-blue);
+    color: var(--trail-home-blue);
   }
 
   .trail-pass {
@@ -350,7 +350,7 @@
   .trail-toggle:focus-visible,
   .trail-pass:focus-visible,
   [data-chat-main][data-trail-home] #header button:focus-visible {
-    outline: 2px solid var(--trail-blue);
+    outline: 2px solid var(--trail-home-blue);
     outline-offset: -2px;
   }
 
@@ -363,8 +363,8 @@
   }
 
   [data-chat-main][data-trail-home] #composer #send:not(:disabled) {
-    background-color: var(--trail-blue);
-    color: var(--trail-send-ink);
+    background-color: var(--trail-home-blue);
+    color: var(--trail-home-send-ink);
   }
 }
 
