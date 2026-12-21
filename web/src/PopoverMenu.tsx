@@ -29,12 +29,13 @@ export function PopoverMenu({ anchor, point, label, children, onClose }: {
     menu.style.maxHeight = Math.max(0, bottom - top) + 'px';
     menu.style.left = left + 'px'; menu.style.top = top + 'px';
     menu.showPopover();
-    const box = menu.getBoundingClientRect(); const origin = anchor.getBoundingClientRect();
+    const { offsetWidth: width, offsetHeight: height } = menu;
+    const origin = anchor.getBoundingClientRect();
     const x = point?.x ?? origin.right;
-    const above = (point?.y ?? origin.top) - box.height - MENU_MARGIN;
+    const above = (point?.y ?? origin.top) - height - MENU_MARGIN;
     const below = (point?.y ?? origin.bottom) + MENU_MARGIN;
-    menu.style.left = Math.max(left, Math.min(x - box.width, right - box.width)) + 'px';
-    menu.style.top = Math.max(top, Math.min(above < top ? below : above, bottom - box.height)) + 'px';
+    menu.style.left = Math.max(left, Math.min(x - width, right - width)) + 'px';
+    menu.style.top = Math.max(top, Math.min(above < top ? below : above, bottom - height)) + 'px';
     (menu.querySelector<HTMLButtonElement>('button:not(:disabled)') ?? menu).focus({ preventScroll: true });
     return () => {
       if (menu.matches(':popover-open')) menu.hidePopover();
@@ -70,5 +71,6 @@ export function PopoverMenu({ anchor, point, label, children, onClose }: {
 }
 
 const styles = stylex.create({
-  menu: { position: 'fixed', inset: 'auto', margin: 0, width: 'min(268px, calc(100vw - 16px))', padding: 8, borderWidth: 1, borderStyle: 'solid', borderColor: tokens.glassBorder, borderRadius: 16, backgroundColor: 'color-mix(in srgb, var(--surface) 86%, transparent)', backdropFilter: 'blur(24px) saturate(180%)', WebkitBackdropFilter: 'blur(24px) saturate(180%)', color: tokens.text, boxShadow: '0 8px 32px rgb(0 0 0 / .22)', overflowY: 'auto' },
+  /** SessionMenu items have a 14px radius and sit 8px inside this menu. */
+  menu: { position: 'fixed', inset: 'auto', margin: 0, width: 'min(268px, calc(100vw - 16px))', padding: 8, borderWidth: 1, borderStyle: 'solid', borderColor: tokens.glassBorder, borderRadius: 22, backgroundColor: 'color-mix(in srgb, var(--surface) 86%, transparent)', backdropFilter: 'blur(24px) saturate(180%)', WebkitBackdropFilter: 'blur(24px) saturate(180%)', color: tokens.text, boxShadow: '0 8px 32px rgb(0 0 0 / .22)', overflowY: 'auto' },
 });

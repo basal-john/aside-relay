@@ -87,9 +87,10 @@ export function useMessageMenu({ textForMessage, notify, ...options }: MessageMe
     menu.style.left = left + 'px'; menu.style.top = top + 'px';
     menu.style.maxHeight = Math.max(0, bottom - top) + 'px';
     menu.showPopover();
-    const box = menu.getBoundingClientRect();
-    menu.style.left = Math.max(left, Math.min(x - box.width / 2, right - box.width)) + 'px';
-    menu.style.top = Math.max(top, Math.min(y - box.height - MENU_MARGIN < top ? y + MENU_MARGIN : y - box.height - MENU_MARGIN, bottom - box.height)) + 'px';
+    const { offsetWidth: width, offsetHeight: height } = menu;
+    menu.style.left = Math.max(left, Math.min(x - width / 2, right - width)) + 'px';
+    const above = y - height - MENU_MARGIN;
+    menu.style.top = Math.max(top, Math.min(above < top ? y + MENU_MARGIN : above, bottom - height)) + 'px';
     menu.querySelector<HTMLButtonElement>('button')?.focus({ preventScroll: true });
   }
 
@@ -238,6 +239,6 @@ function readSessionId(value: unknown) {
 
 const styles = stylex.create({
   menu: { position: 'fixed', inset: 'auto', margin: 0, width: 'min(240px, calc(100vw - 16px))', padding: 6, borderWidth: 1, borderStyle: 'solid', borderColor: tokens.glassBorder, borderRadius: 16, backgroundColor: 'color-mix(in srgb, var(--surface) 86%, transparent)', backdropFilter: 'blur(24px) saturate(180%)', WebkitBackdropFilter: 'blur(24px) saturate(180%)', color: tokens.text, boxShadow: '0 8px 32px rgb(0 0 0 / .22)', overflowY: 'auto' },
-  item: { display: 'flex', alignItems: 'center', gap: 14, width: '100%', minHeight: 48, padding: '0 14px', borderWidth: 0, borderRadius: 16, fontFamily: tokens.font, fontSize: '1rem', color: tokens.text, backgroundColor: { default: 'transparent', ':hover': tokens.hover }, textAlign: 'left' },
+  item: { display: 'flex', alignItems: 'center', gap: 14, width: '100%', minHeight: 48, padding: '0 14px', borderWidth: 0, borderRadius: 10, fontFamily: tokens.font, fontSize: '1rem', color: tokens.text, backgroundColor: { default: 'transparent', ':hover': tokens.hover }, textAlign: 'left' },
   editor: { width: '100%', minHeight: 132, resize: 'vertical', lineHeight: 1.5 },
 });

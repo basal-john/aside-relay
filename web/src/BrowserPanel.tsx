@@ -477,7 +477,7 @@ export function BrowserPanel({ request, notify, onStart, onClose, sessionId, ini
               if (instruction.trim() && canControl && !busyAction && previewStatus !== "asleep" && previewStatus !== "missing")
                 onStart(`Use browser tab targetId=${escapeTabField(selectedTab.targetId)} (${escapeTabField(selectedTab.title)}, ${escapeTabField(selectedTab.url)}) and follow these instructions:\n\n${instruction.trim()}`)
             }}>
-              <input {...stylex.props(styles.typeInput)} value={instruction} aria-label="Instructions for this tab" placeholder="Ask Aside about this page..." onChange={event => setInstruction(event.target.value)} />
+              <input {...stylex.props(styles.typeInput)} value={instruction} aria-label="Instructions for this tab" placeholder="Ask Aside about this page…" onChange={event => setInstruction(event.target.value)} />
               <button type="submit" {...stylex.props(styles.smallIconButton, styles.primaryAction)} aria-label="Start in chat"
                 disabled={!instruction.trim() || !!busyAction || !canControl || previewStatus === "asleep" || previewStatus === "missing"}><Send size={18} /></button>
             </form>}
@@ -634,7 +634,7 @@ const styles = stylex.create({
   typeSubmit: { minWidth: 44, minHeight: 44, borderWidth: 0, borderRadius: 22, padding: "0 8px" },
   primaryAction: { color: tokens.primaryForeground, backgroundColor: tokens.primary },
   searchBox: { minWidth: 0, flex: 1, height: 44, display: "flex", alignItems: "center", gap: 9, padding: "0 13px", borderRadius: 14, backgroundColor: tokens.surface, color: tokens.muted },
-  searchInput: { minWidth: 0, width: "100%", height: "100%", padding: 0, borderWidth: 0, outline: 0, backgroundColor: "transparent", color: tokens.text, fontFamily: tokens.font, fontSize: '1rem' },
+  searchInput: { minWidth: 0, width: "100%", height: "100%", padding: 0, borderWidth: 0, backgroundColor: "transparent", color: tokens.text, fontFamily: tokens.font, fontSize: '1rem' },
   meta: { padding: "2px 18px 9px", color: tokens.muted, fontSize: '0.75rem' },
   list: { minHeight: 0, flex: 1, overflowY: "auto", overscrollBehavior: "contain", padding: "0 10px 18px" },
   tabRow: { width: "100%", minHeight: 76, display: "flex", alignItems: "center", gap: 12, padding: "9px 8px", borderWidth: 0, borderRadius: 14, textAlign: "left", backgroundColor: { default: "transparent", ":hover": tokens.surface }, color: tokens.text, fontFamily: tokens.font },
@@ -666,13 +666,13 @@ const styles = stylex.create({
   listScope: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
   scopeActions: { display: "flex", gap: 6, paddingRight: 10 },
   addressBar: { display: "flex", alignItems: "center", minWidth: 0, marginTop: 6, borderRadius: 12, backgroundColor: tokens.surface, padding: "0 4px 0 10px" },
-  addressInput: { flex: 1, minWidth: 0, height: 44, padding: 0, borderWidth: 0, outline: 0, backgroundColor: "transparent", color: tokens.muted, fontFamily: tokens.font, fontSize: "0.75rem" },
+  addressInput: { flex: 1, minWidth: 0, height: 44, padding: 0, borderWidth: 0, backgroundColor: "transparent", color: tokens.muted, fontFamily: tokens.font, fontSize: "0.75rem" },
   navigationBar: { display: "flex", justifyContent: "space-around", alignItems: "center", borderRadius: 22, backgroundColor: tokens.surface },
   smallIconButton: { width: 44, height: 44, flexShrink: 0, display: "grid", placeItems: "center", padding: 0, borderWidth: 0, borderRadius: 12, backgroundColor: { default: "transparent", ":hover": tokens.hover }, color: tokens.text },
   composer: { display: "flex", alignItems: "center", borderRadius: 24, padding: 3, backgroundColor: tokens.surface },
   modeSwitch: { display: "flex", alignItems: "center", gap: 2, minHeight: 44, padding: "0 6px", borderWidth: 0, borderRightWidth: 1, borderRightStyle: "solid", borderRightColor: tokens.border, backgroundColor: "transparent", color: tokens.text, fontSize: ".75rem" },
   typeBar: { display: "flex", alignItems: "center", flex: 1, minWidth: 0, gap: 3, borderRadius: 24, backgroundColor: tokens.surface },
-  typeInput: { flex: 1, minWidth: 0, height: 44, padding: "0 8px", borderWidth: 0, outline: 0, backgroundColor: "transparent", color: tokens.text, fontFamily: tokens.font, fontSize: "0.875rem" },
+  typeInput: { flex: 1, minWidth: 0, height: 44, padding: "0 8px", borderWidth: 0, backgroundColor: "transparent", color: tokens.text, fontFamily: tokens.font, fontSize: "0.875rem" },
   libraryIcon: { width: 24, height: 24, flexShrink: 0, objectFit: "contain" },
   empty: { minHeight: 220, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 7, padding: 28, textAlign: "center", color: tokens.muted, fontSize: '0.875rem' },
   openDisclosure: { width: '100%', marginTop: 8 },

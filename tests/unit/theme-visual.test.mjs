@@ -154,7 +154,7 @@ test('visual documents remove inherited navigation/security metadata and install
     assert.match(styles, /minmax\(min\(12px, 100%\), 1fr\)/)
     assert.match(styles, /overflow-wrap:anywhere/)
     assert.match(styles, /overflow-x:hidden/)
-    assert.equal(rendered.querySelector('meta[name="viewport"]').content, 'width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no')
+    assert.equal(rendered.querySelector('meta[name="viewport"]').content, 'width=device-width, initial-scale=1')
   } finally {
     environment.restore()
   }

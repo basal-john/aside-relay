@@ -488,7 +488,7 @@ const styles = stylex.create({
   fileAttachment: { display: 'inline-flex', maxWidth: '100%', minHeight: 44, alignItems: 'center', gap: 10, margin: '4px 0', padding: '10px 14px', backgroundColor: tokens.surface, borderRadius: 14, borderWidth: 1, borderStyle: 'solid', borderColor: tokens.border, color: tokens.text, fontSize: '.875rem', overflowWrap: 'anywhere', textDecoration: 'none' },
   fullWidthAttachment: { width: '100%' },
   imageButton: { borderWidth: 0, padding: 0, backgroundColor: 'transparent', display: 'block', width: '100%', maxWidth: '100%', cursor: 'zoom-in' },
-  image: { display: 'block', width: '100%', height: 'clamp(160px, 52vw, 320px)', objectFit: 'contain', borderRadius: 16 },
+  image: { display: 'block', width: '100%', height: 'clamp(160px, 52vw, 320px)', objectFit: 'contain', borderRadius: 16, outlineWidth: 1, outlineStyle: 'solid', outlineColor: 'color-mix(in srgb, var(--text) 10%, transparent)', outlineOffset: -1 },
   diagram: { height: PREVIEW_HEIGHT, margin: 0, padding: 16, overflow: 'auto', maxWidth: '100%', backgroundColor: tokens.mediaWhite },
   working: { display: 'flex', alignItems: 'center', gap: 8, fontSize: '0.875rem', color: tokens.muted, paddingTop: 2 },
   typing: { color: tokens.muted, marginBottom: 0 },
