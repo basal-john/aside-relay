@@ -401,9 +401,16 @@ async def load_messages(session_id: str, *, tail: int | None = None) -> tuple[li
 
 
 async def _tail_daemon(session_id: str, start_seq: int, poll_lock: asyncio.Lock | None,
-                       on_rewind: Callable[[int], Awaitable[None]] | None) -> AsyncIterator[dict]:
+                       on_rewind: Callable[[int], Awaitable[None]] | None,
+                       wake: asyncio.Event | None) -> AsyncIterator[dict]:
+    """Allow a completion read without delaying the next scheduled transcript poll."""
     cursor = start_seq
+    loop = asyncio.get_running_loop()
+    next_poll = loop.time()
     while True:
+        if wake is not None:
+            wake.clear()
+        scheduled = loop.time() >= next_poll
         async with poll_lock if poll_lock is not None else nullcontext():
             entries = await _daemon_transcript(session_id)
             if entries is not None and len(entries) != cursor:
@@ -416,12 +423,23 @@ async def _tail_daemon(session_id: str, start_seq: int, poll_lock: asyncio.Lock 
             for m in _normalize_entries(entries, cursor):
                 yield m
             cursor = len(entries)
-        await asyncio.sleep(config.JSONL_POLL_SEC * 3)
+        if scheduled:
+            next_poll = loop.time() + config.JSONL_POLL_SEC * 3
+        delay = max(0, next_poll - loop.time())
+        if wake is None:
+            await asyncio.sleep(delay)
+        else:
+            try:
+                async with asyncio.timeout(delay):
+                    await wake.wait()
+            except TimeoutError:
+                pass
 
 
 async def tail_messages(session_id: str, start_offset: int = 0,
                         start_seq: int = 0, *, daemon_poll_lock: asyncio.Lock | None = None,
-                        on_daemon_rewind: Callable[[int], Awaitable[None]] | None = None) -> AsyncIterator[dict]:
+                        on_daemon_rewind: Callable[[int], Awaitable[None]] | None = None,
+                        daemon_wake: asyncio.Event | None = None) -> AsyncIterator[dict]:
     """Tail normalized messages and report daemon rewinds under the optional poll lock."""
     d = session_dir(session_id)
     deadline = time.time() + 30
@@ -429,7 +447,7 @@ async def tail_messages(session_id: str, start_offset: int = 0,
         await asyncio.sleep(0.3)
         d = session_dir(session_id)
     if d is None or not (d / "messages.jsonl").exists():
-        async for m in _tail_daemon(session_id, start_seq, daemon_poll_lock, on_daemon_rewind):
+        async for m in _tail_daemon(session_id, start_seq, daemon_poll_lock, on_daemon_rewind, daemon_wake):
             yield m
         return
     f = d / "messages.jsonl"

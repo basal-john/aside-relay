@@ -69,6 +69,8 @@ class Run:
     stream_snapshot: dict | None = None
     stream_complete: bool = False
     stream_queue: asyncio.Queue = field(default_factory=lambda: asyncio.Queue(maxsize=256))
+    stream_finished: asyncio.Event = field(default_factory=asyncio.Event)
+    stream_has_final_message: bool = False
 
     @property
     def running(self) -> bool:
@@ -477,9 +479,14 @@ async def _tail_stream_log(run: Run) -> None:
                 continue
             stable_after_finish = 0 if changed else stable_after_finish + 1
             await asyncio.sleep(_STREAM_POLL_SEC)
+        snapshot = run.stream_snapshot
+        run.stream_has_final_message = bool(
+            snapshot and snapshot.get("done") and snapshot.get("stopReason") not in ("aborted", "error")
+        )
         state.finish()
     finally:
         run.stream_complete = True
+        run.stream_finished.set()
         _remove_stream_log(run.stream_log_path)
 
 

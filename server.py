@@ -23,6 +23,8 @@ import subprocess
 import sys
 import time
 import uuid
+from collections import deque
+from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlsplit
 from weakref import WeakValueDictionary
@@ -1186,6 +1188,13 @@ async def api_repl(payload: dict):
 
 
 # ------------------------------------------------------------------ WebSocket
+@dataclass
+class _TranscriptDelivery:
+    wake: asyncio.Event = field(default_factory=asyncio.Event)
+    changed: asyncio.Event = field(default_factory=asyncio.Event)
+    assistants: deque[tuple[int, object, object]] = field(default_factory=lambda: deque(maxlen=64))
+
+
 class Hub:
     """세션별 tail 태스크를 소켓들이 공유한다."""
 
@@ -1195,6 +1204,7 @@ class Hub:
         self.socket_digests: dict[WebSocket, str] = {}
         self._subs: dict[str, set[WebSocket]] = {}
         self._tasks: dict[str, asyncio.Task] = {}
+        self._deliveries: dict[str, _TranscriptDelivery] = {}
         self._subscription_locks: dict[str, asyncio.Lock] = {}
         self._transcript_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
         self._last_seq: dict[str, dict[WebSocket, int]] = {}
@@ -1237,11 +1247,9 @@ class Hub:
                     is_dead = True
                 if subs and task.done():
                     next_seq = messages[-1]["seq"] + 1 if messages else 0
-                    self._tasks[session_id] = asyncio.create_task(
-                        self._pump(session_id, offset, next_seq))
+                    self._start_pump(session_id, offset, next_seq)
             else:
-                self._tasks[session_id] = asyncio.create_task(
-                    self._pump(session_id, from_offset, from_seq))
+                self._start_pump(session_id, from_offset, from_seq)
             if is_dead:
                 self.unsubscribe(ws, session_id)
 
@@ -1260,6 +1268,9 @@ class Hub:
                 task = self._tasks.pop(sid, None)
                 if task:
                     task.cancel()
+                delivery = self._deliveries.pop(sid, None)
+                if delivery is not None:
+                    delivery.changed.set()
                 self._subs.pop(sid, None)
                 self._last_seq.pop(sid, None)
 
@@ -1310,18 +1321,26 @@ class Hub:
         if stream is not None:
             stream[1].cancel()
 
-    async def _pump(self, session_id: str, offset: int, seq: int) -> None:
+    def _start_pump(self, session_id: str, offset: int, seq: int) -> None:
+        delivery = _TranscriptDelivery()
+        self._deliveries[session_id] = delivery
+        self._tasks[session_id] = asyncio.create_task(self._pump(session_id, offset, seq, delivery))
+
+    async def _pump(self, session_id: str, offset: int, seq: int, delivery: _TranscriptDelivery) -> None:
         async def rewind(next_seq: int) -> None:
             async with self._subscription_locks[session_id]:
                 watermarks = self._last_seq.get(session_id, {})
                 for ws, delivered in watermarks.items():
                     watermarks[ws] = min(delivered, next_seq - 1)
+                while delivery.assistants and delivery.assistants[-1][0] >= next_seq:
+                    delivery.assistants.pop()
 
         try:
             async for msg in sessions.tail_messages(
                 session_id, offset, seq,
                 daemon_poll_lock=self._transcript_locks.setdefault(session_id, asyncio.Lock()),
                 on_daemon_rewind=rewind,
+                daemon_wake=delivery.wake,
             ):
                 if msg.get("role") in ("user", "assistant"):
                     sessions.note_session_activity()
@@ -1331,10 +1350,15 @@ class Hub:
                     del committed[:-64]
                 await self.broadcast(session_id, {"op": "msg", "sessionId": session_id,
                                                   "message": msg})
+                if msg.get("role") == "assistant" and msg.get("stopReason") not in ("toolUse", "aborted", "error"):
+                    delivery.assistants.append((msg["seq"], msg.get("ts"), msg.get("responseId")))
+                    delivery.changed.set()
         except asyncio.CancelledError:
             raise
         except Exception:
             log.exception("pump failed for %s", session_id)
+        finally:
+            delivery.changed.set()
 
     def _stream_is_committed(self, session_id: str, snapshot: dict) -> bool:
         if not snapshot.get("done"):
@@ -1400,8 +1424,45 @@ class Hub:
         self.ensure_stream(run)
         asyncio.create_task(self.watch_run(run))
 
+    async def _wait_for_final_message(self, session_id: str, run: runner.Run) -> None:
+        """Release completion after the transcript pump sends this run's final assistant message."""
+        grace = config.JSONL_POLL_SEC * 3
+        delivery = self._deliveries.get(session_id)
+        if delivery is None or run.is_aborted or run.error or run.exit_code:
+            await asyncio.sleep(grace)
+            return
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + grace
+        try:
+            async with asyncio.timeout_at(deadline):
+                await run.stream_finished.wait()
+                snapshot = run.stream_snapshot
+                if run.stream_has_final_message and snapshot and snapshot.get("runId") == run.stream_id:
+                    response_id = snapshot.get("responseId")
+                    timestamp = snapshot.get("messageTs")
+                    requested_read = False
+                    while self._deliveries.get(session_id) is delivery:
+                        delivery.changed.clear()
+                        for seq, ts, rid in reversed(delivery.assistants):
+                            if seq < run.canonical_start_seq:
+                                continue
+                            if response_id and rid:
+                                same_message = response_id == rid
+                            else:
+                                same_message = (type(timestamp) in (int, float) and timestamp == ts
+                                                and timestamp >= int(run.started_at * 1000))
+                            if same_message:
+                                return
+                        if not requested_read:
+                            delivery.wake.set()
+                            requested_read = True
+                        await delivery.changed.wait()
+                await asyncio.sleep(max(0, deadline - loop.time()))
+        except TimeoutError:
+            pass
+
     async def watch_run(self, run: "runner.Run") -> None:
-        """프로세스 종료를 기다렸다가 run.done 을 쏜다. jsonl 마지막 줄이 도착할 시간을 준다."""
+        """Broadcast completion after the CLI exits and the final transcript message has had time to arrive."""
         sid = run.session_id
         if not sid:
             return
@@ -1416,7 +1477,7 @@ class Hub:
                 monitor.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await monitor
-        await asyncio.sleep(config.JSONL_POLL_SEC * 3)
+        await self._wait_for_final_message(sid, run)
         sessions.invalidate_index()   # 목록 캐시(TTL 4s)를 기다리지 않고 즉시 반영
         payload = {
             "op": "run.done", "sessionId": sid, "runId": run.stream_id,
