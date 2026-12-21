@@ -187,6 +187,48 @@ class CompletionDeliveryTests(support.IsolatedBackendTest):
     async def test_partial_raw_message_does_not_end_the_grace_period(self):
         self.assertGreaterEqual(await self.completion_case("partial"), 1.0)
 
+    async def check_unsuccessful_run(self, *, exit_code, aborted):
+        async with RelaySocket(self).connect() as socket:
+            await socket.subscribe(SESSION_ID)
+            self.assertEqual(await self.next_read(), 0)
+            run, message = self.make_run()
+            self.entries[SESSION_ID].append(message)
+            self.assertEqual((await socket.next_event())["message"], server.sessions.normalize(message, 0))
+            started = await self.finish(run, exit_code=exit_code, aborted=aborted)
+            events = await socket.completion_events(SESSION_ID)
+            elapsed = time.monotonic() - started
+
+        self.assertGreaterEqual(elapsed, 1.0)
+        self.assertLess(elapsed, 1.35)
+        self.assert_completion(events, run)
+        self.ntfy.assert_awaited_once_with(SESSION_ID, run)
+        if aborted:
+            self.answer.assert_not_awaited()
+        else:
+            self.answer.assert_awaited_once()
+
+    async def test_failed_run_keeps_completion_grace_even_if_message_was_sent(self):
+        await self.check_unsuccessful_run(exit_code=1, aborted=False)
+
+    async def test_aborted_run_keeps_completion_grace_even_if_message_was_sent(self):
+        await self.check_unsuccessful_run(exit_code=0, aborted=True)
+
+    async def test_run_without_transcript_watcher_keeps_notification_grace(self):
+        run, _ = self.make_run()
+        run.exit_code = 0
+        run.finished_at = time.time()
+        await server.runner._tail_stream_log(run)
+
+        started = time.monotonic()
+        await asyncio.wait_for(self.hub.watch_run(run), timeout=2)
+        elapsed = time.monotonic() - started
+
+        self.assertGreaterEqual(elapsed, 1.0)
+        self.assertLess(elapsed, 1.35)
+        self.assertTrue(self.reads[SESSION_ID].empty())
+        self.ntfy.assert_awaited_once_with(SESSION_ID, run)
+        self.answer.assert_awaited_once()
+
     async def test_stale_tool_and_other_session_messages_cannot_release_completion(self):
         async with RelaySocket(self).connect() as waiting, RelaySocket(self).connect() as other:
             await waiting.subscribe(SESSION_ID)
