@@ -492,7 +492,7 @@ const styles = stylex.create({
   time: { fontSize: '.6875rem', fontVariantNumeric: 'tabular-nums', color: tokens.muted, whiteSpace: 'nowrap' },
   unreadTime: { color: tokens.text, fontWeight: 600 },
   swipeRow: { position: 'relative', isolation: 'isolate', overflow: 'hidden', borderRadius: 14, marginBottom: 2 },
-  swipeActions: { position: 'absolute', zIndex: 0, top: 0, right: 0, bottom: 0, display: 'flex', borderRadius: 13, overflow: 'hidden' },
+  swipeActions: { position: 'absolute', zIndex: 0, top: 0, right: 0, bottom: 0, display: 'flex', borderRadius: 'inherit', overflow: 'hidden' },
   swipeAction: { flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 3, borderWidth: 0, color: tokens.text, fontFamily: tokens.font, fontSize: '.75rem', fontWeight: 600 },
   swipeContent: { position: 'relative', zIndex: 1, backgroundColor: tokens.canvas, transitionProperty: 'transform', transitionDuration: '.22s', transitionTimingFunction: 'cubic-bezier(.22,1,.36,1)' },
   page: { backgroundColor: tokens.sidebar, paddingBottom: 'var(--safe-bottom)' },

@@ -36,7 +36,7 @@ export const SLASH_COMMANDS: SlashCommand[] = [
     text: '/compact',
     description: 'Summarize this chat to free up context.',
     keywords: ['compact', '/compact', 'compress', 'summarize context'],
-    argsPlaceholder: 'custom instructions...',
+    argsPlaceholder: 'custom instructions…',
   },
   {
     id: 'feedback',
@@ -44,7 +44,7 @@ export const SLASH_COMMANDS: SlashCommand[] = [
     text: '/feedback',
     description: 'Send this task to Aside for debugging.',
     keywords: ['feedback', '/feedback', 'report', 'report task'],
-    argsPlaceholder: 'feedback note...',
+    argsPlaceholder: 'feedback note…',
   },
   {
     id: 'new',

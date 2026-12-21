@@ -1,9 +1,9 @@
 import type { ComponentProps, ReactNode } from 'react';
-import { useContext, useLayoutEffect, useRef, useState } from 'react';
+import { useContext, useEffectEvent, useLayoutEffect, useRef, useState } from 'react';
 import { Dialog as BaseDialog } from '@base-ui/react/dialog';
 import * as stylex from '@stylexjs/stylex';
 import { ChevronLeft, X } from 'lucide-react';
-import { usePresence } from 'motion/react';
+import { animate, usePresence } from 'motion/react';
 import { IconButton, ICON_STROKE, resolveDialogReturnFocus, styles as ui } from './ui';
 import { tokens } from './tokens.stylex';
 import { TabBar, TabContext, useIsPhone } from './TabBar';
@@ -20,6 +20,7 @@ export function Dialog({ title, description, back, headerMeta, children, onClose
   const isPhone = useIsPhone();
   const isPage = !!tabs && isPhone;
   const isSheet = !tabs && isPhone;
+  const closeFromSwipe = useEffectEvent(onClose);
   useLayoutEffect(() => {
     if (previousTitleRef.current === title) return;
     previousTitleRef.current = title;
@@ -45,30 +46,60 @@ export function Dialog({ title, description, back, headerMeta, children, onClose
 
   useLayoutEffect(() => {
     const popup = popupRef.current;
-    if (!isSheet || !popup) return;
-    let gesture: { id: number; y: number; offset: number } | undefined;
+    if (!isPresent || !isSheet || !popup) return;
+    const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+    let gesture: { id: number; y: number; time: number; velocity: number } | undefined;
+    let offset = 0;
+    let returnAnimation: ReturnType<typeof animate> | undefined;
+    const setOffset = (value: number) => {
+      offset = Math.max(0, value);
+      if (offset === 0) popup.style.removeProperty('translate');
+      else popup.style.translate = `0 ${offset}px`;
+    };
     const start = (event: PointerEvent) => {
-      if (event.pointerType !== 'touch' || !(event.target instanceof Element) || !event.target.closest('[data-sheet-grip]')) return;
-      gesture = { id: event.pointerId, y: event.clientY, offset: 0 };
+      if (gesture || event.pointerType !== 'touch' || !(event.target instanceof Element) || !event.target.closest('[data-sheet-grip]')) return;
+      returnAnimation?.stop();
+      returnAnimation = undefined;
+      gesture = { id: event.pointerId, y: event.clientY - offset, time: event.timeStamp, velocity: 0 };
     };
     const move = (event: PointerEvent) => {
       if (!gesture || event.pointerId !== gesture.id) return;
-      gesture.offset = Math.max(0, event.clientY - gesture.y);
-      popup.style.translate = `0 ${gesture.offset}px`;
+      const nextOffset = Math.max(0, event.clientY - gesture.y);
+      gesture.velocity = 1000 * (nextOffset - offset) / Math.max(1, event.timeStamp - gesture.time);
+      gesture.time = event.timeStamp;
+      setOffset(nextOffset);
     };
     const finish = (event: PointerEvent) => {
       if (!gesture || event.pointerId !== gesture.id) return;
-      const shouldClose = gesture.offset > 96;
+      const released = event.type === 'pointerup';
+      const velocity = released && event.timeStamp - gesture.time < 80 ? gesture.velocity : 0;
       gesture = undefined;
-      popup.style.removeProperty('translate');
-      if (shouldClose && event.type === 'pointerup') onClose();
+      if (released && offset > 96) {
+        setOffset(0);
+        closeFromSwipe();
+      } else if (reducedMotion.matches || offset === 0) {
+        setOffset(0);
+      } else {
+        returnAnimation = animate(offset, 0, {
+          type: 'spring', stiffness: 480, damping: 44, velocity, restDelta: .5, restSpeed: 10,
+          onUpdate: setOffset,
+          onComplete: () => { setOffset(0); returnAnimation = undefined; },
+        });
+      }
     };
     popup.addEventListener('pointerdown', start);
     window.addEventListener('pointermove', move);
     window.addEventListener('pointerup', finish);
     window.addEventListener('pointercancel', finish);
-    return () => { popup.removeEventListener('pointerdown', start); window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', finish); window.removeEventListener('pointercancel', finish); };
-  }, [isSheet, onClose, portalContainer]);
+    return () => {
+      popup.removeEventListener('pointerdown', start);
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', finish);
+      window.removeEventListener('pointercancel', finish);
+      returnAnimation?.stop();
+      setOffset(0);
+    };
+  }, [isPresent, isSheet, portalContainer]);
 
   if (!portalContainer) return undefined;
   return <BaseDialog.Root open={isPresent} onOpenChange={isOpen => { if (!isOpen && isPresent) onClose(); }} onOpenChangeComplete={isOpen => { if (!isOpen) safeToRemove?.(); }}>

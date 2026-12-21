@@ -477,7 +477,7 @@ export function BrowserPanel({ request, notify, onStart, onClose, sessionId, ini
               if (instruction.trim() && canControl && !busyAction && previewStatus !== "asleep" && previewStatus !== "missing")
                 onStart(`Use browser tab targetId=${escapeTabField(selectedTab.targetId)} (${escapeTabField(selectedTab.title)}, ${escapeTabField(selectedTab.url)}) and follow these instructions:\n\n${instruction.trim()}`)
             }}>
-              <input {...stylex.props(styles.typeInput)} value={instruction} aria-label="Instructions for this tab" placeholder="Ask Aside about this page..." onChange={event => setInstruction(event.target.value)} />
+              <input {...stylex.props(styles.typeInput)} value={instruction} aria-label="Instructions for this tab" placeholder="Ask Aside about this page…" onChange={event => setInstruction(event.target.value)} />
               <button type="submit" {...stylex.props(styles.smallIconButton, styles.primaryAction)} aria-label="Start in chat"
                 disabled={!instruction.trim() || !!busyAction || !canControl || previewStatus === "asleep" || previewStatus === "missing"}><Send size={18} /></button>
             </form>}
