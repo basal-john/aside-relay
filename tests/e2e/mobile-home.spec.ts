@@ -29,12 +29,12 @@ for (const [width, height] of [[320, 844], [375, 667], [390, 844], [430, 932]]) 
       await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
       await expect(page.locator('#composer').getByRole('button', { name: 'Usage, 42% 5h' })).toBeVisible();
       await expect(dock).toHaveCount(0);
-      const greeting = page.getByRole('heading', { name: 'Tue, Dec 15', level: 1 });
+      const greeting = page.getByRole('heading', { name: /Tuesday,? 15 December.*Make a plan/, level: 1 });
       await expect(greeting).toBeInViewport();
       expect(await greeting.evaluate(el => getComputedStyle(el).fontFamily)).toContain('-apple-system');
       expect(await page.locator('.hr-home').innerText()).not.toMatch(/PR queue|PR review|pr-review-sweep|core-lib#|REVIEW_REQUIRED|Done today|Today's log|Day progress|\bSweep\b|Gmail watch|Live skills/i);
       await expect(page.getByRole('region', { name: 'Work focus' }).getByRole('heading', { name: /1:1 prep/i })).toHaveCount(0);
-      await expect(page.getByRole('heading', { name: 'Next up' })).toBeVisible();
+      await expect(page.getByRole('button', { name: /^Needs you/ })).toBeVisible();
       const headerBox = (await page.locator('#header').boundingBox())!;
       expect(headerBox.height).toBeLessThanOrEqual(56);
       const draftFontSize = await page.locator('#draft').evaluate(el => parseFloat(getComputedStyle(el).fontSize));
@@ -67,7 +67,7 @@ for (const [width, height] of [[320, 844], [375, 667], [390, 844], [430, 932]]) 
     await page.getByRole('dialog', { name: 'Conversation menu' }).getByRole('button', { name: 'Home', exact: true }).click();
     await expect(page.getByRole('dialog', { name: 'Conversation menu' })).toHaveCount(0);
     await expect(dock).toHaveCount(0);
-    // Tap live Aside session merged into Commitments to open the conversation
+    await page.getByRole('button', { name: /^Action items/ }).click();
     await page.getByRole('button', { name: /Bravo conversation/ }).click();
     await expect(page).toHaveURL(new RegExp(SESSION_B + '$'));
     await expect(dock).toHaveCount(0);

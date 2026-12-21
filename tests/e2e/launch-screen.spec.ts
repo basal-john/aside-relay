@@ -93,6 +93,7 @@ relayTest('Home ranks local starters, focuses a fresh draft and fits a 320px pho
   await expect(page.getByRole('button', { name: 'Model, Claude Opus 5.5 · High', exact: true })).toBeVisible();
   await page.setViewportSize({ width: 320, height: 640 });
   await expect(page.getByRole('region', { name: 'Work focus' })).toBeVisible();
+  await page.getByRole('button', { name: /^Action items/ }).click();
   await expect(page.getByRole('button', { name: /^Slack to-dos/ })).toBeVisible();
   await expect(page.locator('.saul-portrait')).toHaveCount(0);
   for (const control of await page.locator('main :is(button, textarea):visible').all()) {
@@ -112,6 +113,7 @@ relayTest('evenings and weekends surface personal starters without session conte
     await page.goto('/');
     if (await isPhoneLayout(page)) {
       await expect(page.getByRole('button', { name: 'Personal', exact: true })).toHaveAttribute('aria-pressed', 'true');
+      await page.getByRole('button', { name: /^Action items/ }).click();
       await expect(page.getByRole('group', { name: 'Quick actions' }).getByRole('button')).toHaveText([/^Run due items/, /^Check mail/]);
     } else {
       const tiles = page.getByRole('group', { name: 'Starter prompts' }).getByRole('button');

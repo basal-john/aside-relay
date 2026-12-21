@@ -1526,8 +1526,8 @@ test('V5Home renders all 4 Hero Rail states, toggles checkmarks with live progre
       key: 'travel', set: 'Personal', sessions: [], canFetch: true, request,
       openSession() {}, onChoose() {}, initialSnapshot: travelSnap,
     })))
-    assert.equal(host.querySelector('.hr-hero')?.getAttribute('data-hero-mode'), 'travel')
-    assert.equal(host.querySelector('.hr-date')?.textContent, 'Thu, Dec 17')
+    assert.equal(host.querySelector('.hr-home')?.getAttribute('data-hero-mode'), 'travel')
+    assert.equal(host.querySelector('.hr-date time')?.textContent, 'Thursday 17 December')
     assert.equal(host.querySelectorAll('.hr-leg').length, 3)
     assert.ok(host.textContent.includes('FRA Train'))
     assert.ok(host.textContent.includes('DOH · QR 70'))
@@ -1558,21 +1558,21 @@ test('V5Home renders all 4 Hero Rail states, toggles checkmarks with live progre
       key: 'ordinary', set: 'Personal', sessions: [], canFetch: true, request,
       openSession() {}, onChoose() {}, initialSnapshot: ordSnap,
     })))
-    assert.equal(host.querySelector('.hr-hero')?.getAttribute('data-hero-mode'), 'ordinary')
-    assert.equal(host.querySelector('.hr-status-btn')?.textContent, '0 of 2 done')
+    assert.equal(host.querySelector('.hr-home')?.getAttribute('data-hero-mode'), 'ordinary')
+    assert.ok(host.querySelector('.hr-refresh-btn')?.getAttribute('aria-label').includes('0 of 2 done'))
     assert.equal(host.querySelector('.hr-hero-green')?.textContent, '0%')
     assert.equal(host.textContent.includes('Check mail'), false, 'zero-count Check mail should be hidden')
     assert.ok(host.textContent.includes('Run due items'))
 
     await act(async () => host.querySelector('.hr-check-btn').click())
-    assert.equal(host.querySelector('.hr-status-btn')?.textContent, '1 of 2 done')
+    assert.ok(host.querySelector('.hr-refresh-btn')?.getAttribute('aria-label').includes('1 of 2 done'))
     assert.equal(host.querySelector('.hr-hero-green')?.textContent, '50%')
     assert.equal(host.querySelector('.hr-progress-fill')?.style.width, '50%')
     assert.equal(host.querySelector('.hr-row')?.getAttribute('data-checked'), 'true')
     assert.ok(calls.some(([m, u, b]) => m === 'POST' && u === '/api/home-snapshot/dismiss?scope=personal' && b?.id === 'd1'))
 
     await act(async () => host.querySelector('.hr-check-btn').click())
-    assert.equal(host.querySelector('.hr-status-btn')?.textContent, '0 of 2 done')
+    assert.ok(host.querySelector('.hr-refresh-btn')?.getAttribute('aria-label').includes('0 of 2 done'))
     assert.equal(host.querySelector('.hr-progress-fill')?.style.width, '0%')
     assert.ok(calls.some(([m, u, b]) => m === 'DELETE' && u === '/api/home-snapshot/dismiss?scope=personal' && b?.id === 'd1'))
 
@@ -1596,8 +1596,8 @@ test('V5Home renders all 4 Hero Rail states, toggles checkmarks with live progre
       key: 'quiet', set: 'Personal', sessions: [], canFetch: true, request,
       openSession() {}, onChoose() {}, initialSnapshot: quietSnap,
     })))
-    assert.equal(host.querySelector('.hr-hero')?.getAttribute('data-hero-mode'), 'quiet')
-    assert.equal(host.querySelector('.hr-status-btn')?.textContent, 'Open day')
+    assert.equal(host.querySelector('.hr-home')?.getAttribute('data-hero-mode'), 'quiet')
+    assert.ok(host.querySelector('.hr-refresh-btn')?.getAttribute('aria-label').includes('Open day'))
     assert.ok(host.querySelector('.hr-hero-quote'), 'quote should be promoted into Hero card')
     assert.equal(host.querySelector('.hr-quote-footer'), null, 'quiet day must not duplicate quote in footer')
 
@@ -1623,8 +1623,8 @@ test('V5Home renders all 4 Hero Rail states, toggles checkmarks with live progre
       key: 'work', set: 'Work', sessions: [], canFetch: true, request,
       openSession() {}, onChoose() {}, initialSnapshot: workSnap,
     })))
-    assert.equal(host.querySelector('.hr-hero')?.getAttribute('data-hero-mode'), 'work')
-    assert.equal(host.querySelector('.hr-status-btn')?.textContent, '1 meeting')
+    assert.equal(host.querySelector('.hr-home')?.getAttribute('data-hero-mode'), 'work')
+    assert.ok(host.querySelector('.hr-refresh-btn')?.getAttribute('aria-label').includes('1 meeting'))
     assert.ok(host.textContent.includes('1:1 with Morgan'))
     assert.ok(host.textContent.includes('Slack to-dos'))
     assert.ok(host.textContent.includes('Waiting on team'))

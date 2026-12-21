@@ -748,7 +748,7 @@ test('V5Home JSDOM: visible refresh button across all 5 states, race-safe dismis
       openSession() {}, onChoose() {},
     })));
     assert.equal(host.querySelector('.hr-leg')?.getAttribute('aria-pressed'), 'true', 'travel leg clearance must persist from server across full reload');
-    assert.equal(host.querySelector('.hr-hero')?.getAttribute('data-hero-mode'), 'travel', 'cleared travel leg must NOT collapse Travel mode');
+    assert.equal(host.querySelector('.hr-home')?.getAttribute('data-hero-mode'), 'travel', 'cleared travel leg must NOT collapse Travel mode');
 
     // 5. Work Away state (with canFetch=true) shows calm icon-only refresh button with zero Work numbers/words
     const awaySnap = parseHomeSnapshot(buildPayload('work', {

@@ -11,7 +11,7 @@ const FORBIDDEN_JARGON_RE = /\bSweep\b|Gmail watch|Live skills|Done today|Today'
 
 for (const { width, height } of VIEWPORTS) {
   for (const theme of ['dark', 'light'] as const) {
-    test(`Hero Rail fits ${width}x${height} in ${theme} mode and both scopes`, async ({ page, mockAside }) => {
+    test(`Trail Pass fits ${width}x${height} in ${theme} mode and both scopes`, async ({ page, mockAside }) => {
       await page.setViewportSize({ width, height });
       await page.addInitScript(theme => {
         window.__ASIDE_NATIVE_IOS__ = true;
@@ -21,7 +21,7 @@ for (const { width, height } of VIEWPORTS) {
       await page.goto('/');
       const home = page.locator('.hr-home');
       await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
-      await expect(home.getByRole('heading', { name: 'Tue, Dec 15', level: 1 })).toBeVisible();
+      await expect(home.getByRole('heading', { name: /Tuesday,? 15 December.*Make a plan/, level: 1 })).toBeVisible();
       await expect(home.getByRole('button', { name: /^Refresh home,/ })).toBeVisible();
       expect((await page.locator('#header').boundingBox())!.height).toBeLessThanOrEqual(56);
       expect(await page.locator('#draft').evaluate(el => parseFloat(getComputedStyle(el).fontSize))).toBeGreaterThanOrEqual(16);
@@ -31,10 +31,19 @@ for (const { width, height } of VIEWPORTS) {
         await tab.click();
         await expect(tab).toHaveAttribute('aria-pressed', 'true');
         const hero = home.getByRole('region', { name: scope + ' focus' });
-        await expect(hero.getByRole('heading', { name: scope === 'Work' ? 'Next up' : 'Today', exact: true })).toBeVisible();
-        await expect(hero).toHaveCSS('background-color', theme === 'dark' ? 'rgb(17, 18, 22)' : 'rgb(255, 255, 255)');
+        const needs = hero.getByRole('button', { name: /^Needs you/ });
+        const today = hero.getByRole('button', { name: /^Action items/ });
+        await expect(needs).toHaveAttribute('aria-expanded', 'true');
+        await expect(today).toHaveAttribute('aria-expanded', 'false');
+        await expect(home.locator('.trail-pass')).toBeInViewport();
+        await expect(hero.locator('.trail-panel').first()).toHaveCSS('background-color', theme === 'dark' ? 'rgb(20, 21, 25)' : 'rgb(242, 244, 247)');
+        await needs.click();
+        await expect(home.locator('#plan-0')).toBeHidden();
+        await needs.click();
+        await today.click();
         const rail = home.locator('.hr-rail');
-        expect((await rail.boundingBox())!.y).toBeGreaterThanOrEqual(await hero.evaluate(el => el.getBoundingClientRect().bottom - 1));
+        await expect(rail).toBeVisible();
+        expect((await rail.boundingBox())!.y).toBeGreaterThanOrEqual(await today.evaluate(el => el.getBoundingClientRect().bottom - 1));
         const actions = rail.getByRole('group', { name: 'Quick actions' }).getByRole('button');
         await expect(actions).toHaveText(scope === 'Work' ? [/Slack to-dos.*1 open/, /Check work mail/] : [/Run due items.*2 overdue/, /Check mail.*2 active/]);
         if (scope === 'Work') {
@@ -59,7 +68,7 @@ for (const { width, height } of VIEWPORTS) {
   }
 }
 
-test('Hero Rail expands lists, prefills drafts, checks and restores items, refreshes and opens a chat', async ({ page, mockAside }) => {
+test('Trail Pass expands lists, prefills drafts, checks and restores items, refreshes and opens a chat', async ({ page, mockAside }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.addInitScript(() => {
     window.__ASIDE_NATIVE_IOS__ = true;
@@ -70,15 +79,16 @@ test('Hero Rail expands lists, prefills drafts, checks and restores items, refre
   commitments.push({ ...commitments[1], id: 'handover-2', title: 'Confirm handover', displayTitle: 'Confirm handover' });
   await page.goto('/');
   const work = page.getByRole('region', { name: 'Work focus' });
-  await expect(work.getByRole('listitem')).toHaveCount(5);
-  await work.getByRole('button', { name: '+1 more', exact: true }).click();
-  await expect(work.getByRole('listitem')).toHaveCount(6);
+  await work.locator('.trail-toggle').last().click();
+  const planRows = work.locator('.trail-panel > div > .hr-list > li');
+  await expect(planRows).toHaveCount(3);
+  await work.getByRole('button', { name: '+3 more', exact: true }).click();
+  await expect(planRows).toHaveCount(6);
   const waiting = page.getByRole('button', { name: 'Waiting on team · 3' });
   await expect(waiting).toHaveAttribute('aria-expanded', 'false');
   await waiting.click();
-  await page.getByRole('button', { name: /^Check Arlo on year-end review/ }).click();
   const draft = page.locator('#draft');
-  await expect(draft).toHaveValue(/Check live Slack status for Arlo/);
+
   const followup = page.getByRole('checkbox', { name: 'Check off: Check Arlo on year-end review', exact: true });
   await followup.click();
   const undo = page.getByRole('checkbox', { name: 'Uncheck: Check Arlo on year-end review', exact: true });
@@ -102,7 +112,9 @@ test('Hero Rail expands lists, prefills drafts, checks and restores items, refre
 
   await page.getByRole('button', { name: 'Personal', exact: true }).click();
   const personal = page.getByRole('region', { name: 'Personal focus' });
-  await expect(personal.getByRole('listitem')).toHaveCount(4);
+  await personal.locator('.trail-toggle').last().click();
+  await personal.locator('#plan-0 .hr-more').click();
+  await expect(personal.locator('.trail-panel > div > .hr-list > li')).toHaveCount(4);
   await expect(personal.getByText('Confirm Springfield station taxi van')).toBeVisible();
   await expect(personal.getByText('Schedule January bills and check TAN')).toBeVisible();
   const progress = personal.getByRole('progressbar', { name: "Today's progress" });
@@ -137,17 +149,19 @@ test('Hero Rail expands lists, prefills drafts, checks and restores items, refre
   Object.assign(mockAside.homeSnapshot.personal, { overdue: [], needsMe: [], comingUp: [booking], routines: [], mailWatch: [], later: [] });
   await page.getByRole('button', { name: /^Refresh home/ }).click();
   await expect(personal.getByRole('heading', { name: "Today's line" })).toBeVisible();
-  await expect(personal.getByText('All clear')).toBeVisible();
+  await expect(personal.locator('#plan-0').getByText('All clear')).toBeVisible();
   await expect(coming.getByRole('heading', { name: 'Coming up' })).toBeVisible();
   await expect(coming.getByRole('checkbox')).toHaveCount(1);
   await expect(coming.getByText('22–23 Dec')).toBeVisible();
   await page.reload();
   // The init script deliberately opens Work on every new document.
   await page.getByRole('button', { name: 'Personal', exact: true }).click();
+  await personal.locator('.trail-toggle').last().click();
   await expect(coming.getByRole('checkbox')).toHaveCount(1);
   await expect(coming.getByText('22–23 Dec')).toBeVisible();
   expect(mockAside.calls.some(call => call.method === 'POST' && call.path.startsWith('/api/home-snapshot/refresh'))).toBe(true);
   await page.getByRole('button', { name: 'Work', exact: true }).click();
+  await work.locator('.trail-toggle').last().click();
   await work.getByRole('button', { name: /Bravo conversation/ }).click();
   await expect(page).toHaveURL(new RegExp(SESSION_B + '$'));
 });

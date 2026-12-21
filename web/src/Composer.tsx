@@ -33,10 +33,14 @@ const MAX_ATTACHMENTS = 12;
 const COMPACT_DRAFT_HEIGHT = 44;
 const MAX_DRAFT_HEIGHT = 160;
 
-export type ComposerHandle = { attachTab: (tab: BrowserTab) => void };
+export type ComposerHandle = {
+  attachTab: (tab: BrowserTab) => void;
+  canLeaveDraft: () => boolean;
+  startTask: (prompt: string) => Promise<void>;
+};
 
-export function Composer({ ref, chat, modelSelection, starter, onChooseModel, onBrowser, draft, setDraft, revision, notify, textSize, uiFont, isKeyboardOpen, runOptions, projectName, onNewChat, onConfirmClear }: {
-  projectName?: string; chat: UseChat; modelSelection: ReturnType<typeof useModelSelection>; starter?: Starter; ref?: Ref<ComposerHandle>; onChooseModel: () => void; onBrowser: () => void; draft: string; setDraft: (value: string) => void; revision: number; notify: (text: string, kind?: 'error' | 'success') => void; textSize: number; uiFont: string; isKeyboardOpen: boolean; runOptions?: RunOptions; onNewChat: () => void; onConfirmClear: () => void;
+export function Composer({ ref, chat, modelSelection, starter, onChooseModel, onBrowser, draft, setDraft, revision, notify, textSize, uiFont, isKeyboardOpen, runOptions, projectName, onNewChat, onConfirmClear, trailHome }: {
+  trailHome?: boolean; projectName?: string; chat: UseChat; modelSelection: ReturnType<typeof useModelSelection>; starter?: Starter; ref?: Ref<ComposerHandle>; onChooseModel: () => void; onBrowser: () => void; draft: string; setDraft: (value: string) => void; revision: number; notify: (text: string, kind?: 'error' | 'success') => void; textSize: number; uiFont: string; isKeyboardOpen: boolean; runOptions?: RunOptions; onNewChat: () => void; onConfirmClear: () => void;
 }) {
   const input = useRef<HTMLTextAreaElement>(null);
   const footerRef = useRef<HTMLElement>(null);
@@ -75,6 +79,7 @@ export function Composer({ ref, chat, modelSelection, starter, onChooseModel, on
   const isExpanded = isKeyboardOpen || hasFocus && matchMedia('(pointer: fine)').matches;
   const attachmentRef = useRef<Attachment[]>([]);
   const draftRef = useRef(draft);
+  const startingTaskRef = useRef(false);
   const slashQuery = useMemo(() => slashQueryAt(draft, cursor), [draft, cursor]);
   const slashItems = useMemo(
     () => slashQuery ? filterSlashItems(slashQuery.query, skills, slashQuery.char === '/') : [],
@@ -242,7 +247,11 @@ export function Composer({ ref, chat, modelSelection, starter, onChooseModel, on
     requestAnimationFrame(() => input.current?.focus({ preventScroll: true }));
   }
 
-  useImperativeHandle(ref, () => ({ attachTab(tab) { addContextChip(tabReference(tab)); } }));
+  useImperativeHandle(ref, () => ({
+    attachTab(tab) { addContextChip(tabReference(tab)); },
+    canLeaveDraft,
+    startTask,
+  }));
 
   function addContext(reference: ContextReference) {
     addContextChip(reference);
@@ -300,6 +309,36 @@ export function Composer({ ref, chat, modelSelection, starter, onChooseModel, on
     if (!refs) return text;
     if (!text.trim()) return refs;
     return `${refs}\n\n${text}`;
+  }
+
+  /** A Home task uses its own prompt. Keep anything the user was composing in place. */
+  function canLeaveDraft() {
+    if (draft.trim() || draftRef.current.trim() || attachmentRef.current.length || contextChipsRef.current.length) {
+      notify('Send or clear your current draft before opening a task.', 'error');
+      return false;
+    }
+    return true;
+  }
+
+  /** Launch through the regular chat transport, without importing draft text or attachments. */
+  async function startTask(prompt: string) {
+    if (!prompt.trim() || startingTaskRef.current || chat.sessionId || chat.isSending || shouldQueue) return;
+    if (!canLeaveDraft()) return;
+    if (!chat.isReady || !chat.isConnected || chat.authError || chat.isOpening || !navigator.onLine) {
+      notify('Reconnect to Aside to start this task.', 'error');
+      return;
+    }
+    if (!modelSelection.current || modelSelection.isUpdating) {
+      notify('Wait for the chat model to load, then try again.', 'error');
+      return;
+    }
+    startingTaskRef.current = true;
+    input.current?.blur();
+    try {
+      await chat.send(prompt, [], modelSelection.current, runOptions);
+    } finally {
+      startingTaskRef.current = false;
+    }
   }
 
   async function submit() {
@@ -367,7 +406,7 @@ export function Composer({ ref, chat, modelSelection, starter, onChooseModel, on
         </button>
         <UsageBadge chat={chat} provider={modelSelection.current?.provider} modelId={modelSelection.current?.modelId} modelName={modelName(modelSelection)} /></>}
       </div>
-      <textarea ref={input} id="draft" aria-label="Message" placeholder={chat.authError ? 'Connect in Settings' : chat.sessionId || chat.isRunning ? 'Follow up…' : runOptions?.projectId && projectName ? `Message Aside in ${projectName}…` : 'Message Aside…'} rows={1} value={draft} disabled={!chat.isReady || chat.isOpening || !!chat.authError} {...stylex.props(styles.input, isExpanded && styles.expandedInput)} onChange={event => { draftRef.current = event.target.value; setDraft(event.target.value); setCursor(event.target.selectionStart); }} onSelect={event => setCursor(event.currentTarget.selectionStart)} onClick={event => setCursor(event.currentTarget.selectionStart)} onKeyUp={event => setCursor(event.currentTarget.selectionStart)} onPaste={event => { const files = [...event.clipboardData.files]; if (files.length) { event.preventDefault(); void addFiles(files); } }} onKeyDown={event => {
+      <textarea ref={input} id="draft" aria-label="Message" placeholder={chat.authError ? 'Connect in Settings' : chat.sessionId || chat.isRunning ? 'Follow up…' : runOptions?.projectId && projectName ? `Message Aside in ${projectName}…` : trailHome ? 'Ask Aside about today…' : 'Message Aside…'} rows={1} value={draft} disabled={!chat.isReady || chat.isOpening || !!chat.authError} {...stylex.props(styles.input, isExpanded && styles.expandedInput)} onChange={event => { draftRef.current = event.target.value; setDraft(event.target.value); setCursor(event.target.selectionStart); }} onSelect={event => setCursor(event.currentTarget.selectionStart)} onClick={event => setCursor(event.currentTarget.selectionStart)} onKeyUp={event => setCursor(event.currentTarget.selectionStart)} onPaste={event => { const files = [...event.clipboardData.files]; if (files.length) { event.preventDefault(); void addFiles(files); } }} onKeyDown={event => {
         if (slashOpen && slashItems.length) {
           if (event.key === 'ArrowDown') { event.preventDefault(); setSlashIndex(index => (index + 1) % slashItems.length); return; }
           if (event.key === 'ArrowUp') { event.preventDefault(); setSlashIndex(index => (index - 1 + slashItems.length) % slashItems.length); return; }

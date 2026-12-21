@@ -56,6 +56,7 @@ test.describe('smoke', () => {
     await openWorkHome(page);
     await expectBlankChat(page);
     if (await isPhoneLayout(page)) {
+      await page.getByRole('button', { name: /^Action items/ }).click();
       await expect(page.getByRole('button', { name: /^Slack to-dos/ })).toBeVisible();
       await expect(page.getByRole('button', { name: /^Check work mail/ })).toBeVisible();
     } else {
@@ -104,6 +105,7 @@ test.describe('smoke', () => {
 
   test('a starter fills the composer, keeps the cursor at the end and sends nothing', async ({ page, mockAside }) => {
     await openWorkHome(page);
+    if (await isPhoneLayout(page)) await page.getByRole('button', { name: /^Action items/ }).click();
     await page.getByRole('button', { name: await isPhoneLayout(page) ? /^Slack to-dos/ : 'Check Slack' }).click();
     const composer = page.getByRole('textbox', { name: 'Message' });
     await expect(composer).toHaveValue('/slack-sweep');
@@ -199,6 +201,7 @@ test.describe('edge cases', () => {
 
   test('tapping the same starter twice does not stack text', async ({ page }) => {
     await openWorkHome(page);
+    if (await isPhoneLayout(page)) await page.getByRole('button', { name: /^Action items/ }).click();
     await page.getByRole('button', { name: await isPhoneLayout(page) ? /^Slack to-dos/ : 'Check Slack' }).click();
     await page.getByRole('button', { name: await isPhoneLayout(page) ? /^Slack to-dos/ : 'Check Slack' }).click();
     await expect(page.getByRole('textbox', { name: 'Message' })).toHaveValue('/slack-sweep');

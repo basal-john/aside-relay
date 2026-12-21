@@ -1,5 +1,8 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Check, ChevronDown, ChevronRight, RefreshCw, X } from 'lucide-react';
+import { PlaneArt, PassArt } from './TrailArt';
+import { needsAttention, readAdded, updateAdded, taskPrompt, trailIdea, type AddedTask, type PlanItem } from './trailPlan';
+import './trailDialog.css';
+import { ArrowUpRight, Check, ChevronDown, ChevronRight, RefreshCw, X } from 'lucide-react';
 import {
   buildPersonalToday,
   buildWorkNeedsYou,
@@ -41,7 +44,6 @@ import {
   buildPersonalHeroModel,
   buildWorkFlatActions,
   buildWorkHeroModel,
-  formatCompactDateLabel,
   readClearedLegs,
   saveClearedLegs,
   type HeroActionRow,
@@ -140,6 +142,7 @@ function HeroCheckRow({
             {meta}
           </span>
         )}
+        <ArrowUpRight size={16} aria-hidden="true" />
       </button>
     </li>
   );
@@ -178,6 +181,7 @@ export type V5HomeProps = {
   sessions: ChatSession[];
   canFetch: boolean;
   request: (path: string, init?: RequestInit) => Promise<Response>;
+  onStart: (prompt: string) => void;
   openSession: (id: string) => void;
   onChoose: (card: StarterCard) => void;
   initialSnapshot?: HomeSnapshot;
@@ -194,6 +198,7 @@ export function V5Home({
   canFetch,
   request,
   openSession,
+  onStart,
   onChoose,
   initialSnapshot,
   nowMs: nowMsProp,
@@ -217,7 +222,11 @@ export function V5Home({
   const [isRefreshing, setRefreshing] = useState(false);
 
   // Per-scope UI disclosure state
-  const [showAllHero, setShowAllHero] = useState(false);
+  const [expanded, setExpanded] = useState({ work: [true, false], personal: [true, false] });
+  const [more, setMore] = useState([false, false]);
+  const addDialog = useRef<HTMLDialogElement>(null);
+  const [added, setAdded] = useState<AddedTask[]>([]);
+  const [saveError, setSaveError] = useState(false);
   const [showAllComingUp, setShowAllComingUp] = useState(false);
   const [showPersonalRoutines, setShowPersonalRoutines] = useState(false);
   const [showPersonalLater, setShowPersonalLater] = useState(false);
@@ -269,7 +278,8 @@ export function V5Home({
 
   // Reset disclosure toggles when switching Work | Personal.
   useEffect(() => {
-    setShowAllHero(false);
+    setAnnouncement('');
+    setMore([false, false]);
     setShowAllComingUp(false);
     setShowPersonalRoutines(false);
     setShowPersonalLater(false);
@@ -611,7 +621,6 @@ export function V5Home({
   );
   const updatedAge = formatSweepAge(meta.generatedAtEpoch, effectiveNowMs);
   const compactAge = formatCompactSweepAge(meta.generatedAtEpoch, effectiveNowMs);
-  const compactDate = formatCompactDateLabel(meta.dateLabel, meta.date, new Date(effectiveNowMs));
 
   const quoteSourceDate = nowMsProp !== undefined
     ? nowMsProp
@@ -619,7 +628,6 @@ export function V5Home({
       ? meta.date
       : effectiveNowMs;
   const todayQuote = useMemo(() => dailyPresentQuote(quoteSourceDate), [quoteSourceDate]);
-  const quoteAttribution = useMemo(() => formatQuoteAttribution(todayQuote), [todayQuote]);
 
   // Suppress server-dismissed live sessions while keeping just-checked items visible for immediate Undo.
   const { dismissedIds: liveDismissedIds, dismissedSessions: liveDismissedSessions } = useMemo(
@@ -750,28 +758,43 @@ export function V5Home({
     ],
   );
 
-  function handleWorkItemTap(item: WorkNeedsYouItem) {
-    if (item.sessionId) {
-      openSession(item.sessionId);
-      return;
+  useEffect(() => {
+    const dialog = addDialog.current;
+    if (!dialog) return;
+    function reload() {
+      try { setAdded(readAdded(scope, isoDate)); }
+      catch { setAdded([]); setErrorNotice('Could not read tasks on this device.'); }
     }
-    onChoose({ title: item.displayTitle, detail: item.source, text: item.prefill });
+    function open() {
+      setSaveError(false);
+      dialog?.querySelector('form')?.reset();
+      dialog?.showModal();
+      dialog?.querySelector('input')?.focus();
+    }
+    reload();
+    window.addEventListener('storage', reload);
+    window.addEventListener('trail-add', open);
+    return () => {
+      dialog.close?.();
+      window.removeEventListener('trail-add', open);
+      window.removeEventListener('storage', reload);
+    };
+  }, [scope, isoDate, workAway?.state]);
+
+  function startItem(item: PlanItem) {
+    if (item.sessionId) openSession(item.sessionId);
+    else onStart(taskPrompt(scope, isoDate, item));
   }
 
-  function handleLaterItemTap(item: HomeLaterItem) {
-    if (item.sessionId) {
-      openSession(item.sessionId);
-      return;
+  function changeAdded(edit: (tasks: AddedTask[]) => AddedTask[]) {
+    try {
+      setAdded(updateAdded(scope, isoDate, edit));
+      return true;
+    } catch {
+      if (addDialog.current?.open) setSaveError(true);
+      else setErrorNotice('Could not save tasks on this device.');
+      return false;
     }
-    onChoose({ title: item.displayTitle, detail: item.source, text: item.prefill });
-  }
-
-  function handlePersonalTodoTap(item: HomeTodoItem) {
-    if (item.sessionId) {
-      openSession(item.sessionId);
-      return;
-    }
-    onChoose({ title: item.displayTitle || item.title, detail: item.source, text: item.prefill });
   }
 
   if (scope === 'work' && workAway?.state === 'away') {
@@ -838,43 +861,34 @@ export function V5Home({
 
   // Compute header right-hand status + accent
   let headerStatus = 'All clear';
-  let statusAccent: 'green' | 'muted' = 'green';
 
   if (scope === 'personal' && personalHero) {
     if (personalHero.mode === 'quiet') {
       headerStatus = 'Open day';
-      statusAccent = 'green';
     } else if (personalHero.mode === 'ordinary') {
       const total = personalHero.todayItems.length;
       const done = personalHero.todayItems.filter(item => checkedIds.has(item.id) || clearedLegIds.has(item.id)).length;
       headerStatus = `${done} of ${total} done`;
-      statusAccent = done > 0 ? 'green' : 'muted';
     } else {
       const total = personalHero.actions.length;
       const done = personalHero.actions.filter(item => checkedIds.has(item.id) || clearedLegIds.has(item.id)).length;
       if (total === 0 || personalToday.length === 0) {
         headerStatus = 'Today clear';
-        statusAccent = 'green';
       } else if (done === total) {
         headerStatus = 'All clear';
-        statusAccent = 'green';
       } else {
         headerStatus = `${done} of ${total} done`;
-        statusAccent = done > 0 ? 'green' : 'muted';
       }
     }
   } else if (scope === 'work' && workHero) {
     if (workHero.meetingCount > 0) {
       headerStatus = `${workHero.meetingCount} ${workHero.meetingCount === 1 ? 'meeting' : 'meetings'}`;
-      statusAccent = 'muted';
     } else if (workHero.heroActions.length > 0) {
       const total = workHero.heroActions.length;
       const done = workHero.heroActions.filter(item => checkedIds.has(item.id)).length;
       headerStatus = `${done} of ${total} done`;
-      statusAccent = done > 0 ? 'green' : 'muted';
     } else {
       headerStatus = 'All clear';
-      statusAccent = 'green';
     }
   }
 
@@ -887,117 +901,76 @@ export function V5Home({
   const personalHeroMode = personalHero?.mode ?? 'quiet';
   const heroModeAttr = scope === 'work' ? 'work' : personalHeroMode;
 
-  // Derived visible slices for Personal
-  const personalTravelVisibleActions = personalHero?.mode === 'travel'
-    ? (showAllHero ? personalHero.actions : personalHero.actions.slice(0, 4))
-    : [];
-  const personalOrdinaryVisibleToday = personalHero?.mode === 'ordinary'
-    ? (showAllHero ? personalHero.todayItems : personalHero.todayItems.slice(0, 5))
-    : [];
-  const personalOrdinaryDone = personalHero?.mode === 'ordinary'
-    ? personalHero.todayItems.filter(item => checkedIds.has(item.id) || clearedLegIds.has(item.id)).length
-    : 0;
-  const personalOrdinaryPct = personalHero?.mode === 'ordinary' && personalHero.todayItems.length > 0
-    ? Math.round((personalOrdinaryDone / personalHero.todayItems.length) * 100)
-    : 0;
-
   const personalRailComingUp = personalHero
     ? (personalHero.mode === 'travel' ? personalHero.nonTripComingUp : personalHero.comingUp)
     : [];
   const visiblePersonalComingUp = showAllComingUp ? personalRailComingUp : personalRailComingUp.slice(0, 4);
   const personalRailLater = personalHero?.later ?? personalLater;
 
-  // Derived visible slices for Work
-  const workHeroActions = workHero?.heroActions ?? [];
-  const visibleWorkHeroActions = showAllHero ? workHeroActions : workHeroActions.slice(0, 5);
-  const workHeroDone = workHeroActions.filter(item => checkedIds.has(item.id)).length;
-  const workHeroPct = workHeroActions.length > 0 ? Math.round((workHeroDone / workHeroActions.length) * 100) : 0;
+  const items = workHero?.heroActions ?? (personalHero?.mode === 'travel'
+    ? personalHero.actions : personalHero?.mode === 'ordinary' ? personalHero.todayItems : []);
+  const meeting = workHero?.nextMeeting;
+  const completed = (item: PlanItem) => checkedIds.has(item.id) || clearedLegIds.has(item.id);
+  const totalTasks = items.length + added.length;
+  const progress = totalTasks ? Math.round(100 * (items.filter(completed).length + added.filter(task => task.done).length) / totalTasks) : 0;
+  const [ideaTitle, ideaDetail] = trailIdea(scope, isoDate);
+  const dateLabel = new Date(isoDate + 'T12:00:00').toLocaleDateString('en-GB', {
+    weekday: 'long', day: 'numeric', month: 'long',
+  });
 
-  return (
-    <div className="v5-home hr-home" data-scope={scope} data-hero-mode={heroModeAttr}>
-      <p className="sr-only" role="status" aria-live="polite" aria-atomic="true">{announcement}</p>
-
-      <header className="hr-header">
-        <h1 className="home-greeting hr-date">
-          <time dateTime={isoDate}>{compactDate}</time>
-        </h1>
-        <div className="hr-header-right">
-          <button
-            type="button"
-            className="hr-status-btn"
-            data-accent={statusAccent}
-            aria-busy={isRefreshing}
-            aria-label={isRefreshing ? 'Updating home' : `${headerStatus}. Tap to refresh.`}
-            disabled={!canFetch || isRefreshing}
-            onClick={() => { void handleRefresh(); }}
-          >
-            {isRefreshing ? 'Updating…' : headerStatus}
-          </button>
-          <button
-            type="button"
-            className="hr-refresh-btn"
-            data-refreshing={isRefreshing || undefined}
-            aria-busy={isRefreshing}
-            aria-label={refreshAriaLabel}
-            title={meta.generatedAtEpoch > 0 ? `Refresh (updated ${updatedAge})` : 'Refresh'}
-            disabled={!canFetch || isRefreshing}
-            onClick={() => { void handleRefresh(); }}
-          >
-            {compactAge && !isRefreshing && (
-              <span className="hr-refresh-age" aria-hidden="true">{compactAge}</span>
-            )}
-            <RefreshCw
-              size={14}
-              strokeWidth={2}
-              className={isRefreshing ? 'hr-refresh-icon is-spinning' : 'hr-refresh-icon'}
-              aria-hidden="true"
-            />
-          </button>
-        </div>
-      </header>
-
-      {errorNotice && (
-        <div className="hr-error" role="alert">
-          <span className="hr-error-text">{errorNotice}</span>
-          <button
-            type="button"
-            className="hr-error-dismiss"
-            aria-label="Dismiss error"
-            onClick={() => setErrorNotice(null)}
-          >
-            <X size={13} strokeWidth={2} aria-hidden="true" />
-          </button>
-        </div>
-      )}
-
-      {welcomeBack && (
-        <div className="v6-welcome" role="status">
-          <span className="v6-welcome-copy">{welcomeBack.headline}</span>
-          {welcomeBack.actions.map(action => (
-            <button
-              key={action.label}
-              type="button"
-              className="v6-welcome-action"
-              onClick={() => onChoose({ title: action.label, detail: 'Work', text: action.prompt })}
-            >
-              {action.label}
+  function renderPanel(index: number) {
+    const needs = index === 0;
+    const label = needs ? 'Needs you' : 'Action items';
+    const open = expanded[scope][index];
+    const rows = items.filter(item => Boolean(needsAttention(item)) === needs);
+    const local = needs ? [] : added;
+    const count = rows.filter(item => !completed(item)).length + local.filter(task => !task.done).length
+      + Number(!needs && !!meeting);
+    const visible = more[index] ? rows : rows.slice(0, 2);
+    return (
+      <section className="trail-panel" aria-label={label}>
+        <button type="button" className="trail-toggle" aria-expanded={open} aria-controls={needs ? 'plan-0' : 'plan-1 plan-tools'}
+          onClick={() => setExpanded(prev => ({ ...prev, [scope]: prev[scope].map((v, i) => i === index ? !v : v) }))}>
+          <span>{label}<b>{count}</b>{!needs && <small>Today’s must-do</small>}</span>
+          <ChevronDown size={15} aria-hidden="true" />
+        </button>
+        <div hidden={!open} id={'plan-' + index}>
+          {!needs && meeting && (
+            <button type="button" className="hr-meeting-row" onClick={() => meeting.sessionId
+              ? openSession(meeting.sessionId) : onStart(taskPrompt(scope, isoDate, { ...meeting, displayMeta: meeting.timeLabel }))}>
+              <span className="hr-meeting-title">{meeting.title}</span>
+              <span className="hr-meeting-time">{meeting.timeLabel} {meeting.countdown}</span>
             </button>
-          ))}
-          <button
-            type="button"
-            className="v6-welcome-dismiss"
-            aria-label="Dismiss welcome back"
-            onClick={() => { dismissWelcomeBack(welcomeBack); setWelcomeDismissed(true); }}
-          >
-            <X size={14} strokeWidth={1.8} aria-hidden="true" />
-          </button>
-        </div>
-      )}
-
-      {/* THE SINGLE HERO CARD */}
-      {scope === 'personal' && personalHero ? (
-        <section className="hr-hero" data-hero-mode={personalHero.mode} aria-label="Personal focus">
-          {personalHero.mode === 'travel' && (
+          )}
+          {!rows.length && !local.length && (needs || !meeting) && <p className="trail-empty">All clear</p>}
+          <ul className="hr-list">
+            {local.map(task => (
+              <HeroCheckRow key={task.id} id={task.id} title={task.title} meta="Today · Added by you"
+                checked={task.done} onTap={() => onStart(taskPrompt(scope, isoDate, { title: task.title, source: 'My plan' }))}
+                onToggleCheck={() => changeAdded(tasks => tasks.map(t => t.id === task.id ? { ...t, done: !task.done } : t))} />
+            ))}
+            {visible.map(item => (
+              <HeroCheckRow key={item.id} id={item.id} title={item.displayTitle || item.title} meta={item.displayMeta || item.source}
+                overdue={item.overdue} checked={completed(item)} onTap={() => startItem(item)}
+                dismissMeta={{ title: item.title, sessionId: item.sessionId, sourceKey: item.sourceKey, ts: item.ts,
+                  bucket: scope === 'work'
+                    ? item.kind === 'slack' ? 'slackActions' : item.kind === 'followup' ? 'followups' : 'commitments'
+                    : item.kind === 'mail' ? 'mailWatch' : item.overdue ? 'overdue' : 'todo' }}
+                onToggleCheck={(id, title, dm) => {
+                  if (clearedLegIds.has(id) && 'age' in item) {
+                    handleToggleLeg({ id, title: item.title, time: item.displayMeta, label: item.displayTitle,
+                      ts: item.ts, sourceKey: item.sourceKey, item });
+                  } else void handleToggleCheck(id, title, dm);
+                }} />
+            ))}
+          </ul>
+          {rows.length > 2 && (
+            <button type="button" className="hr-more" aria-expanded={more[index]}
+              onClick={() => setMore(prev => prev.map((v, i) => i === index ? !v : v))}>
+              {more[index] ? 'Show less' : '+' + (rows.length - 2) + ' more'}
+            </button>
+          )}
+          {!needs && personalHero?.mode === 'travel' && (
             <>
               <div className="hr-hero-head">
                 <h2 className="hr-hero-label">
@@ -1030,269 +1003,34 @@ export function V5Home({
                   );
                 })}
               </div>
-
-              {personalHero.actions.length > 0 && (
-                <>
-                  <div className="hr-hero-divider" aria-hidden="true" />
-                  <ul className="hr-list">
-                    {personalTravelVisibleActions.map(item => {
-                      const isClearedLeg = clearedLegIds.has(item.id);
-                      return (
-                        <HeroCheckRow
-                          key={item.id}
-                          id={item.id}
-                          title={item.displayTitle}
-                          meta={item.displayMeta}
-                          overdue={item.overdue}
-                          checked={checkedIds.has(item.id) || isClearedLeg}
-                          dismissMeta={{
-                            title: item.title,
-                            sessionId: item.sessionId,
-                            sourceKey: item.sourceKey,
-                            bucket: item.kind === 'mail' ? 'mailWatch' : (item.overdue ? 'overdue' : 'todo'),
-                            ts: item.ts,
-                          }}
-                          onToggleCheck={(id, title, dm) => {
-                            if (isClearedLeg) {
-                              handleToggleLeg({
-                                id: item.id,
-                                time: item.displayMeta,
-                                label: item.displayTitle,
-                                title: item.title,
-                                ts: item.ts,
-                                sourceKey: item.sourceKey,
-                                item,
-                              });
-                              return;
-                            }
-                            void handleToggleCheck(id, title, dm);
-                          }}
-                          onTap={() => handlePersonalTodoTap(item)}
-                        />
-                      );
-                    })}
-                  </ul>
-                  {personalHero.actions.length > 4 && (
-                    <button
-                      type="button"
-                      className="hr-more"
-                      aria-expanded={showAllHero}
-                      onClick={() => setShowAllHero(open => !open)}
-                    >
-                      <span>{showAllHero ? 'Show less' : `+${personalHero.actions.length - 4} more`}</span>
-                      <ChevronDown size={13} strokeWidth={1.8} aria-hidden="true" />
-                    </button>
-                  )}
-                </>
-              )}
             </>
           )}
+        </div>
+      </section>
+    );
+  }
 
-          {personalHero.mode === 'ordinary' && (
-            <>
-              <div className="hr-hero-head">
-                <h2 className="hr-hero-label">Today</h2>
-                <span className="hr-hero-green">{personalOrdinaryPct}%</span>
-              </div>
-              <div
-                className="hr-progress-track"
-                role="progressbar"
-                aria-label="Today's progress"
-                aria-valuemin={0}
-                aria-valuemax={100}
-                aria-valuenow={personalOrdinaryPct}
-              >
-                <div className="hr-progress-fill" style={{ width: `${personalOrdinaryPct}%` }} />
-              </div>
-              <ul className="hr-list">
-                {personalOrdinaryVisibleToday.map(item => {
-                  const isClearedLeg = clearedLegIds.has(item.id);
-                  return (
-                    <HeroCheckRow
-                      key={item.id}
-                      id={item.id}
-                      title={item.displayTitle}
-                      meta={item.displayMeta}
-                      overdue={item.overdue}
-                      checked={checkedIds.has(item.id) || isClearedLeg}
-                      dismissMeta={{
-                        title: item.title,
-                        sessionId: item.sessionId,
-                        sourceKey: item.sourceKey,
-                        bucket: item.overdue ? 'overdue' : 'todo',
-                        ts: item.ts,
-                      }}
-                      onToggleCheck={(id, title, dm) => {
-                        if (isClearedLeg) {
-                          handleToggleLeg({
-                            id: item.id,
-                            time: item.displayMeta,
-                            label: item.displayTitle,
-                            title: item.title,
-                            ts: item.ts,
-                            sourceKey: item.sourceKey,
-                            item,
-                          });
-                          return;
-                        }
-                        void handleToggleCheck(id, title, dm);
-                      }}
-                      onTap={() => handlePersonalTodoTap(item)}
-                    />
-                  );
-                })}
-              </ul>
-              {personalHero.todayItems.length > 5 && (
-                <button
-                  type="button"
-                  className="hr-more"
-                  aria-expanded={showAllHero}
-                  onClick={() => setShowAllHero(open => !open)}
-                >
-                  <span>{showAllHero ? 'Show less' : `+${personalHero.todayItems.length - 5} more`}</span>
-                  <ChevronDown size={13} strokeWidth={1.8} aria-hidden="true" />
-                </button>
-              )}
-            </>
-          )}
-
-          {personalHero.mode === 'quiet' && (
-            <>
-              <div className="hr-hero-head">
-                <h2 className="hr-hero-label">Today's line</h2>
-                <span className="hr-hero-green">All clear</span>
-              </div>
-              <blockquote className="hr-hero-quote">
-                <p className="hr-quote-text hr-quote-hero-text">“{personalHero.quote.text}”</p>
-                <footer className="hr-quote-attr">{quoteAttribution}</footer>
-              </blockquote>
-            </>
-          )}
-        </section>
-      ) : scope === 'work' && workHero ? (
-        <section className="hr-hero" data-hero-mode="work" aria-label="Work focus">
-          {workHero.nextMeeting ? (
-            <>
-              <div className="hr-hero-head">
-                <h2 className="hr-hero-label">Next up</h2>
-                {workHero.nextMeeting.countdown && (
-                  <span className="hr-hero-sky">{workHero.nextMeeting.countdown}</span>
-                )}
-              </div>
-              <button
-                type="button"
-                className="hr-meeting-row"
-                onClick={() => {
-                  const meeting = workHero.nextMeeting!;
-                  if (meeting.sessionId) openSession(meeting.sessionId);
-                  else onChoose({ title: meeting.title, detail: meeting.source, text: meeting.prefill });
-                }}
-              >
-                <span className="hr-meeting-title">{workHero.nextMeeting.title}</span>
-                <span className="hr-meeting-time">{workHero.nextMeeting.timeLabel}</span>
-              </button>
-              {workHeroActions.length > 0 && (
-                <>
-                  <div className="hr-hero-divider" aria-hidden="true" />
-                  <ul className="hr-list">
-                    {visibleWorkHeroActions.map(item => (
-                      <HeroCheckRow
-                        key={item.id}
-                        id={item.id}
-                        title={item.displayTitle}
-                        meta={item.displayMeta}
-                        overdue={item.overdue}
-                        checked={checkedIds.has(item.id)}
-                        dismissMeta={{
-                          title: item.title,
-                          sessionId: item.sessionId,
-                          sourceKey: item.sourceKey,
-                          bucket: item.kind === 'slack' ? 'slackActions' : item.kind === 'followup' ? 'followups' : 'commitments',
-                          ts: item.ts,
-                        }}
-                        onToggleCheck={(id, title, dm) => { void handleToggleCheck(id, title, dm); }}
-                        onTap={() => handleWorkItemTap(item)}
-                      />
-                    ))}
-                  </ul>
-                  {workHeroActions.length > 5 && (
-                    <button
-                      type="button"
-                      className="hr-more"
-                      aria-expanded={showAllHero}
-                      onClick={() => setShowAllHero(open => !open)}
-                    >
-                      <span>{showAllHero ? 'Show less' : `+${workHeroActions.length - 5} more`}</span>
-                      <ChevronDown size={13} strokeWidth={1.8} aria-hidden="true" />
-                    </button>
-                  )}
-                </>
-              )}
-            </>
-          ) : workHeroActions.length > 0 ? (
-            <>
-              <div className="hr-hero-head">
-                <h2 className="hr-hero-label">Next up</h2>
-                <span className={workHeroDone > 0 ? 'hr-hero-green' : 'hr-hero-muted'}>
-                  {workHeroPct}%
-                </span>
-              </div>
-              <div
-                className="hr-progress-track"
-                role="progressbar"
-                aria-label="Work actions progress"
-                aria-valuemin={0}
-                aria-valuemax={100}
-                aria-valuenow={workHeroPct}
-              >
-                <div className="hr-progress-fill" style={{ width: `${workHeroPct}%` }} />
-              </div>
-              <ul className="hr-list">
-                {visibleWorkHeroActions.map(item => (
-                  <HeroCheckRow
-                    key={item.id}
-                    id={item.id}
-                    title={item.displayTitle}
-                    meta={item.displayMeta}
-                    overdue={item.overdue}
-                    checked={checkedIds.has(item.id)}
-                    dismissMeta={{
-                      title: item.title,
-                      sessionId: item.sessionId,
-                      sourceKey: item.sourceKey,
-                      bucket: item.kind === 'slack' ? 'slackActions' : item.kind === 'followup' ? 'followups' : 'commitments',
-                      ts: item.ts,
-                    }}
-                    onToggleCheck={(id, title, dm) => { void handleToggleCheck(id, title, dm); }}
-                    onTap={() => handleWorkItemTap(item)}
-                  />
-                ))}
-              </ul>
-              {workHeroActions.length > 5 && (
-                <button
-                  type="button"
-                  className="hr-more"
-                  aria-expanded={showAllHero}
-                  onClick={() => setShowAllHero(open => !open)}
-                >
-                  <span>{showAllHero ? 'Show less' : `+${workHeroActions.length - 5} more`}</span>
-                  <ChevronDown size={13} strokeWidth={1.8} aria-hidden="true" />
-                </button>
-              )}
-            </>
-          ) : (
-            <>
-              <div className="hr-hero-head">
-                <h2 className="hr-hero-label">Work</h2>
-                <span className="hr-hero-green">All clear</span>
-              </div>
-              <p className="hr-hero-empty">Nothing waiting on you right now.</p>
-            </>
-          )}
-        </section>
-      ) : null}
-
-      {/* FLAT LIST RAIL BELOW HERO CARD (PURE #050507, HAIRLINE DIVIDERS ONLY) */}
+  function renderRail() {
+    return (
+      <>
+      {totalTasks > 0 && (
+        <div className="trail-progress">
+          <span className="hr-hero-green">{progress}%</span>
+          <div className="hr-progress-track" role="progressbar" aria-label={scope === 'work' ? 'Work actions progress' : "Today's progress"}
+            aria-valuenow={progress} aria-valuemin={0} aria-valuemax={100}>
+            <div className="hr-progress-fill" style={{ width: progress + '%' }} />
+          </div>
+        </div>
+      )}
+      {personalHero && (
+        <aside className={personalHero.mode === 'quiet' ? 'hr-hero-quote' : 'hr-quote-footer'} aria-label="Daily quote">
+          {personalHero.mode === 'quiet' && <h2 className="hr-hero-label">Today's line</h2>}
+          <blockquote className="hr-quote-block">
+            <p className="hr-quote-text hr-quote-footer-text">“{todayQuote.text}”</p>
+            <footer className="hr-quote-attr">{formatQuoteAttribution(todayQuote)}</footer>
+          </blockquote>
+        </aside>
+      )}
       <div className="hr-rail">
         {scope === 'personal' ? (
           <>
@@ -1331,7 +1069,7 @@ export function V5Home({
                           }
                           void handleToggleCheck(id, title, dm);
                         }}
-                        onTap={() => handlePersonalTodoTap(item)}
+                        onTap={() => startItem(item)}
                       />
                     );
                   })}
@@ -1379,7 +1117,7 @@ export function V5Home({
                           ts: item.ts,
                         }}
                         onToggleCheck={(id, title, dm) => { void handleToggleCheck(id, title, dm); }}
-                        onTap={() => handlePersonalTodoTap(item)}
+                        onTap={() => startItem(item)}
                       />
                     ))}
                   </ul>
@@ -1417,7 +1155,7 @@ export function V5Home({
                           ts: item.ts,
                         }}
                         onToggleCheck={(id, title, dm) => { void handleToggleCheck(id, title, dm); }}
-                        onTap={() => handleLaterItemTap(item)}
+                        onTap={() => startItem(item)}
                       />
                     ))}
                   </ul>
@@ -1467,7 +1205,7 @@ export function V5Home({
                           ts: item.ts,
                         }}
                         onToggleCheck={(id, title, dm) => { void handleToggleCheck(id, title, dm); }}
-                        onTap={() => handleWorkItemTap(item)}
+                        onTap={() => startItem(item)}
                       />
                     ))}
                   </ul>
@@ -1505,7 +1243,7 @@ export function V5Home({
                           ts: item.ts,
                         }}
                         onToggleCheck={(id, title, dm) => { void handleToggleCheck(id, title, dm); }}
-                        onTap={() => handleLaterItemTap(item)}
+                        onTap={() => startItem(item)}
                       />
                     ))}
                   </ul>
@@ -1520,16 +1258,99 @@ export function V5Home({
           </>
         ) : null}
       </div>
+      </>
+    );
+  }
 
-      {/* BOTTOM DAILY PRESENT-MOMENT QUOTE (Personal Travel & Ordinary only — never duplicated on Quiet, never on Work) */}
-      {scope === 'personal' && personalHero && personalHero.mode !== 'quiet' && (
-        <aside className="hr-quote-footer" aria-label="Daily quote">
-          <blockquote className="hr-quote-block">
-            <p className="hr-quote-text hr-quote-footer-text">“{todayQuote.text}”</p>
-            <footer className="hr-quote-attr">{quoteAttribution}</footer>
-          </blockquote>
-        </aside>
+  return (
+    <div className="v5-home hr-home trail" data-scope={scope} data-hero-mode={heroModeAttr}>
+      <p className="sr-only" role="status" aria-live="polite" aria-atomic="true">{announcement}</p>
+
+      <header className="hr-header">
+        <h1 className="home-greeting hr-date">
+          <time dateTime={isoDate}>{dateLabel}</time>Make a plan
+        </h1>
+        <div className="hr-header-right">
+          <button type="button" className="hr-refresh-btn" data-refreshing={isRefreshing || undefined} aria-busy={isRefreshing}
+            aria-label={refreshAriaLabel} title={refreshAriaLabel} disabled={!canFetch || isRefreshing}
+            onClick={() => { void handleRefresh(); }}>
+            <PlaneArt />
+            <RefreshCw size={14} className={'hr-refresh-icon' + (isRefreshing ? ' is-spinning' : '')} aria-hidden="true" />
+            <span className="hr-refresh-age">{compactAge}</span>
+          </button>
+        </div>
+      </header>
+
+      {errorNotice && (
+        <div className="hr-error" role="alert">
+          <span className="hr-error-text">{errorNotice}</span>
+          <button
+            type="button"
+            className="hr-error-dismiss"
+            aria-label="Dismiss error"
+            onClick={() => setErrorNotice(null)}
+          >
+            <X size={13} strokeWidth={2} aria-hidden="true" />
+          </button>
+        </div>
       )}
+
+      {welcomeBack && (
+        <div className="v6-welcome" role="status">
+          <span className="v6-welcome-copy">{welcomeBack.headline}</span>
+          {welcomeBack.actions.map(action => (
+            <button
+              key={action.label}
+              type="button"
+              className="v6-welcome-action"
+              onClick={() => onChoose({ title: action.label, detail: 'Work', text: action.prompt })}
+            >
+              {action.label}
+            </button>
+          ))}
+          <button
+            type="button"
+            className="v6-welcome-dismiss"
+            aria-label="Dismiss welcome back"
+            onClick={() => { dismissWelcomeBack(welcomeBack); setWelcomeDismissed(true); }}
+          >
+            <X size={14} strokeWidth={1.8} aria-hidden="true" />
+          </button>
+        </div>
+      )}
+
+      <div className="trail-plan" role="region" aria-label={set + ' focus'}>
+        {renderPanel(0)}
+        {renderPanel(1)}
+      <button type="button" className="trail-pass" onClick={() => onStart(taskPrompt(scope, isoDate, {
+        title: ideaTitle, source: 'A little inspiration', prefill: ideaDetail + ' Suggest one concrete way to try this today.',
+      }))}>
+        <span><small>A little inspiration <ArrowUpRight size={16} aria-hidden="true" /></small>
+          <strong>{ideaTitle}</strong><span>{ideaDetail}</span></span>
+        <PassArt />
+      </button>
+        <div hidden={!expanded[scope][1]} id="plan-tools">{renderRail()}</div>
+      </div>
+      <dialog className="trail-dialog" ref={addDialog} aria-label="Add to today">
+        <form onSubmit={event => {
+          event.preventDefault();
+          const input = event.currentTarget.querySelector('input')!;
+          const title = input.value.trim();
+          if (!title) { input.focus(); return; }
+          const task = { title, id: crypto.randomUUID(), done: false };
+          if (!changeAdded(tasks => [task, ...tasks])) return;
+          setExpanded(prev => ({ ...prev, [scope]: [prev[scope][0], true] }));
+          addDialog.current?.close();
+          setAnnouncement('Added ' + title);
+        }}>
+          <strong>Add to today</strong>
+          <input aria-label="New task" placeholder="What needs doing?" maxLength={120} required />
+          <small>{set} · Saved on this device for today</small>
+          {saveError && <span role="alert">Could not save on this device.</span>}
+          <button type="submit">Add</button>
+          <button type="button" onClick={() => addDialog.current?.close()}>Cancel</button>
+        </form>
+      </dialog>
     </div>
   );
 }
