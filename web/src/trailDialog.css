@@ -5,9 +5,9 @@
 .trail-dialog::backdrop { background: rgb(0 0 0 / 60%); }
 .trail-dialog form { display: grid; gap: 12px; }
 .trail-dialog input { min-width: 0; padding: 12px; font-size: 16px; border: 1px solid var(--home-muted); border-radius: 12px; color: inherit; background: transparent; }
-.trail-dialog button { min-height: 44px; border: none; border-radius: 12px; background: #a5c6ff; color: #08172a; font-weight: 600; }
+.trail-dialog button { min-height: 44px; border: none; border-radius: 12px; background: var(--trail-blue, #a5c6ff); color: var(--trail-send-ink, #08172a); font-weight: 600; }
 .trail-dialog button[type=button] { background: transparent; color: inherit; }
-.trail .trail-empty { color: var(--home-muted); margin: 0; padding: 6px 14px 14px; font-size: 14px; }
+.trail .trail-empty { color: var(--home-muted); margin: 0; padding: 6px 14px 14px; font-size: 14px; text-wrap: pretty; }
 .trail [hidden] { display: none !important; }
 .trail-plan { display: grid; gap: 9px; grid-template-columns: minmax(0, 1fr); }
 .trail-progress { display: grid; grid-template-columns: auto 1fr; align-items: center; gap: 10px; padding: 8px 14px; }
