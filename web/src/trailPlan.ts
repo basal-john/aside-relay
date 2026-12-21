@@ -51,5 +51,71 @@ export function trailIdea(scope: HomeScope, date: string) {
     ['Test the interruption', 'Pause midway. What survives a restart?'],
     ['Question a default', 'Try the first run with notifications off.'],
   ];
-  return ideas[Math.floor(Date.parse(date + 'T00:00:00Z') / 86400000) % ideas.length] ?? ideas[0];
+  const used = usedIdeas(scope);
+  const day = Math.floor(Date.parse(date + 'T00:00:00Z') / 86400000) || 0;
+  for (let i = 0; i < ideas.length; i++) {
+    const idea = ideas[Math.abs(day + i) % ideas.length];
+    if (!used.has(idea[0])) return idea;
+  }
+
+  const subjects = scope === 'personal'
+    ? ['your street', 'the kitchen', 'a local park', 'a favourite café', 'the market', 'your window', 'a bookshop']
+    : ['checkout', 'search', 'sign-in', 'the basket', 'returns', 'wish lists', 'order tracking'];
+  const challenges = scope === 'personal' ? [
+    ['Sounds of', 'Close your eyes and pick out three sounds.'],
+    ['Colours of', 'Build a palette from three things you spot.'],
+    ['A postcard from', 'Describe the scene to a friend in two lines.'],
+    ['Light in', 'Catch an interesting shadow in one photo.'],
+    ['A story about', 'Turn one tiny detail into a six-word story.'],
+  ] : [
+    ['Offline in', 'Drop the connection mid-step. Can you recover?'],
+    ['Zoom into', 'Double the text size. Is every action reachable?'],
+    ['Race through', 'Try the same action from two open tabs.'],
+    ['Revisit', 'Return after expiry. What happened to your input?'],
+    ['Listen to', 'Try the main flow with a screen reader.'],
+  ];
+  for (let i = 0; i < subjects.length * challenges.length; i++) {
+    const n = Math.abs(day + i);
+    const [verb, detail] = challenges[n % challenges.length];
+    const title = verb + ' ' + subjects[n % subjects.length];
+    if (!used.has(title)) return [title, detail];
+  }
+
+  const prompts = scope === 'personal' ? [
+    'Pick one photo from then and write its backstory.',
+    'Recreate a meal you enjoyed that day.',
+    'Find a song that brings that day back.',
+    'Recall a place you visited and plan a new route there.',
+  ] : [
+    'Pick one change from then and find an untested path.',
+    'Revisit a decision and check its assumptions.',
+    'Look for a manual check you could automate.',
+    'Find a bug from then and propose a regression test.',
+  ];
+  for (let days = 1; ; days++) {
+    const ago = days === 1 ? 'yesterday' : days + ' days ago';
+    const title = (scope === 'personal' ? 'A memory from ' : 'A change from ') + ago;
+    if (!used.has(title)) return [title, prompts[(days - 1) % prompts.length]];
+  }
+}
+
+const sessionIdeas = new Map<HomeScope, Set<string>>();
+
+/** Merge other tabs’ launches with any that could only be saved in memory. */
+function usedIdeas(scope: HomeScope) {
+  const used = new Set(sessionIdeas.get(scope));
+  try {
+    const stored = JSON.parse(localStorage.getItem('relay.ideas.' + scope) ?? '[]');
+    if (Array.isArray(stored)) for (const title of stored) if (typeof title === 'string') used.add(title);
+  } catch { return used; }
+  return used;
+}
+
+/** Record only ideas accepted by chat, keeping drafts and offline attempts retryable. */
+export function rememberIdea(scope: HomeScope, title: string) {
+  const used = usedIdeas(scope);
+  used.add(title);
+  sessionIdeas.set(scope, used);
+  try { localStorage.setItem('relay.ideas.' + scope, JSON.stringify([...used])); }
+  catch { return; }
 }

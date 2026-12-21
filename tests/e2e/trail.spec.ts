@@ -69,9 +69,24 @@ test('inspiration launches the displayed idea only on demand', async ({ page, mo
   const idea = await card.locator('strong').innerText();
   const runs = () => mockAside.socketMessages.filter(message => message.op === 'run');
   expect(runs()).toHaveLength(0);
+  await page.locator('#draft').fill('Keep this draft');
+  await card.click();
+  await expect(page.getByText(/Send or clear your current draft/)).toBeVisible();
+  await page.locator('#draft').clear();
+  await page.reload();
+  await expect(card.locator('strong')).toHaveText(idea);
+  await expect(page.locator('#draft')).toBeEnabled();
   await card.click();
   await expect.poll(() => runs().length).toBe(1);
   expect(runs()[0].prompt).toContain(idea);
+  await expect(card).toBeHidden();
+  await page.locator('#header').getByRole('button', { name: 'New chat' }).click();
+  await expect(card).toBeVisible();
+  const next = await card.locator('strong').innerText();
+  expect(next).not.toBe(idea);
+  await page.reload();
+  await expect(card.locator('strong')).toHaveText(next);
+  expect(runs()).toHaveLength(1);
 });
 
 test('opens a waiting item with the exact follow-up context', async ({ page, mockAside }) => {
@@ -119,4 +134,53 @@ test('protects a draft before navigating to an existing task session', async ({ 
   await task.click();
   await expect(page).toHaveURL(new RegExp(SESSION_B + '$'));
   expect(mockAside.socketMessages.filter(message => message.op === 'run')).toHaveLength(0);
+});
+
+test('refresh surfaces near-term reminders and calendar entries once on a quiet day', async ({ page, mockAside }, info) => {
+  const now = Date.now() / 1000;
+  Object.assign(mockAside.homeSnapshot.personal, {
+    overdue: [], needsMe: [], routines: [], mailWatch: [], later: [],
+    comingUp: [
+      { id: 'stay', source: 'Calendar', kind: 'event', title: 'Hotel stay', allDay: true, age: '22–23 Dec', ts: now + 45000 },
+      { id: 'call', source: 'Due', kind: 'due', title: 'Call Alex', age: 'Tomorrow · 00:30', ts: now + 46800 },
+      { id: 'later', source: 'Due', kind: 'due', title: 'Return books', age: 'Friday', ts: now + 180000 },
+    ],
+  });
+  const refresh = page.getByRole('button', { name: /^Refresh home/ });
+  await expect(refresh.getByText('Refresh')).toBeVisible();
+  await refresh.evaluate((button: HTMLButtonElement) => { button.click(); button.click(); });
+  await expect(page.locator('#plan-0')).toContainText('Call Alex');
+  await expect(page.locator('#plan-0')).toContainText('00:30');
+  expect(mockAside.calls.filter(call => call.path.startsWith('/api/home-snapshot/refresh'))).toHaveLength(1);
+  await page.locator('.trail-toggle').last().click();
+  await expect(page.locator('#plan-1')).toContainText('Hotel stay');
+  await expect(page.locator('#plan-1')).toContainText('22–23 Dec');
+  await expect(page.getByRole('region', { name: 'Coming up' }).getByRole('checkbox')).toHaveCount(1);
+  await expect(page.getByText('Return books')).toBeVisible();
+  await expect(page.locator('#boot')).toBeHidden();
+  await page.screenshot({ path: info.outputPath('upcoming.png') });
+  await page.getByRole('checkbox', { name: /Check off: Call Alex/ }).click();
+  await expect.poll(() => mockAside.dismissedHomeIds.has('call')).toBe(true);
+  await page.reload();
+  await expect(page.locator('#plan-0')).toContainText('All clear');
+  await expect(page.getByText('Call Alex')).toHaveCount(0);
+});
+
+test('a failed load never says all clear and Refresh recovers on the narrowest phone', async ({ page }, info) => {
+  await page.setViewportSize({ width: 320, height: 568 });
+  await page.route('**/api/home-snapshot?scope=personal', route => route.fulfill({ status: 503 }));
+  await page.reload();
+  await expect(page.locator('#plan-0')).toContainText('Unable to load');
+  await expect(page.locator('#plan-0')).not.toContainText('All clear');
+  const refresh = page.getByRole('button', { name: /^Refresh home/ });
+  await page.route('**/api/home-snapshot/refresh?scope=personal', route => route.fulfill({ json: {} }), { times: 1 });
+  await refresh.click();
+  await expect(page.getByText('Could not refresh right now.')).toBeVisible();
+  await refresh.click();
+  await expect(page.getByText('Send parcel return label')).toBeVisible();
+  await expect(refresh.locator('.hr-refresh-age')).toHaveText('now');
+  await expect(page.locator('#boot')).toBeHidden();
+  expect((await refresh.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
+  await page.screenshot({ path: info.outputPath('narrow.png') });
 });

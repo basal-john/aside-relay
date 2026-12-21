@@ -597,7 +597,7 @@ export function App() {
             openSession={id => {
               if (composerRef.current?.canLeaveDraft()) openSession(id);
             }}
-            onStart={prompt => { void composerRef.current?.startTask(prompt); }}
+            onStart={(prompt, onStarted) => { void composerRef.current?.startTask(prompt, onStarted); }}
             onWorkAway={onWorkAway}
             onChoose={card => {
               if (card.skill) {

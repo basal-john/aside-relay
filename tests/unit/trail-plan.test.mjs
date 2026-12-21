@@ -47,3 +47,33 @@ test('scope and date isolate local tasks, stale edits retain new rows and failed
     assert.equal(store.get('relay.plan.personal'), raw);
   }
 });
+
+test('used ideas stay retired across new days, reloads and unavailable storage', async () => {
+  const store = new Map([['relay.ideas.personal', '{']]);
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
+    getItem: key => store.get(key), setItem: (key, value) => store.set(key, value),
+  } });
+  try {
+    for (const scope of ['personal', 'work']) {
+      const seen = new Set();
+      let plan = await import('../../web/src/trailPlan.ts?start=' + scope);
+      for (let step = 0; step < 80; step++) {
+        if (step === 25) plan = await import('../../web/src/trailPlan.ts?reload=' + scope);
+        const date = step < 50 ? '2026-12-21' : '2026-12-22';
+        const [title, detail] = plan.trailIdea(scope, date);
+        assert.ok(detail && title && !seen.has(title), title);
+        seen.add(title);
+        plan.rememberIdea(scope, title);
+      }
+    }
+    localStorage.setItem = () => { throw new Error('quota'); };
+    const plan = await import('../../web/src/trailPlan.ts?quota');
+    const first = plan.trailIdea('personal', '2026-12-21')[0];
+    plan.rememberIdea('personal', first);
+    assert.notEqual(plan.trailIdea('personal', '2026-12-21')[0], first);
+  } finally {
+    if (previous) Object.defineProperty(globalThis, 'localStorage', previous);
+    else delete globalThis.localStorage;
+  }
+});

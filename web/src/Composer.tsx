@@ -36,7 +36,7 @@ const MAX_DRAFT_HEIGHT = 160;
 export type ComposerHandle = {
   attachTab: (tab: BrowserTab) => void;
   canLeaveDraft: () => boolean;
-  startTask: (prompt: string) => Promise<void>;
+  startTask: (prompt: string, onStarted?: () => void) => Promise<void>;
 };
 
 export function Composer({ ref, chat, modelSelection, starter, onChooseModel, onBrowser, draft, setDraft, revision, notify, textSize, uiFont, isKeyboardOpen, runOptions, projectName, onNewChat, onConfirmClear, trailHome }: {
@@ -321,7 +321,7 @@ export function Composer({ ref, chat, modelSelection, starter, onChooseModel, on
   }
 
   /** Launch through the regular chat transport, without importing draft text or attachments. */
-  async function startTask(prompt: string) {
+  async function startTask(prompt: string, onStarted?: () => void) {
     if (!prompt.trim() || startingTaskRef.current || chat.sessionId || chat.isSending || shouldQueue) return;
     if (!canLeaveDraft()) return;
     if (!chat.isReady || !chat.isConnected || chat.authError || chat.isOpening || !navigator.onLine) {
@@ -335,7 +335,7 @@ export function Composer({ ref, chat, modelSelection, starter, onChooseModel, on
     startingTaskRef.current = true;
     input.current?.blur();
     try {
-      await chat.send(prompt, [], modelSelection.current, runOptions);
+      if (await chat.send(prompt, [], modelSelection.current, runOptions)) onStarted?.();
     } finally {
       startingTaskRef.current = false;
     }

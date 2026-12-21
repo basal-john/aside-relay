@@ -1,6 +1,6 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { PlaneArt, PassArt } from './TrailArt';
-import { needsAttention, readAdded, updateAdded, taskPrompt, trailIdea, type AddedTask, type PlanItem } from './trailPlan';
+import { needsAttention, readAdded, updateAdded, taskPrompt, trailIdea, rememberIdea, type AddedTask, type PlanItem } from './trailPlan';
 import './trailDialog.css';
 import { ArrowUpRight, Check, ChevronDown, ChevronRight, RefreshCw, X } from 'lucide-react';
 import {
@@ -8,8 +8,8 @@ import {
   buildWorkNeedsYou,
   childWeekDefaultDetail,
   cleanDisplayText,
-  formatCompactSweepAge,
   formatIsoDate,
+  formatCompactSweepAge,
   formatSweepAge,
   parseHomeSnapshot,
   personalTiming,
@@ -181,7 +181,7 @@ export type V5HomeProps = {
   sessions: ChatSession[];
   canFetch: boolean;
   request: (path: string, init?: RequestInit) => Promise<Response>;
-  onStart: (prompt: string) => void;
+  onStart: (prompt: string, onStarted?: () => void) => void;
   openSession: (id: string) => void;
   onChoose: (card: StarterCard) => void;
   initialSnapshot?: HomeSnapshot;
@@ -237,6 +237,7 @@ export function V5Home({
   const [syncState, setSyncState] = useState<HomeSyncState>(() => homeSyncCoordinator.readInitial(initialSnapshot));
   const [nowMs, setNowMs] = useState(() => nowMsProp ?? Date.now());
   const [announcement, setAnnouncement] = useState('');
+  const [failedScope, setFailedScope] = useState<HomeScope | null>(null);
   const [errorNotice, setErrorNotice] = useState<string | null>(null);
   const mountedRef = useRef(true);
   const refreshInFlightRef = useRef(false);
@@ -347,6 +348,7 @@ export function V5Home({
     let pollTimer: number | undefined;
     let pollAttempts = 0;
     let revRetryCount = 0;
+    setFailedScope(null);
 
     async function load() {
       try {
@@ -359,12 +361,13 @@ export function V5Home({
           void load();
           return;
         }
+        if (!result.parsed?.scopes[scope]) setFailedScope(scope);
         if (result.parsed?.refreshing && pollAttempts < 4) {
           pollAttempts += 1;
           pollTimer = window.setTimeout(() => { void load(); }, 1800);
         }
       } catch {
-        // Degrade gracefully without interrupting the home screen.
+        if (!controller.signal.aborted) setFailedScope(scope);
       }
     }
 
@@ -418,6 +421,9 @@ export function V5Home({
         return;
       }
       const parsed = parseHomeSnapshot(await response.json());
+      if (!parsed?.scopes[targetScope] && !(targetScope === 'work' && parsed?.workAway?.state === 'away')) {
+        throw new Error('Missing requested home snapshot');
+      }
       const { nextState, accepted } = applyFetchResponse(homeSyncCoordinator.state, token, parsed, 'refresh');
       if (accepted && parsed) {
         commitSync(nextState);
@@ -619,8 +625,8 @@ export function V5Home({
     () => filterStaleResurrections(syncState, scope, rawScopeData),
     [rawScopeData, scope, syncState],
   );
-  const updatedAge = formatSweepAge(meta.generatedAtEpoch, effectiveNowMs);
   const compactAge = formatCompactSweepAge(meta.generatedAtEpoch, effectiveNowMs);
+  const updatedAge = formatSweepAge(meta.generatedAtEpoch, effectiveNowMs);
 
   const quoteSourceDate = nowMsProp !== undefined
     ? nowMsProp
@@ -901,14 +907,18 @@ export function V5Home({
   const personalHeroMode = personalHero?.mode ?? 'quiet';
   const heroModeAttr = scope === 'work' ? 'work' : personalHeroMode;
 
-  const personalRailComingUp = personalHero
+  const upcoming = personalHero
     ? (personalHero.mode === 'travel' ? personalHero.nonTripComingUp : personalHero.comingUp)
     : [];
+  const nextDay = personalHero?.mode === 'quiet'
+    ? upcoming.filter(item => item.ts && item.ts * 1000 > effectiveNowMs && item.ts * 1000 <= effectiveNowMs + 86400000)
+    : [];
+  const personalRailComingUp = upcoming.filter(item => !nextDay.includes(item));
   const visiblePersonalComingUp = showAllComingUp ? personalRailComingUp : personalRailComingUp.slice(0, 4);
   const personalRailLater = personalHero?.later ?? personalLater;
 
   const items = workHero?.heroActions ?? (personalHero?.mode === 'travel'
-    ? personalHero.actions : personalHero?.mode === 'ordinary' ? personalHero.todayItems : []);
+    ? personalHero.actions : personalHero?.mode === 'ordinary' ? personalHero.todayItems : nextDay);
   const meeting = workHero?.nextMeeting;
   const completed = (item: PlanItem) => checkedIds.has(item.id) || clearedLegIds.has(item.id);
   const totalTasks = items.length + added.length;
@@ -922,16 +932,21 @@ export function V5Home({
     const needs = index === 0;
     const label = needs ? 'Needs you' : 'Action items';
     const open = expanded[scope][index];
-    const rows = items.filter(item => Boolean(needsAttention(item)) === needs);
+    const rows = items.filter(item => Boolean(needsAttention(item) || (nextDay.length && item.kind === 'due')) === needs);
     const local = needs ? [] : added;
     const count = rows.filter(item => !completed(item)).length + local.filter(task => !task.done).length
       + Number(!needs && !!meeting);
+    const emptyLabel = rawScopeData ? 'All clear'
+      : failedScope === scope || !canFetch ? 'Unable to load' : 'Loading…';
+    const subtitle = nextDay.length && rows.length
+      ? local.length ? 'Today and upcoming' : 'Next 24h'
+      : needs ? null : 'Today’s must-do';
     const visible = more[index] ? rows : rows.slice(0, 2);
     return (
       <section className="trail-panel" aria-label={label}>
         <button type="button" className="trail-toggle" aria-expanded={open} aria-controls={needs ? 'plan-0' : 'plan-1 plan-tools'}
           onClick={() => setExpanded(prev => ({ ...prev, [scope]: prev[scope].map((v, i) => i === index ? !v : v) }))}>
-          <span>{label}<b>{count}</b>{!needs && <small>Today’s must-do</small>}</span>
+          <span>{label}<b>{rawScopeData || count ? count : '…'}</b>{subtitle && <small>{subtitle}</small>}</span>
           <ChevronDown size={15} aria-hidden="true" />
         </button>
         <div hidden={!open} id={'plan-' + index}>
@@ -942,7 +957,7 @@ export function V5Home({
               <span className="hr-meeting-time">{meeting.timeLabel} {meeting.countdown}</span>
             </button>
           )}
-          {!rows.length && !local.length && (needs || !meeting) && <p className="trail-empty">All clear</p>}
+          {!rows.length && !local.length && (needs || !meeting) && <p className="trail-empty">{emptyLabel}</p>}
           <ul className="hr-list">
             {local.map(task => (
               <HeroCheckRow key={task.id} id={task.id} title={task.title} meta="Today · Added by you"
@@ -955,7 +970,7 @@ export function V5Home({
                 dismissMeta={{ title: item.title, sessionId: item.sessionId, sourceKey: item.sourceKey, ts: item.ts,
                   bucket: scope === 'work'
                     ? item.kind === 'slack' ? 'slackActions' : item.kind === 'followup' ? 'followups' : 'commitments'
-                    : item.kind === 'mail' ? 'mailWatch' : item.overdue ? 'overdue' : 'todo' }}
+                    : nextDay.length ? 'comingUp' : item.kind === 'mail' ? 'mailWatch' : item.overdue ? 'overdue' : 'todo' }}
                 onToggleCheck={(id, title, dm) => {
                   if (clearedLegIds.has(id) && 'age' in item) {
                     handleToggleLeg({ id, title: item.title, time: item.displayMeta, label: item.displayTitle,
@@ -1016,7 +1031,7 @@ export function V5Home({
       {totalTasks > 0 && (
         <div className="trail-progress">
           <span className="hr-hero-green">{progress}%</span>
-          <div className="hr-progress-track" role="progressbar" aria-label={scope === 'work' ? 'Work actions progress' : "Today's progress"}
+          <div className="hr-progress-track" role="progressbar" aria-label={scope === 'work' ? 'Work actions progress' : nextDay.length ? "Plan progress" : "Today's progress"}
             aria-valuenow={progress} aria-valuemin={0} aria-valuemax={100}>
             <div className="hr-progress-fill" style={{ width: progress + '%' }} />
           </div>
@@ -1271,11 +1286,12 @@ export function V5Home({
           <time dateTime={isoDate}>{dateLabel}</time>Make a plan
         </h1>
         <div className="hr-header-right">
+          <PlaneArt />
           <button type="button" className="hr-refresh-btn" data-refreshing={isRefreshing || undefined} aria-busy={isRefreshing}
             aria-label={refreshAriaLabel} title={refreshAriaLabel} disabled={!canFetch || isRefreshing}
             onClick={() => { void handleRefresh(); }}>
-            <PlaneArt />
-            <RefreshCw size={14} className={'hr-refresh-icon' + (isRefreshing ? ' is-spinning' : '')} aria-hidden="true" />
+            <RefreshCw size={16} className={'hr-refresh-icon' + (isRefreshing ? ' is-spinning' : '')} aria-hidden="true" />
+            <span>{isRefreshing ? 'Updating' : 'Refresh'}</span>
             <span className="hr-refresh-age">{compactAge}</span>
           </button>
         </div>
@@ -1324,7 +1340,7 @@ export function V5Home({
         {renderPanel(1)}
       <button type="button" className="trail-pass" onClick={() => onStart(taskPrompt(scope, isoDate, {
         title: ideaTitle, source: 'A little inspiration', prefill: ideaDetail + ' Suggest one concrete way to try this today.',
-      }))}>
+      }), () => rememberIdea(scope, ideaTitle))}>
         <span><small>A little inspiration <ArrowUpRight size={16} aria-hidden="true" /></small>
           <strong>{ideaTitle}</strong><span>{ideaDetail}</span></span>
         <PassArt />
