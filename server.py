@@ -34,6 +34,13 @@ from starlette.datastructures import Headers
 from starlette.middleware.gzip import GZipMiddleware
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+try:
+    from starlette.websockets import WebSocketDisconnected
+except ImportError:
+    WS_DISCONNECT_ERRORS = (WebSocketDisconnect,)
+else:
+    WS_DISCONNECT_ERRORS = (WebSocketDisconnect, WebSocketDisconnected)
+
 import apns
 import browser
 import cfaccess
@@ -1800,7 +1807,7 @@ async def ws_endpoint(ws: WebSocket):
                 if msg.get("op") in ("run", "continue") and pending and pending["status"] == "pending":
                     _finish_run_request(request_id, "error", message=str(error.detail))
                 await _send(ws, {"op": "error", "requestId": request_id, "message": error.detail})
-    except WebSocketDisconnect:
+    except WS_DISCONNECT_ERRORS:
         pass
     except Exception:
         log.exception("ws error")

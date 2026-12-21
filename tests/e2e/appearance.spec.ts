@@ -59,11 +59,20 @@ test('Nocturne uses warm ink, paper and an amber Send button', async ({ page }, 
   await page.addInitScript(() => localStorage.setItem('asideTheme', 'dark'));
   await page.goto('/');
   const form = page.locator('#composer form');
+  if (testInfo.project.name === 'mobile-webkit') {
+    await expect(page.locator('[data-chat-view="start"]')).toHaveCSS('background-color', 'rgb(5, 5, 7)');
+    await expect(form).toHaveCSS('background-color', 'rgb(19, 19, 22)');
+    await page.getByRole('button', { name: 'Open conversations' }).click();
+    await page.getByRole('dialog', { name: 'Conversation menu' }).getByRole('button', { name: 'Alpha conversation', exact: true }).click();
+    await expect(page.getByRole('article', { name: 'Response' })).toContainText('Hello from the assistant.');
+  }
   await expect(form).toHaveCSS('background-color', testInfo.project.name === 'mobile-webkit' ? 'rgb(38, 34, 29)' : 'rgb(30, 27, 24)');
   await expect(form).toHaveCSS('border-radius', '28px');
   await expect(page.locator('body')).toHaveCSS('background-color', 'rgb(20, 18, 16)');
-  await expect(page.getByRole('heading', { name: /^(What can I help with\?|Good (morning|afternoon|evening), Basal\.)$/ })).toHaveCSS('color', 'rgb(240, 235, 225)');
-  await expect(page.locator('.home-caption').first().or(page.getByText('Tell me what you want me to get done.'))).toHaveCSS('color', 'rgb(161, 153, 140)');
+  if (testInfo.project.name === 'desktop-chromium') {
+    await expect(page.getByRole('heading', { name: 'What can I help with?' })).toHaveCSS('color', 'rgb(240, 235, 225)');
+    await expect(page.getByText('Tell me what you want me to get done.')).toHaveCSS('color', 'rgb(161, 153, 140)');
+  }
   await expect(page.locator('#send')).toHaveCSS('background-color', 'rgb(44, 40, 34)');
   await page.getByRole('textbox', { name: 'Message' }).fill('Hello');
   await expect(page.locator('#send')).toHaveCSS('background-color', 'rgb(217, 160, 82)');

@@ -33,6 +33,7 @@ export type HomeTodoItem = {
   prefill: string;
   url?: string | null;
   sessionId?: string | null;
+  sourceKey?: string;
   ts?: number;
 };
 
@@ -56,6 +57,7 @@ export type HomeFollowupItem = {
   away?: string | null;
   urgency: 'high' | 'normal';
   prefill: string;
+  sourceKey?: string;
   ts?: number;
 };
 
@@ -70,6 +72,7 @@ export type HomeCommitmentItem = {
   quote?: string | null;
   prefill: string;
   sessionId?: string | null;
+  sourceKey?: string;
   ts?: number;
 };
 
@@ -83,6 +86,7 @@ export type HomeSlackActionItem = {
   kind: 'reply' | 'action';
   prefill: string;
   url?: string | null;
+  sourceKey?: string;
   ts?: number;
 };
 
@@ -96,6 +100,7 @@ export type HomeLaterItem = {
   person?: string;
   prefill: string;
   sessionId?: string | null;
+  sourceKey?: string;
   ts?: number;
 };
 
@@ -111,7 +116,14 @@ export type WorkNeedsYouItem = {
   canDismiss: boolean;
   prefill: string;
   sessionId?: string | null;
+  sourceKey?: string;
   ts?: number;
+};
+
+export type HomeDismissedSession = {
+  sessionId: string;
+  ts: number;
+  scope?: HomeScope;
 };
 
 export type HomeSlackMeta = {
@@ -176,6 +188,10 @@ export type HomeSnapshot = {
   dateLabel: string;
   stale: boolean;
   refreshing: boolean;
+  dismissRevision?: number;
+  dismissedIds?: string[];
+  dismissedSessions?: HomeDismissedSession[];
+  clearedLegIds?: string[];
   scope?: HomeScope;
   scopes: Partial<Record<HomeScope, HomeScopeData>>;
   /** Work away screen or welcome-back banner; null when Work is as usual. */
@@ -351,12 +367,14 @@ function parseTodoItem(raw: unknown, index: number): HomeTodoItem | undefined {
   const kind: HomeTodoKind = VALID_TODO_KINDS.has(rawKind) ? rawKind : 'action';
   const displayTitle = asString(row.displayTitle).trim() || undefined;
   const displayMeta = asString(row.displayMeta).trim() || undefined;
+  const sourceKey = asString(row.sourceKey).trim() || undefined;
   return {
     id: asString(row.id) || `todo-${index}`,
     source,
     title,
     ...(displayTitle ? { displayTitle } : {}),
     ...(displayMeta ? { displayMeta } : {}),
+    ...(sourceKey ? { sourceKey } : {}),
     age: asString(row.age) || 'now',
     kind,
     overdue: Boolean(row.overdue),
@@ -378,12 +396,14 @@ function parseFollowupItem(raw: unknown, index: number): HomeFollowupItem | unde
   const person = asString(row.person).trim() || 'Team';
   const displayTitle = asString(row.displayTitle).trim() || undefined;
   const displayMeta = asString(row.displayMeta).trim() || undefined;
+  const sourceKey = asString(row.sourceKey).trim() || undefined;
   return {
     id: asString(row.id) || `fu-${index}`,
     person,
     summary,
     ...(displayTitle ? { displayTitle } : {}),
     ...(displayMeta ? { displayMeta } : {}),
+    ...(sourceKey ? { sourceKey } : {}),
     source: asString(row.source).trim() || 'Slack',
     timing: asString(row.timing).trim() || 'Waiting',
     nudged: Boolean(row.nudged),
@@ -407,11 +427,13 @@ function parseCommitmentItem(raw: unknown, index: number): HomeCommitmentItem | 
       : 'timeline';
   const displayTitle = asString(row.displayTitle).trim() || undefined;
   const displayMeta = asString(row.displayMeta).trim() || undefined;
+  const sourceKey = asString(row.sourceKey).trim() || undefined;
   return {
     id: asString(row.id) || `com-${index}`,
     title,
     ...(displayTitle ? { displayTitle } : {}),
     ...(displayMeta ? { displayMeta } : {}),
+    ...(sourceKey ? { sourceKey } : {}),
     source: asString(row.source).trim() || 'Meeting',
     timeline: asString(row.timeline).trim() || 'Timeline',
     timelineKind,
@@ -431,12 +453,14 @@ function parseSlackActionItem(raw: unknown, index: number): HomeSlackActionItem 
   const rawKind = asString(row.kind);
   const displayTitle = asString(row.displayTitle).trim() || undefined;
   const displayMeta = asString(row.displayMeta).trim() || undefined;
+  const sourceKey = asString(row.sourceKey).trim() || undefined;
   return {
     id: asString(row.id) || `slack-${index}`,
     source: 'Slack',
     title,
     ...(displayTitle ? { displayTitle } : {}),
     ...(displayMeta ? { displayMeta } : {}),
+    ...(sourceKey ? { sourceKey } : {}),
     age: asString(row.age).trim() || 'now',
     kind: rawKind === 'reply' ? 'reply' : 'action',
     prefill: asString(row.prefill).trim() || `Handle Slack message: ${title}`,
@@ -459,6 +483,7 @@ function parseLaterItem(raw: unknown, index: number): HomeLaterItem | undefined 
     || asString(row.timing).trim()
     || asString(row.age).trim();
   const displayMeta = fallbackMeta.replace(/\s*[—–]\s*/g, ', ');
+  const sourceKey = asString(row.sourceKey).trim() || undefined;
   const rawKind = asString(row.kind);
   const kind: HomeLaterItem['kind'] = rawKind === 'followup' || rawKind === 'commitment'
     ? rawKind
@@ -475,6 +500,7 @@ function parseLaterItem(raw: unknown, index: number): HomeLaterItem | undefined 
     displayMeta,
     source: asString(row.source).trim() || 'Later',
     ...(person ? { person } : {}),
+    ...(sourceKey ? { sourceKey } : {}),
     prefill: asString(row.prefill).trim() || `Handle: ${rawTitle}`,
     sessionId: typeof row.sessionId === 'string' && row.sessionId ? row.sessionId : null,
     ts: typeof row.ts === 'number' && Number.isFinite(row.ts) ? row.ts : undefined,
@@ -609,6 +635,31 @@ function parseScopeData(raw: unknown): HomeScopeData | undefined {
   };
 }
 
+function parseStringList(raw: unknown): string[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out: string[] = [];
+  for (const entry of raw) {
+    if (typeof entry === 'string' && entry.trim()) out.push(entry.trim());
+  }
+  return out;
+}
+
+function parseDismissedSessions(raw: unknown): HomeDismissedSession[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const out: HomeDismissedSession[] = [];
+  for (const entry of raw) {
+    const rec = asRecord(entry);
+    if (!rec) continue;
+    const sessionId = asString(rec.sessionId).trim();
+    if (!sessionId) continue;
+    const ts = asNumber(rec.ts, 0);
+    const rawScope = asString(rec.scope);
+    const scope: HomeScope | undefined = rawScope === 'work' || rawScope === 'personal' ? rawScope : undefined;
+    out.push({ sessionId, ts, ...(scope ? { scope } : {}) });
+  }
+  return out;
+}
+
 export function parseHomeSnapshot(raw: unknown): HomeSnapshot | undefined {
   const data = asRecord(raw);
   if (!data) return;
@@ -626,6 +677,12 @@ export function parseHomeSnapshot(raw: unknown): HomeSnapshot | undefined {
     const direct = parseScopeData(data);
     if (direct) scopes[scope] = direct;
   }
+  const dismissRevision = typeof data.dismissRevision === 'number' && Number.isFinite(data.dismissRevision)
+    ? Math.max(0, Math.floor(data.dismissRevision))
+    : undefined;
+  const dismissedIds = parseStringList(data.dismissedIds);
+  const dismissedSessions = parseDismissedSessions(data.dismissedSessions);
+  const clearedLegIds = parseStringList(data.clearedLegIds);
   return {
     version: asNumber(data.version, 2),
     generatedAt: typeof data.generatedAt === 'string' ? data.generatedAt : null,
@@ -634,6 +691,10 @@ export function parseHomeSnapshot(raw: unknown): HomeSnapshot | undefined {
     dateLabel: asString(data.dateLabel),
     stale: Boolean(data.stale),
     refreshing: Boolean(data.refreshing),
+    ...(dismissRevision !== undefined ? { dismissRevision } : {}),
+    ...(dismissedIds !== undefined ? { dismissedIds } : {}),
+    ...(dismissedSessions !== undefined ? { dismissedSessions } : {}),
+    ...(clearedLegIds !== undefined ? { clearedLegIds } : {}),
     ...(scope ? { scope } : {}),
     scopes,
     workAway: parseWorkAway(data.workAway),
@@ -648,6 +709,15 @@ export function formatSweepAge(generatedAtEpoch: number | null | undefined, nowM
   if (deltaSec < 3600) return `${Math.floor(deltaSec / 60)}m ago`;
   if (deltaSec < 86400) return `${Math.floor(deltaSec / 3600)}h ago`;
   return `${Math.floor(deltaSec / 86400)}d ago`;
+}
+
+export function formatCompactSweepAge(generatedAtEpoch: number | null | undefined, nowMs = Date.now()): string {
+  if (!generatedAtEpoch || !Number.isFinite(generatedAtEpoch) || generatedAtEpoch <= 0) return '';
+  const deltaSec = Math.max(0, Math.floor(nowMs / 1000 - generatedAtEpoch));
+  if (deltaSec < 60) return 'now';
+  if (deltaSec < 3600) return `${Math.floor(deltaSec / 60)}m`;
+  if (deltaSec < 86400) return `${Math.floor(deltaSec / 3600)}h`;
+  return `${Math.floor(deltaSec / 86400)}d`;
 }
 
 export function formatTodayLabel(dateLabel?: string | null, now = new Date()): string {
@@ -698,11 +768,34 @@ function normalizeDedupTitle(text: string): string {
   return text.toLowerCase().replace(/[^a-z0-9]+/g, '');
 }
 
+export function isSessionSuppressedByDismissed(
+  session: ChatSession,
+  scope: HomeScope,
+  dismissedIds?: ReadonlySet<string>,
+  dismissedSessions?: readonly HomeDismissedSession[],
+): boolean {
+  if (dismissedIds && (dismissedIds.has(`aside:${session.id}`) || dismissedIds.has(`followup:${session.id}`))) {
+    return true;
+  }
+  if (!dismissedSessions || dismissedSessions.length === 0) return false;
+  const sessionTs = Number.isFinite(session.mtime) ? session.mtime : 0;
+  for (const entry of dismissedSessions) {
+    if (entry.sessionId !== session.id) continue;
+    if (entry.scope && entry.scope !== scope) continue;
+    if (sessionTs <= 0 || entry.ts <= 0 || sessionTs <= entry.ts + 5) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /** Merges backend Work commitments with live client non-coding Aside sessions (deduped by sessionId & normalized title). */
 export function mergeWorkCommitments(
   snapshotCommitments: HomeCommitmentItem[],
   sessions: ChatSession[],
   nowMs = Date.now(),
+  dismissedIds?: ReadonlySet<string>,
+  dismissedSessions?: readonly HomeDismissedSession[],
 ): HomeCommitmentItem[] {
   const seenIds = new Set<string>();
   const seenSessions = new Set<string>();
@@ -729,6 +822,7 @@ export function mergeWorkCommitments(
     // unread chat whose last turn finished needs nothing from him; the drawer still shows both.
     if (badge !== 'ACT') continue;
     if (seenSessions.has(session.id)) continue;
+    if (isSessionSuppressedByDismissed(session, 'work', dismissedIds, dismissedSessions)) continue;
     if (!sessionMatchesScope(session, 'work')) continue;
     const title = session.title || session.lastPrompt || 'Untitled chat';
     if (isPrReviewText(title)) continue;
@@ -778,6 +872,8 @@ export function splitPersonalItems(
   scopeData: HomeScopeData | undefined,
   sessions: ChatSession[],
   nowMs = Date.now(),
+  dismissedIds?: ReadonlySet<string>,
+  dismissedSessions?: readonly HomeDismissedSession[],
 ): { overdue: HomeTodoItem[]; needsMe: HomeTodoItem[] } {
   const combined: HomeTodoItem[] = [];
   const seenIds = new Set<string>();
@@ -794,7 +890,7 @@ export function splitPersonalItems(
   for (const item of scopeData?.needsMe ?? []) add(item);
   for (const item of scopeData?.todo ?? []) add(item);
 
-  const merged = mergeNeedsYou(combined, sessions, 'personal', nowMs);
+  const merged = mergeNeedsYou(combined, sessions, 'personal', nowMs, dismissedIds, dismissedSessions);
   const overdue: HomeTodoItem[] = [];
   const needsMe: HomeTodoItem[] = [];
 
@@ -826,12 +922,15 @@ export function mergeNeedsYou(
   sessions: ChatSession[],
   scope: HomeScope,
   nowMs = Date.now(),
+  dismissedIds?: ReadonlySet<string>,
+  dismissedSessions?: readonly HomeDismissedSession[],
 ): HomeTodoItem[] {
   const cleanSnapshot = snapshotTodo.filter(item => item.source !== 'PR' && !isPrReviewText(item.title));
   const seenSessions = new Set(cleanSnapshot.map(item => item.sessionId).filter((id): id is string => !!id));
   const liveAdditions: HomeTodoItem[] = [];
   for (const { session, badge } of liveAndReady(sessions)) {
     if (seenSessions.has(session.id)) continue;
+    if (isSessionSuppressedByDismissed(session, scope, dismissedIds, dismissedSessions)) continue;
     if (!sessionMatchesScope(session, scope)) continue;
     const title = session.title || session.lastPrompt || 'Untitled chat';
     if (scope === 'work' && isPrReviewText(title)) continue;
@@ -907,6 +1006,7 @@ export function buildWorkNeedsYou(
   sessions: ChatSession[],
   dismissedIds: ReadonlySet<string>,
   nowMs = Date.now(),
+  dismissedSessions?: readonly HomeDismissedSession[],
 ): WorkNeedsYouItem[] {
   const result: WorkNeedsYouItem[] = [];
   const seenIds = new Set<string>();
@@ -929,13 +1029,19 @@ export function buildWorkNeedsYou(
       canDismiss: true,
       prefill: item.prefill,
       sessionId: null,
+      sourceKey: item.sourceKey,
       ts: item.ts,
     });
   }
 
   // Merge commitments with live non-coding Aside sessions
-  const commitments = mergeWorkCommitments(scopeData?.commitments ?? [], sessions, nowMs)
-    .filter(item => !dismissedIds.has(item.id));
+  const commitments = mergeWorkCommitments(
+    scopeData?.commitments ?? [],
+    sessions,
+    nowMs,
+    dismissedIds,
+    dismissedSessions,
+  ).filter(item => !dismissedIds.has(item.id));
 
   // 2. Open/waiting live Aside chats first so they're immediately reachable
   for (const item of commitments) {
@@ -953,6 +1059,7 @@ export function buildWorkNeedsYou(
       canDismiss: false,
       prefill: item.prefill,
       sessionId: item.sessionId,
+      sourceKey: item.sourceKey,
       ts: item.ts,
     });
   }
@@ -979,6 +1086,7 @@ export function buildWorkNeedsYou(
       canDismiss: true,
       prefill: item.prefill,
       sessionId: null,
+      sourceKey: item.sourceKey,
       ts: item.ts,
     });
   }
@@ -1000,6 +1108,7 @@ export function buildWorkNeedsYou(
       canDismiss: true,
       prefill: item.prefill,
       sessionId: null,
+      sourceKey: item.sourceKey,
       ts: item.ts,
     });
   }
@@ -1013,8 +1122,9 @@ export function buildPersonalToday(
   sessions: ChatSession[],
   dismissedIds: ReadonlySet<string>,
   nowMs = Date.now(),
+  dismissedSessions?: readonly HomeDismissedSession[],
 ): Array<HomeTodoItem & { displayTitle: string; displayMeta: string }> {
-  const split = splitPersonalItems(scopeData, sessions, nowMs);
+  const split = splitPersonalItems(scopeData, sessions, nowMs, dismissedIds, dismissedSessions);
   const projectTitle = scopeData?.activeProject?.title ?? null;
   const combined = [
     ...split.overdue.filter(item => !dismissedIds.has(item.id)),

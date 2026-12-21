@@ -23,23 +23,31 @@ personal profile (user_profile.py, profile.example.json); only generic words liv
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from contextlib import closing
 import datetime as dt
+import fcntl
 import hashlib
 import json
 import logging
 import os
 import re
 import shutil
+import signal
 import sqlite3
+import subprocess
+import sys
 import tempfile
+import unicodedata
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 
 import config
+from home_time import local_now as _local_now, parse_iso as _parse_iso
 import compass
 import work_away
 import home_freshness
@@ -60,9 +68,21 @@ DAILY_OTHER_MAX_WORKING_DAYS = 3
 _LEGACY_LEDGER_ID_RE = re.compile(r"^ledger:(?:wait|unv):\d+:([a-z0-9_-]+)$", re.IGNORECASE)
 
 
+_UNICODE_PUNCT_TRANS = str.maketrans({
+    "\u2018": "'",
+    "\u2019": "'",
+    "\u201c": '"',
+    "\u201d": '"',
+    "\u2014": " ",
+    "\u2013": " ",
+    "\u00a0": " ",
+})
+
+
 def _norm_stable_part(value: Any) -> str:
-    """Normalize a text field for deterministic ID/title matching (strips volatile relative ages)."""
-    text = re.sub(r"\s+", " ", str(value or "")).strip().lower()
+    """Normalize a text field for deterministic ID/title matching (Unicode/punctuation/relative-age invariant)."""
+    text = unicodedata.normalize("NFKC", str(value or "")).translate(_UNICODE_PUNCT_TRANS)
+    text = re.sub(r"\s+", " ", text).strip().casefold()
     text = re.sub(r"\b\d+\s*(?:sec(?:ond)?|min(?:ute)?|hr|hour|day|wk|week)s?\s+ago\b", "", text)
     text = re.sub(r"\s+", " ", text).strip(" .,:;-–—")
     return text
@@ -387,27 +407,6 @@ _MONTHS = {
 }
 
 
-def _local_now() -> dt.datetime:
-    return dt.datetime.now().astimezone()
-
-
-def _parse_iso(value: Any) -> dt.datetime | None:
-    if not isinstance(value, str):
-        return None
-    text = value.strip()
-    if not text:
-        return None
-    if text.endswith(("Z", "z")):
-        text = text[:-1] + "+00:00"
-    try:
-        parsed = dt.datetime.fromisoformat(text)
-    except ValueError:
-        return None
-    if parsed.tzinfo is None:
-        return parsed.astimezone()
-    return parsed.astimezone()
-
-
 def _date_label(now_dt: dt.datetime) -> str:
     return f"{now_dt.strftime('%A, %b')} {now_dt.day}"
 
@@ -617,6 +616,7 @@ def _is_distant_work_item(
     today: dt.date,
     *,
     is_followup: bool = False,
+    tz: dt.tzinfo | None = None,
 ) -> bool:
     """Return True when a Work commitment/follow-up is explicitly scheduled > 7 days out."""
     if item.get("sessionId"):
@@ -634,7 +634,7 @@ def _is_distant_work_item(
         raw_ts = item.get("ts")
         if isinstance(raw_ts, (int, float)) and not isinstance(raw_ts, bool) and raw_ts > 0:
             try:
-                due_date = dt.datetime.fromtimestamp(float(raw_ts)).astimezone().date()
+                due_date = dt.datetime.fromtimestamp(float(raw_ts), tz=tz).date()
                 if due_date > horizon_end:
                     return True
             except (OSError, OverflowError, ValueError):
@@ -966,16 +966,20 @@ def _classify_timeline(
     default_label: str = "Timeline",
     default_kind: str = "timeline",
     ref_date: dt.date | None = None,
+    tz: dt.tzinfo | None = None,
 ) -> tuple[str, str, float]:
     """Return (timeline_badge, timeline_kind, sort_ts) for a due/timeline expression."""
+    def epoch_on(day: dt.date, time: dt.time = dt.time(12)) -> float:
+        return dt.datetime.combine(day, time, tzinfo=tz).timestamp()
+
     due = _clean_text(due_raw, limit=60)
     low = due.lower()
     if not due or low in ("not stated", "none", "n/a", "tbd"):
-        return default_label, default_kind, float(dt.datetime.combine(today + dt.timedelta(days=30), dt.time.min).timestamp())
+        return default_label, default_kind, epoch_on(today + dt.timedelta(days=30), dt.time.min)
 
     parsed_date = _parse_date_from_text(due, today)
     if parsed_date is not None:
-        ts = float(dt.datetime.combine(parsed_date, dt.time(12, 0)).timestamp())
+        ts = epoch_on(parsed_date)
         if parsed_date < today:
             return f"Overdue · {_short_date(parsed_date)}", "overdue", ts
         if parsed_date == today:
@@ -987,12 +991,12 @@ def _classify_timeline(
             return (
                 f"Overdue · {_short_date(ref_date)}",
                 "overdue",
-                float(dt.datetime.combine(ref_date, dt.time(18, 0)).timestamp()),
+                epoch_on(ref_date, dt.time(18, 0)),
             )
-        return "Due today", "today", float(dt.datetime.combine(today, dt.time(18, 0)).timestamp())
+        return "Due today", "today", epoch_on(today, dt.time(18, 0))
     if "tomorrow" in low:
         target = (ref_date or today) + dt.timedelta(days=1)
-        ts = float(dt.datetime.combine(target, dt.time(12, 0)).timestamp())
+        ts = epoch_on(target)
         if target < today:
             return f"Overdue · {_short_date(target)}", "overdue", ts
         if target == today:
@@ -1002,23 +1006,23 @@ def _classify_timeline(
         # Anchor "by Friday" to the day it was said, not to today, so it cannot roll forward forever.
         anchor = ref_date or today
         friday = anchor + dt.timedelta(days=(4 - anchor.weekday()) % 7)
-        ts = float(dt.datetime.combine(friday, dt.time(12, 0)).timestamp())
+        ts = epoch_on(friday)
         if friday < today:
             return f"Overdue · {_short_date(friday)}", "overdue", ts
         if friday == today:
             return "Due today", "today", ts
         return f"Due Fri {_short_date(friday)}", "soon", ts
     if "january" in low or "jan 2027" in low:
-        return "Jan 2027", "timeline", float(dt.datetime.combine(today + dt.timedelta(days=25), dt.time(12, 0)).timestamp())
+        return "Jan 2027", "timeline", epoch_on(today + dt.timedelta(days=25))
     if "q1" in low:
-        return "Q1 2027", "timeline", float(dt.datetime.combine(today + dt.timedelta(days=35), dt.time(12, 0)).timestamp())
+        return "Q1 2027", "timeline", epoch_on(today + dt.timedelta(days=35))
     if "weekly" in low:
-        return "Weekly", "timeline", float(dt.datetime.combine(today + dt.timedelta(days=7), dt.time(12, 0)).timestamp())
+        return "Weekly", "timeline", epoch_on(today + dt.timedelta(days=7))
     if "vacation" in low:
-        return "Before OOO", "soon", float(dt.datetime.combine(today + dt.timedelta(days=2), dt.time(12, 0)).timestamp())
+        return "Before OOO", "soon", epoch_on(today + dt.timedelta(days=2))
     if len(due) > 24:
-        return default_label, default_kind, float(dt.datetime.combine(today + dt.timedelta(days=14), dt.time(12, 0)).timestamp())
-    return _clean_text(due, limit=18), "timeline", float(dt.datetime.combine(today + dt.timedelta(days=14), dt.time(12, 0)).timestamp())
+        return default_label, default_kind, epoch_on(today + dt.timedelta(days=14))
+    return _clean_text(due, limit=18), "timeline", epoch_on(today + dt.timedelta(days=14))
 
 
 def _extract_meeting_date(filename: str, text: str = "") -> dt.date | None:
@@ -1038,12 +1042,12 @@ def _extract_meeting_date(filename: str, text: str = "") -> dt.date | None:
     return None
 
 
-def _extract_meeting_datetime(filename: str, text: str = "") -> tuple[dt.date | None, dt.datetime | None]:
+def _extract_meeting_datetime(filename: str, text: str = "", tz: dt.tzinfo | None = None) -> tuple[dt.date | None, dt.datetime | None]:
     """Return (date, aware_datetime_or_None) parsed from Hex filenames like '2026-12-10 1459 ...'."""
     d = _extract_meeting_date(filename, text)
     if d is None:
         return None, None
-    tz = _local_now().tzinfo
+    tz = tz or _local_now().tzinfo
     m_time = re.match(r"\d{4}-\d{2}-\d{2}[ _](\d{2})[-:]?(\d{2})(?:[-:]?(\d{2}))?\b", filename)
     if m_time:
         hh, mm = int(m_time.group(1)), int(m_time.group(2))
@@ -1190,7 +1194,7 @@ def _clean_ledger_summary(raw: str) -> str:
     return _clean_text(cleaned, limit=120)
 
 
-def _read_slack_ledger_sync(ledger_path: Path, today: dt.date) -> dict[str, Any]:
+def _read_slack_ledger_sync(ledger_path: Path, today: dt.date, tz: dt.tzinfo | None = None) -> dict[str, Any]:
     if not ledger_path.is_file():
         return {
             "ok": False,
@@ -1229,7 +1233,7 @@ def _read_slack_ledger_sync(ledger_path: Path, today: dt.date) -> dict[str, Any]
             try:
                 base_date = dt.date.fromisoformat(m_base.group(1))
                 base_time = dt.time(int(m_base.group(2)), int(m_base.group(3))) if m_base.group(2) else dt.time(23, 59)
-                baseline_dt = dt.datetime.combine(base_date, base_time).astimezone()
+                baseline_dt = dt.datetime.combine(base_date, base_time, tzinfo=tz)
             except ValueError:
                 baseline_dt = None
         # Strip trailing "(Aside: ...). Leads only..." commentary
@@ -1327,7 +1331,7 @@ def _read_slack_ledger_sync(ledger_path: Path, today: dt.date) -> dict[str, Any]
                         "kind": "action",
                         "prefill": f"Handle Slack to-do: {summary}",
                         "url": None,
-                        "ts": float(dt.datetime.combine(today, dt.time(8, 0)).timestamp()),
+                        "ts": float(dt.datetime.combine(today, dt.time(8, 0), tzinfo=tz).timestamp()),
                         "_rawText": body,
                     })
 
@@ -1397,7 +1401,7 @@ def _read_slack_ledger_sync(ledger_path: Path, today: dt.date) -> dict[str, Any]
             away_label = away.get(person_key)
 
             parsed_d = _parse_date_from_text(body, today)
-            item_ts = float(dt.datetime.combine(parsed_d or today, dt.time(9, 0)).timestamp())
+            item_ts = float(dt.datetime.combine(parsed_d or today, dt.time(9, 0), tzinfo=tz).timestamp())
             urgency = "high" if (is_waiting and (promised_m or recheck_m or (parsed_d and parsed_d <= today))) else "normal"
 
             short_summary = _short_done_title(summary, limit=86)
@@ -1441,7 +1445,7 @@ def _read_slack_ledger_sync(ledger_path: Path, today: dt.date) -> dict[str, Any]
 
 async def collect_slack_ledger(now_dt: dt.datetime, ledger_path: Path | None = None) -> dict[str, Any]:
     path = ledger_path or config.SLACK_SWEEP_LEDGER_FILE
-    return await asyncio.to_thread(_read_slack_ledger_sync, path, now_dt.date())
+    return await asyncio.to_thread(_read_slack_ledger_sync, path, now_dt.date(), now_dt.tzinfo)
 
 
 # ---------------------------------------------------------------------------
@@ -1491,7 +1495,7 @@ def _read_slack_cache_sync(cache_path: Path, now_dt: dt.datetime) -> dict[str, A
     slack_actions: list[dict[str, Any]] = []
     personal: list[dict[str, Any]] = []
 
-    updated_dt = _parse_iso(payload.get("updatedAt"))
+    updated_dt = _parse_iso(payload.get("updatedAt"), tz=now_dt.tzinfo)
     updated_label = f"{_short_date(updated_dt.date())} {updated_dt.strftime('%H:%M')}" if updated_dt else ""
 
     # 1. Structured waitingOn / followUps
@@ -1509,7 +1513,7 @@ def _read_slack_cache_sync(cache_path: Path, now_dt: dt.datetime) -> dict[str, A
             person = normalize_person(str(row.get("person") or row.get("owner") or "")) or "Team"
             timing = _clean_text(row.get("timing") or row.get("age") or row.get("due") or "Waiting", limit=24)
             nudged_label = _clean_text(row.get("nudgedLabel") or ("Nudged" if row.get("nudged") else ""), limit=20)
-            parsed_ts = _parse_iso(row.get("ts"))
+            parsed_ts = _parse_iso(row.get("ts"), tz=now_dt.tzinfo)
             ts = parsed_ts.timestamp() if parsed_ts else now_epoch
             followups.append({
                 "id": str(row.get("id") or f"slack-fu:{_stable_content_hash('slack-fu', person, summary)}"),
@@ -1538,6 +1542,7 @@ def _read_slack_cache_sync(cache_path: Path, now_dt: dt.datetime) -> dict[str, A
                 str(row.get("due") or row.get("timeline") or ""),
                 today,
                 default_label="Timeline",
+                tz=now_dt.tzinfo,
             )
             commitments.append({
                 "id": str(row.get("id") or f"slack-com:{_stable_content_hash('slack-com', title)}"),
@@ -1573,7 +1578,7 @@ def _read_slack_cache_sync(cache_path: Path, now_dt: dt.datetime) -> dict[str, A
         kind = str(row.get("kind") or "reply").strip().lower()
         if kind not in _TODO_KIND_PRIORITY:
             kind = "reply"
-        parsed_ts = _parse_iso(row.get("ts"))
+        parsed_ts = _parse_iso(row.get("ts"), tz=now_dt.tzinfo)
         ts = parsed_ts.timestamp() if parsed_ts else (
             float(row["ts"]) if isinstance(row.get("ts"), (int, float)) else now_epoch
         )
@@ -1644,7 +1649,7 @@ def _extract_done_override_ids(markdown_text: str) -> set[str]:
     return done_ids
 
 
-def _read_hex_reports_sync(reports_dir: Path, today: dt.date) -> dict[str, Any]:
+def _read_hex_reports_sync(reports_dir: Path, today: dt.date, tz: dt.tzinfo | None = None) -> dict[str, Any]:
     if not reports_dir.is_dir():
         return {
             "ok": False,
@@ -1683,7 +1688,7 @@ def _read_hex_reports_sync(reports_dir: Path, today: dt.date) -> dict[str, Any]:
         }
 
     for path in files:
-        file_date, file_dt = _extract_meeting_datetime(path.name)
+        file_date, file_dt = _extract_meeting_datetime(path.name, tz=tz)
         if file_date and file_date < cutoff_1on1:
             continue
         try:
@@ -1797,6 +1802,7 @@ def _read_hex_reports_sync(reports_dir: Path, today: dt.date) -> dict[str, Any]:
                     continue
                 timeline, timeline_kind, sort_ts = _classify_timeline(
                     due_raw, today, default_label="Open", ref_date=meeting_date,
+                    tz=tz,
                 )
                 title = action[0].upper() + action[1:] if action else action
                 short_title = _short_done_title(title, limit=92)
@@ -1845,6 +1851,7 @@ def _read_hex_reports_sync(reports_dir: Path, today: dt.date) -> dict[str, Any]:
 
                 timeline, timeline_kind, sort_ts = _classify_timeline(
                     due_raw, today, default_label=f"From {_short_date(meeting_date)}", ref_date=meeting_date,
+                    tz=tz,
                 )
                 summary = _short_done_title(action[0].upper() + action[1:], limit=88)
                 followups.append({
@@ -1876,7 +1883,7 @@ def _read_hex_reports_sync(reports_dir: Path, today: dt.date) -> dict[str, Any]:
 
 async def collect_hex_reports(now_dt: dt.datetime, reports_dir: Path | None = None) -> dict[str, Any]:
     path = reports_dir or config.HEX_ACTION_REPORTS_DIR
-    return await asyncio.to_thread(_read_hex_reports_sync, path, now_dt.date())
+    return await asyncio.to_thread(_read_hex_reports_sync, path, now_dt.date(), now_dt.tzinfo)
 
 
 # ---------------------------------------------------------------------------
@@ -1935,6 +1942,7 @@ def _read_hex_meetings_sync(
     meetings_dir: Path,
     today: dt.date,
     processed_meetings: set[str],
+    tz: dt.tzinfo | None = None,
 ) -> dict[str, Any]:
     if not meetings_dir.is_dir():
         return {
@@ -1967,7 +1975,7 @@ def _read_hex_meetings_sync(
         }
 
     for path in files:
-        meeting_date, meeting_dt = _extract_meeting_datetime(path.name)
+        meeting_date, meeting_dt = _extract_meeting_datetime(path.name, tz=tz)
         if not meeting_date or meeting_date < cutoff_1on1:
             continue
 
@@ -2034,17 +2042,19 @@ def _read_hex_meetings_sync(
                     default_label="Transcript",
                     default_kind="transcript",
                     ref_date=meeting_date,
+                    tz=tz,
                 )
                 if timeline_kind == "transcript":
-                    sort_ts = float(dt.datetime.combine(meeting_date, dt.time(9, 0)).timestamp())
+                    sort_ts = float(dt.datetime.combine(meeting_date, dt.time(9, 0), tzinfo=tz).timestamp())
                 norm = re.sub(r"[^a-z0-9]+", "", step.lower())[:32]
                 if norm in seen_norms:
                     continue
                 seen_norms.add(norm)
                 short_step = _short_done_title(step, limit=90)
+                slot_key = f"hex-meet:{path.stem}:ns:{len(meeting_items)}"
                 meeting_items.append({
                     "id": f"hex-meet:{path.stem}:ns:{_stable_content_hash('hex-meet-ns', path.stem, short_step)}",
-                    "_legacyId": f"hex-meet:{path.stem}:ns:{len(meeting_items)}",
+                    "_legacyId": slot_key,
                     "title": short_step,
                     "source": source_label,
                     "timeline": timeline,
@@ -2072,11 +2082,13 @@ def _read_hex_meetings_sync(
                 seen_norms.add(norm)
                 timeline, timeline_kind, sort_ts = _classify_timeline(
                     quote, today, default_label="Transcript", default_kind="transcript", ref_date=meeting_date,
+                    tz=tz,
                 )
                 short_quote = _short_done_title(quote, limit=90)
+                slot_key = f"hex-meet:{path.stem}:tr:{len(meeting_items)}"
                 meeting_items.append({
                     "id": f"hex-meet:{path.stem}:tr:{_stable_content_hash('hex-meet-tr', path.stem, short_quote)}",
-                    "_legacyId": f"hex-meet:{path.stem}:tr:{len(meeting_items)}",
+                    "_legacyId": slot_key,
                     "title": short_quote,
                     "source": source_label,
                     "timeline": timeline,
@@ -2108,7 +2120,7 @@ async def collect_hex_meetings(
     meetings_dir: Path | None = None,
 ) -> dict[str, Any]:
     path = meetings_dir or config.HEX_MEETINGS_DIR
-    return await asyncio.to_thread(_read_hex_meetings_sync, path, now_dt.date(), processed_meetings)
+    return await asyncio.to_thread(_read_hex_meetings_sync, path, now_dt.date(), processed_meetings, now_dt.tzinfo)
 
 
 # ---------------------------------------------------------------------------
@@ -2173,7 +2185,7 @@ def _parse_brief_clauses(done_text: str, entry_people: set[str]) -> list[dict[st
     return parsed_clauses
 
 
-def _read_basal_brief_sync(brief_path: Path, today: dt.date) -> dict[str, Any]:
+def _read_basal_brief_sync(brief_path: Path, today: dt.date, tz: dt.tzinfo | None = None) -> dict[str, Any]:
     if not brief_path.is_file():
         return {
             "ok": False,
@@ -2204,7 +2216,7 @@ def _read_basal_brief_sync(brief_path: Path, today: dt.date) -> dict[str, Any]:
             continue
         if not isinstance(row, dict):
             continue
-        parsed = _parse_iso(row.get("ts"))
+        parsed = _parse_iso(row.get("ts"), tz=tz)
         if parsed is None:
             continue
         if not (recent_cutoff <= parsed.date() <= today):
@@ -2238,7 +2250,7 @@ def _read_basal_brief_sync(brief_path: Path, today: dt.date) -> dict[str, Any]:
 
 async def collect_basal_brief(now_dt: dt.datetime, brief_path: Path | None = None) -> dict[str, Any]:
     path = brief_path or config.BASAL_BRIEF_FILE
-    return await asyncio.to_thread(_read_basal_brief_sync, path, now_dt.date())
+    return await asyncio.to_thread(_read_basal_brief_sync, path, now_dt.date(), now_dt.tzinfo)
 
 
 # ---------------------------------------------------------------------------
@@ -2272,6 +2284,7 @@ def _partition_due_handoff_rows(
     *,
     today: dt.date,
     now_epoch: float,
+    tz: dt.tzinfo | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
     """Split DueHandoffReminders.app rows into overdue, today, and upcoming buckets."""
     overdue_data: list[dict[str, Any]] = []
@@ -2281,7 +2294,7 @@ def _partition_due_handoff_rows(
         if not isinstance(raw_row, dict):
             continue
         mapped = _normalize_due_handoff_row(raw_row)
-        due_dt = _parse_iso(mapped.get("dueDate"))
+        due_dt = _parse_iso(mapped.get("dueDate"), tz=tz)
         all_day = bool(mapped.get("dueDateIsAllDay"))
         if due_dt is not None:
             is_row_overdue = (
@@ -2464,6 +2477,19 @@ _META_CODING_SESSION_RE = re.compile(
 )
 
 
+def _reminder_occurrence_fields(row: dict[str, Any], due_dt: dt.datetime | None) -> dict[str, Any]:
+    """Return public `recurring`/`occurrenceDate` fields for a recurring Apple Reminder row.
+
+    The item id (`due:<uuid>`, `rem:<uuid>`) stays the same across recurrences, so a dismissal
+    keyed on it would hide every later occurrence. These fields survive internal-field
+    stripping and let a dismissal apply only to the occurrence that was due. Non-recurring
+    rows and rows without a due date return an empty dict.
+    """
+    if not row.get("recurrenceRule") or due_dt is None:
+        return {}
+    return {"recurring": True, "occurrenceDate": due_dt.date().isoformat()}
+
+
 def _is_daily_routine_reminder(row: dict[str, Any], title: str) -> bool:
     """Return True if a personal Apple Reminder is a daily recurring habit."""
     recurrence = row.get("recurrenceRule")
@@ -2534,24 +2560,24 @@ def _personal_near_dup_tokens(title: str) -> set[str]:
     return {w for w in words if w not in _PERSONAL_DEDUP_STOPWORDS and not w.isdigit()}
 
 
-def _personal_item_date_key(item: dict[str, Any]) -> str:
+def _personal_item_date_key(item: dict[str, Any], tz: dt.tzinfo | None = None) -> str:
     explicit = str(item.get("_dueDate") or "").strip()
     if explicit:
         return explicit
     ts = item.get("ts")
     if isinstance(ts, (int, float)) and ts > 0:
         try:
-            return dt.datetime.fromtimestamp(float(ts)).astimezone().date().isoformat()
+            return dt.datetime.fromtimestamp(float(ts), tz=tz).date().isoformat()
         except (OSError, OverflowError, ValueError):
             pass
     return ""
 
 
-def _personal_items_near_duplicate(a: dict[str, Any], b: dict[str, Any], *, require_same_day: bool = True) -> bool:
+def _personal_items_near_duplicate(a: dict[str, Any], b: dict[str, Any], *, require_same_day: bool = True, tz: dt.tzinfo | None = None) -> bool:
     """Return True if two personal items represent the same task/event."""
     if require_same_day:
-        date_a = _personal_item_date_key(a)
-        date_b = _personal_item_date_key(b)
+        date_a = _personal_item_date_key(a, tz=tz)
+        date_b = _personal_item_date_key(b, tz=tz)
         if date_a and date_b and date_a != date_b:
             return False
 
@@ -2588,14 +2614,14 @@ def _personal_actionability_score(item: dict[str, Any]) -> tuple[int, int, int]:
     return (has_action_verb, is_agent_ready, no_parenthetical_date)
 
 
-def _collapse_same_day_personal_reminders(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def _collapse_same_day_personal_reminders(items: list[dict[str, Any]], tz: dt.tzinfo | None = None) -> list[dict[str, Any]]:
     """Collapse near-duplicate personal reminders on the same day, keeping the most actionable."""
     kept: list[dict[str, Any]] = []
     for item in items:
         replaced = False
         matched = False
         for idx, existing in enumerate(kept):
-            if _personal_items_near_duplicate(existing, item, require_same_day=True):
+            if _personal_items_near_duplicate(existing, item, require_same_day=True, tz=tz):
                 matched = True
                 if _personal_actionability_score(item) > _personal_actionability_score(existing):
                     kept[idx] = item
@@ -2655,6 +2681,7 @@ async def collect_reminders(now_dt: dt.datetime, timeout: float | None = None) -
             fallback_rows,
             today=today,
             now_epoch=now_epoch,
+            tz=now_dt.tzinfo,
         )
 
     seen: set[str] = set()
@@ -2683,8 +2710,9 @@ async def collect_reminders(now_dt: dt.datetime, timeout: float | None = None) -
             notes = _clean_text(row.get("notes"), limit=240)
             url = _clean_text(row.get("url"), limit=300) or None
             combined = f"{title} {notes}".strip()
-            due_dt = _parse_iso(row.get("dueDate"))
+            due_dt = _parse_iso(row.get("dueDate"), tz=now_dt.tzinfo)
             all_day = bool(row.get("dueDateIsAllDay"))
+            occurrence_fields = _reminder_occurrence_fields(row, due_dt)
 
             # Check HANDOFF block + work keywords + list name
             scope = classify_scope(
@@ -2737,6 +2765,7 @@ async def collect_reminders(now_dt: dt.datetime, timeout: float | None = None) -
                     "sessionId": None,
                     "ts": due_dt.timestamp() if due_dt else now_epoch,
                     "_dueDate": due_dt.date() if due_dt else None,
+                    **occurrence_fields,
                 })
             else:
                 ref_match = _PERSONAL_REM_REF_STEM_RE.search(notes)
@@ -2793,6 +2822,7 @@ async def collect_reminders(now_dt: dt.datetime, timeout: float | None = None) -
                         "ts": due_dt.timestamp(),
                         "_dueDate": due_day.isoformat(),
                         "_refStem": ref_stem,
+                        **occurrence_fields,
                     })
                     continue
 
@@ -2817,14 +2847,15 @@ async def collect_reminders(now_dt: dt.datetime, timeout: float | None = None) -
                     "ts": due_dt.timestamp() if due_dt else now_epoch,
                     "_dueDate": (due_dt.date() if due_dt else today).isoformat(),
                     "_refStem": ref_stem,
+                    **occurrence_fields,
                 })
 
     _add(overdue_data, bucket="overdue")
     _add(today_data, bucket="today")
     _add(week_data, bucket="week")
 
-    personal = _collapse_same_day_personal_reminders(personal)
-    personal_coming_up = _collapse_same_day_personal_reminders(personal_coming_up)
+    personal = _collapse_same_day_personal_reminders(personal, tz=now_dt.tzinfo)
+    personal_coming_up = _collapse_same_day_personal_reminders(personal_coming_up, tz=now_dt.tzinfo)
     personal_coming_up.sort(key=lambda item: float(item.get("ts") or 0.0))
 
     return {
@@ -2906,6 +2937,234 @@ async def complete_apple_reminder(item_id: str, *, timeout: float = 5.0) -> bool
         return False
 
 
+async def uncomplete_apple_reminder(item_id: str, *, timeout: float = 5.0) -> bool:
+    """Best-effort reopen an Apple Reminder when unchecked via Undo (fail-safe)."""
+    if not isinstance(item_id, str) or not item_id.startswith(("due:", "rem:")):
+        return False
+    raw_uuid = item_id.split(":", 1)[1].strip()
+    if not _REMINDER_UUID_RE.match(raw_uuid):
+        return False
+
+    # 1. Try remindctl edit <UUID> --incomplete (remindctl 0.3.x CLI)
+    binary = _resolve_binary(_REMINDCTL_CANDIDATES)
+    if binary:
+        proc: asyncio.subprocess.Process | None = None
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                binary,
+                "edit",
+                raw_uuid,
+                "--incomplete",
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            await asyncio.wait_for(proc.communicate(), timeout=timeout)
+            if proc.returncode == 0:
+                return True
+        except asyncio.TimeoutError:
+            if proc is not None and proc.returncode is None:
+                proc.kill()
+                try:
+                    await proc.wait()
+                except Exception:
+                    pass
+        except OSError:
+            pass
+
+    # 2. Fallback to AppleScript via osascript
+    osascript_bin = "/usr/bin/osascript"
+    if not os.path.isfile(osascript_bin):
+        return False
+    proc2: asyncio.subprocess.Process | None = None
+    try:
+        proc2 = await asyncio.create_subprocess_exec(
+            osascript_bin,
+            "-e",
+            "on run argv",
+            "-e",
+            "set targetId to item 1 of argv",
+            "-e",
+            'tell application "Reminders" to set completed of (first reminder whose id contains targetId) to false',
+            "-e",
+            "end run",
+            "--",
+            raw_uuid,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        await asyncio.wait_for(proc2.communicate(), timeout=timeout)
+        return proc2.returncode == 0
+    except asyncio.TimeoutError:
+        if proc2 is not None and proc2.returncode is None:
+            proc2.kill()
+            try:
+                await proc2.wait()
+            except Exception:
+                pass
+        return False
+    except OSError:
+        return False
+
+
+# ---------------------------------------------------------------------------
+# Killable child processes for reads that macOS TCC can block indefinitely
+# ---------------------------------------------------------------------------
+@dataclass(frozen=True)
+class KillableResult:
+    """Outcome of `run_killable_sync`.
+
+    `returncode` is None when the child could not be started or was killed on timeout;
+    `timed_out` is True only when the deadline expired and the process group was killed.
+    """
+
+    returncode: int | None
+    stdout: str
+    stderr: str
+    timed_out: bool
+
+
+def _kill_process_group(proc: subprocess.Popen) -> None:
+    """SIGKILL the child's whole process group (it was started with `start_new_session=True`)."""
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError, OSError):
+        try:
+            proc.kill()
+        except OSError:
+            pass
+
+
+def run_killable_sync(
+    cmd: list[str],
+    *,
+    timeout: float,
+    input_text: str | None = None,
+    reap_grace: float = 1.0,
+) -> KillableResult:
+    """Run `cmd` in its own session with a hard deadline and never block past it.
+
+    `subprocess.run(timeout=...)` can hang in `communicate()` when grandchildren keep the
+    pipes open, and a thread blocked in `open()` on a TCC-protected path cannot be cancelled.
+    This helper starts the child with `start_new_session=True`, and on timeout SIGKILLs the
+    whole process group, waits at most `reap_grace` seconds to reap it, then abandons it.
+    """
+    try:
+        proc = subprocess.Popen(
+            cmd,
+            stdin=subprocess.PIPE if input_text is not None else subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            start_new_session=True,
+        )
+    except (OSError, ValueError) as exc:
+        return KillableResult(None, "", type(exc).__name__, False)
+    try:
+        stdout, stderr = proc.communicate(input_text, timeout=max(0.01, float(timeout)))
+        return KillableResult(proc.returncode, stdout or "", stderr or "", False)
+    except subprocess.TimeoutExpired:
+        _kill_process_group(proc)
+        try:
+            proc.communicate(timeout=max(0.01, float(reap_grace)))
+        except (subprocess.TimeoutExpired, OSError, ValueError):
+            for stream in (proc.stdin, proc.stdout, proc.stderr):
+                try:
+                    if stream is not None:
+                        stream.close()
+                except OSError:
+                    pass
+        return KillableResult(None, "", "", True)
+    except (OSError, ValueError) as exc:
+        _kill_process_group(proc)
+        return KillableResult(None, "", type(exc).__name__, False)
+
+
+_CALENDAR_CHILD_SCRIPT = r'''
+import json, os, sqlite3, sys
+from contextlib import closing
+from urllib.parse import quote
+req = json.loads(sys.stdin.read())
+path = req["path"]
+if not os.path.exists(path):
+    print(json.dumps({"error": "missing"}))
+    raise SystemExit(0)
+uri = "file:" + quote(os.path.realpath(path), safe="/") + "?mode=ro"
+rows = []
+try:
+    with closing(sqlite3.connect(uri, uri=True, timeout=1.0)) as conn:
+        for q in req["queries"]:
+            try:
+                rows.extend(list(r) for r in conn.execute(q["sql"], q["params"]).fetchall())
+            except sqlite3.Error:
+                if not q.get("optional"):
+                    raise
+except (sqlite3.Error, OSError) as exc:
+    print(json.dumps({"error": "sqlite:" + type(exc).__name__}))
+    raise SystemExit(0)
+print(json.dumps({"rows": rows}, default=str))
+'''
+
+
+def _query_calendar_rows_in_child(
+    db_path: Path,
+    queries: list[dict[str, Any]],
+    *,
+    timeout: float,
+) -> tuple[list[list[Any]] | None, str | None]:
+    """Run read-only Calendar.sqlitedb queries in a short-lived child with a hard deadline.
+
+    Opening `~/Library/Group Containers/group.com.apple.calendar/...` can block forever in
+    `open()` while macOS waits for a kTCCServiceSystemPolicyAppData consent answer, so the
+    open happens in a killable child instead of the caller's thread. Returns `(rows, None)`
+    or `(None, reason)` where reason is `missing`, `timeout`, `sqlite:<Error>` or `child:<why>`.
+    """
+    request = json.dumps({"path": str(db_path), "queries": queries})
+    result = run_killable_sync(
+        [sys.executable, "-I", "-S", "-c", _CALENDAR_CHILD_SCRIPT],
+        timeout=timeout,
+        input_text=request,
+    )
+    if result.timed_out:
+        return None, "timeout"
+    if result.returncode is None:
+        return None, f"child:{result.stderr or 'spawn'}"
+    if result.returncode != 0:
+        return None, f"child:exit{result.returncode}"
+    try:
+        parsed = json.loads((result.stdout or "").strip().splitlines()[-1])
+    except (IndexError, json.JSONDecodeError):
+        return None, "child:invalid"
+    if not isinstance(parsed, dict):
+        return None, "child:invalid"
+    if parsed.get("error"):
+        return None, str(parsed["error"])
+    rows = parsed.get("rows")
+    if not isinstance(rows, list):
+        return None, "child:invalid"
+    return [row for row in rows if isinstance(row, list) and len(row) in (7, 8)], None
+
+
+def _all_day_calendar_date(epoch: float, tz: dt.tzinfo | None) -> dt.date:
+    """Return the calendar day an all-day Calendar.sqlitedb timestamp stands for, in any zone.
+
+    `CalendarItem` keeps floating all-day starts at UTC midnight, while `OccurrenceCache`
+    keeps them at local midnight of the zone the cache was built in (21 Dec 18:30Z for
+    22 Dec at UTC+05:30). A timestamp that is local midnight in the reference zone or the
+    system zone resolves to that local day. Anything else resolves to the nearest UTC
+    midnight, which covers floating rows and caches built in any zone within 12 hours of UTC.
+    """
+    midnight = dt.time(0, 0)
+    for zone in (tz, None):
+        try:
+            local = dt.datetime.fromtimestamp(epoch, tz=zone) if zone else dt.datetime.fromtimestamp(epoch).astimezone()
+        except (OSError, OverflowError, ValueError):
+            continue
+        if local.time() == midnight:
+            return local.date()
+    nearest_midnight = round(epoch / 86400.0) * 86400.0
+    return dt.datetime.fromtimestamp(nearest_midnight, tz=dt.timezone.utc).date()
+
+
 # ---------------------------------------------------------------------------
 # Collector 7b: Personal Calendar via read-only Calendar.sqlitedb + cache fallback
 # ---------------------------------------------------------------------------
@@ -2914,11 +3173,18 @@ def read_personal_calendar_events_sync(
     now_dt: dt.datetime,
     *,
     days_ahead: int = 3,
+    timeout: float | None = None,
 ) -> tuple[list[dict[str, Any]] | None, str | None]:
-    """Read raw personal calendar events from Calendar.sqlitedb (returns `(events, None)` or `(None, reason)`)."""
-    if not db_path.is_file():
-        return None, "missing"
+    """Read raw personal calendar events from Calendar.sqlitedb (returns `(events, None)` or `(None, reason)`).
 
+    The database is opened in a killable child process bounded by `timeout` seconds
+    (default `config.PERSONAL_CALENDAR_READ_TIMEOUT`), so a pending TCC/AppData consent
+    prompt yields `(None, "timeout")` instead of blocking the caller forever.
+
+    All-day dates come from `_all_day_calendar_date`. `OccurrenceCache` rows are dated by
+    their covered `day`, so a multi-day all-day event appears once per covered day.
+    """
+    deadline = config.PERSONAL_CALENDAR_READ_TIMEOUT if timeout is None else float(timeout)
     tz = now_dt.tzinfo or _local_now().tzinfo
     today = now_dt.date()
     ceil_date = today + dt.timedelta(days=max(1, int(days_ahead)))
@@ -2929,20 +3195,13 @@ def read_personal_calendar_events_sync(
         today_start + dt.timedelta(days=max(1, int(days_ahead)) + 1, hours=12)
     ).timestamp() - _APPLE_EPOCH_OFFSET
 
-    try:
-        resolved = db_path.resolve()
-    except OSError:
-        resolved = db_path
-    uri = f"file:{quote(str(resolved), safe='/')}?mode=ro"
-
     placeholders = ",".join("?" for _ in PERSONAL_CALENDAR_TITLES)
-    raw_rows: list[tuple[Any, ...]] = []
-    try:
-        with closing(sqlite3.connect(uri, uri=True, timeout=1.0)) as conn:
-            direct_rows = conn.execute(
-                f"""
+    params = [*PERSONAL_CALENDAR_TITLES, window_start_apple, window_end_apple]
+    queries = [
+        {
+            "sql": f"""
                 SELECT ci.UUID, ci.summary, ci.description, ci.start_date, ci.end_date,
-                       ci.all_day, c.title
+                       ci.all_day, c.title, NULL
                 FROM CalendarItem ci
                 JOIN Calendar c ON c.ROWID = ci.calendar_id
                 WHERE c.title IN ({placeholders})
@@ -2952,37 +3211,37 @@ def read_personal_calendar_events_sync(
                   AND COALESCE(ci.status, 0) != 3
                 ORDER BY ci.start_date ASC
                 """,
-                (*PERSONAL_CALENDAR_TITLES, window_start_apple, window_end_apple),
-            ).fetchall()
-            raw_rows.extend(direct_rows)
-
-            # Also consult OccurrenceCache when available for recurring personal events
-            try:
-                occ_rows = conn.execute(
-                    f"""
-                    SELECT ci.UUID, ci.summary, ci.description, oc.occurrence_start_date,
-                           oc.occurrence_end_date, ci.all_day, c.title
-                    FROM OccurrenceCache oc
-                    JOIN CalendarItem ci ON ci.ROWID = oc.event_id
-                    JOIN Calendar c ON c.ROWID = oc.calendar_id
-                    WHERE c.title IN ({placeholders})
-                      AND oc.occurrence_start_date IS NOT NULL
-                      AND oc.occurrence_start_date >= ? AND oc.occurrence_start_date < ?
-                      AND COALESCE(ci.hidden, 0) = 0
-                      AND COALESCE(ci.status, 0) != 3
-                    ORDER BY oc.occurrence_start_date ASC
-                    """,
-                    (*PERSONAL_CALENDAR_TITLES, window_start_apple, window_end_apple),
-                ).fetchall()
-                raw_rows.extend(occ_rows)
-            except sqlite3.Error:
-                pass
-    except (sqlite3.Error, OSError) as exc:
-        return None, f"sqlite:{type(exc).__name__}"
+            "params": params,
+            "optional": False,
+        },
+        {
+            "sql": f"""
+                SELECT ci.UUID, ci.summary, ci.description, oc.occurrence_start_date,
+                       oc.occurrence_end_date, ci.all_day, c.title, oc.day
+                FROM OccurrenceCache oc
+                JOIN CalendarItem ci ON ci.ROWID = oc.event_id
+                JOIN Calendar c ON c.ROWID = oc.calendar_id
+                WHERE c.title IN ({placeholders})
+                  AND oc.occurrence_start_date IS NOT NULL
+                  AND COALESCE(oc.day, oc.occurrence_start_date) >= ?
+                  AND COALESCE(oc.day, oc.occurrence_start_date) < ?
+                  AND COALESCE(ci.hidden, 0) = 0
+                  AND COALESCE(ci.status, 0) != 3
+                ORDER BY oc.occurrence_start_date ASC
+                """,
+            "params": params,
+            "optional": True,
+        },
+    ]
+    raw_rows, query_err = _query_calendar_rows_in_child(db_path, queries, timeout=deadline)
+    if raw_rows is None:
+        return None, query_err or "error"
 
     events: list[dict[str, Any]] = []
     seen_keys: set[tuple[str, str]] = set()
-    for uuid_raw, summary_raw, desc_raw, start_raw, _end_raw, all_day_raw, cal_title_raw in raw_rows:
+    for row in raw_rows:
+        uuid_raw, summary_raw, desc_raw, start_raw, _end_raw, all_day_raw, cal_title_raw = row[:7]
+        day_raw = row[7] if len(row) > 7 else None
         summary = _clean_text(summary_raw, limit=110)
         if not summary:
             continue
@@ -2998,7 +3257,13 @@ def read_personal_calendar_events_sync(
             continue
         all_day = bool(all_day_raw)
         if all_day:
-            event_date = dt.datetime.fromtimestamp(start_epoch, tz=dt.timezone.utc).date()
+            date_epoch = start_epoch
+            if day_raw is not None:
+                try:
+                    date_epoch = float(day_raw) + _APPLE_EPOCH_OFFSET
+                except (TypeError, ValueError):
+                    date_epoch = start_epoch
+            event_date = _all_day_calendar_date(date_epoch, tz)
             event_dt = dt.datetime(event_date.year, event_date.month, event_date.day, 0, 0, tzinfo=tz)
         else:
             event_dt = dt.datetime.fromtimestamp(start_epoch, tz=tz)
@@ -3084,14 +3349,15 @@ def _build_personal_calendar_buckets(
                     event_dt = None
 
         if event_dt is None and isinstance(ev.get("startAt"), str):
-            parsed = _parse_iso(ev["startAt"])
+            parsed = _parse_iso(ev["startAt"], tz=tz)
             if parsed is not None:
-                event_dt = parsed.astimezone(tz)
+                event_dt = parsed
                 event_date = event_dt.date()
 
         if event_dt is None or event_date is None:
             continue
-        if event_date < today or event_date > ceil_date:
+        in_transit_grace = (not all_day) and (event_dt >= now_dt - dt.timedelta(hours=3))
+        if (event_date < today and not in_transit_grace) or event_date > ceil_date:
             continue
 
         uuid_raw = str(ev.get("uuid") or "").strip()
@@ -3101,10 +3367,16 @@ def _build_personal_calendar_buckets(
         seen_keys.add(dedup_key)
 
         agent_ready, prefill = _personal_prompt_meta(summary, notes=desc, source="Calendar")
-        item_id = f"cal:{_stable_content_hash(cal_title, summary, event_date.isoformat())}"
-        if event_date == today:
+        legacy_cal_id = f"cal:{_stable_content_hash(cal_title, summary, event_date.isoformat())}"
+        if uuid_raw:
+            item_id = f"cal:{_stable_content_hash(cal_title, uuid_raw, event_date.isoformat())}"
+            source_key: str | None = f"cal-uuid:{uuid_raw.lower()}:{event_date.isoformat()}"
+        else:
+            item_id = legacy_cal_id
+            source_key = None
+        if event_date <= today:
             age = "Today" if all_day else event_dt.strftime("%H:%M")
-            today_items.append({
+            row_dict: dict[str, Any] = {
                 "id": item_id,
                 "source": "Calendar",
                 "title": summary,
@@ -3118,9 +3390,14 @@ def _build_personal_calendar_buckets(
                 "sessionId": None,
                 "ts": event_dt.timestamp(),
                 "_dueDate": event_date.isoformat(),
-            })
+                "occurrenceDate": event_date.isoformat(),
+            }
+            if source_key:
+                row_dict["sourceKey"] = source_key
+                row_dict["_legacyId"] = legacy_cal_id
+            today_items.append(row_dict)
         else:
-            coming_up_items.append({
+            row_dict = {
                 "id": item_id,
                 "source": "Calendar",
                 "title": summary,
@@ -3134,7 +3411,12 @@ def _build_personal_calendar_buckets(
                 "sessionId": None,
                 "ts": event_dt.timestamp(),
                 "_dueDate": event_date.isoformat(),
-            })
+                "occurrenceDate": event_date.isoformat(),
+            }
+            if source_key:
+                row_dict["sourceKey"] = source_key
+                row_dict["_legacyId"] = legacy_cal_id
+            coming_up_items.append(row_dict)
 
     today_items.sort(key=lambda item: float(item.get("ts") or 0.0))
     coming_up_items.sort(key=lambda item: float(item.get("ts") or 0.0))
@@ -3162,8 +3444,15 @@ def _read_personal_calendar_sync(
     now_dt: dt.datetime,
     *,
     cache_path: Path | None = None,
+    timeout: float | None = None,
 ) -> dict[str, Any]:
-    live_events, live_err = read_personal_calendar_events_sync(db_path, now_dt, days_ahead=3)
+    """Build personal calendar buckets from the live DB (killable child read) or the personal-cache fallback."""
+    live_events, live_err = read_personal_calendar_events_sync(db_path, now_dt, days_ahead=3, timeout=timeout)
+    if live_err == "timeout":
+        log.warning(
+            "personal calendar read timed out; serving cached events (TCC/AppData approval pending?) path=%s",
+            db_path,
+        )
     if live_events is not None:
         today_items, coming_up_items = _build_personal_calendar_buckets(live_events, now_dt)
         if today_items or coming_up_items:
@@ -3212,10 +3501,18 @@ async def collect_personal_calendar(
     *,
     db_path: Path | None = None,
     cache_path: Path | None = None,
+    timeout: float | None = None,
 ) -> dict[str, Any]:
+    """Collect personal calendar buckets off the event loop; the DB read is bounded by `timeout` seconds."""
     target = db_path or config.PERSONAL_CALENDAR_DB
     resolved_cache = cache_path or config.PERSONAL_CACHE_PATH
-    return await asyncio.to_thread(_read_personal_calendar_sync, target, now_dt, cache_path=resolved_cache)
+    return await asyncio.to_thread(
+        _read_personal_calendar_sync,
+        target,
+        now_dt,
+        cache_path=resolved_cache,
+        timeout=timeout,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -3618,7 +3915,7 @@ def _read_personal_cache_sync(
             except (OSError, OverflowError, ValueError):
                 parsed_dt = None
         if parsed_dt is None and isinstance(row.get("date"), str):
-            parsed_dt = _parse_iso(row["date"])
+            parsed_dt = _parse_iso(row["date"], tz=tz)
         if parsed_dt is None:
             return now_epoch, "Today"
         if parsed_dt.date() == today:
@@ -3637,6 +3934,7 @@ def _read_personal_cache_sync(
         ts, age = _row_ts_and_age(row)
         deliveries.append({
             "id": f"deliv:{_stable_content_hash(account, tid or subject)}",
+            **({"sourceKey": f"gmail:{account}:{tid.lower()}"} if tid else {}),
             "source": "Delivery",
             "title": subject,
             "age": age,
@@ -3670,6 +3968,7 @@ def _read_personal_cache_sync(
             source_label = _mail_watch_source_label(row, bucket_key)
             mail_watch.append({
                 "id": item_id,
+                **({"sourceKey": f"gmail:{account}:{tid.lower()}"} if tid else {}),
                 "source": source_label,
                 "title": subject,
                 "age": age,
@@ -3904,13 +4203,17 @@ def _strip_snapshot_internal_fields(snapshot: dict[str, Any]) -> dict[str, Any]:
     next_scopes: dict[str, Any] = {}
     work = scopes.get("work")
     if isinstance(work, dict):
-        next_scopes["work"] = {
+        next_work = {
             **work,
             "followups": _strip_internal_fields([it for it in (work.get("followups") or []) if isinstance(it, dict)]),
             "commitments": _strip_internal_fields([it for it in (work.get("commitments") or []) if isinstance(it, dict)]),
             "slackActions": _strip_internal_fields([it for it in (work.get("slackActions") or []) if isinstance(it, dict)]),
+            "later": _strip_internal_fields([it for it in (work.get("later") or []) if isinstance(it, dict)]),
             "todo": _strip_internal_fields([it for it in (work.get("todo") or []) if isinstance(it, dict)]),
         }
+        if "comingUp" in work:
+            next_work["comingUp"] = _strip_internal_fields([it for it in (work.get("comingUp") or []) if isinstance(it, dict)])
+        next_scopes["work"] = next_work
     personal = scopes.get("personal")
     if isinstance(personal, dict):
         next_scopes["personal"] = {
@@ -3920,6 +4223,7 @@ def _strip_snapshot_internal_fields(snapshot: dict[str, Any]) -> dict[str, Any]:
             "comingUp": _strip_internal_fields([it for it in (personal.get("comingUp") or []) if isinstance(it, dict)]),
             "routines": _strip_internal_fields([it for it in (personal.get("routines") or []) if isinstance(it, dict)]),
             "mailWatch": _strip_internal_fields([it for it in (personal.get("mailWatch") or []) if isinstance(it, dict)]),
+            "later": _strip_internal_fields([it for it in (personal.get("later") or []) if isinstance(it, dict)]),
             "todo": _strip_internal_fields([it for it in (personal.get("todo") or []) if isinstance(it, dict)]),
         }
     return {**snapshot, "scopes": {**scopes, **next_scopes}}
@@ -4024,6 +4328,7 @@ def _is_commitment_completed(
     item: dict[str, Any],
     brief_entries: list[dict[str, Any]],
     closed_items: list[dict[str, Any]],
+    tz: dt.tzinfo | None = None,
 ) -> bool:
     """Zero-token check: suppress already-completed meeting/huddle commitments via the brief log & ledger."""
     item_id = str(item.get("id") or "")
@@ -4042,7 +4347,7 @@ def _is_commitment_completed(
     if item_id.startswith("rem:"):
         due_date = item.get("_dueDate")
         if due_date is None and isinstance(item.get("ts"), (int, float)):
-            due_date = dt.datetime.fromtimestamp(float(item["ts"])).astimezone().date()
+            due_date = dt.datetime.fromtimestamp(float(item["ts"]), tz=tz).date()
         # Reminders are managed directly by Apple Reminders completion status; only suppress if
         # due_date <= entry_date AND brief explicitly closed the exact Jira ticket or marked it complete.
         for entry in brief_entries:
@@ -4205,12 +4510,12 @@ def _merge_followups(
     return _strip_internal_fields(sliced, keep_legacy_id=True), sigs
 
 
-def _commitment_sort_key(item: dict[str, Any], today: dt.date) -> tuple[int, float]:
+def _commitment_sort_key(item: dict[str, Any], today: dt.date, tz: dt.tzinfo | None = None) -> tuple[int, float]:
     """Rank Due today -> Recent overdue (<=3d) -> Due within 48h -> This week -> Stale overdue (>3d) -> Transcript -> Timeline."""
     kind = str(item.get("timelineKind") or "timeline")
     ts = float(item.get("ts") or 0.0)
-    recent_overdue_floor = float(dt.datetime.combine(today - dt.timedelta(days=3), dt.time.min).timestamp())
-    soon_48h_ceil = float(dt.datetime.combine(today + dt.timedelta(days=2), dt.time(23, 59, 59)).timestamp())
+    recent_overdue_floor = float(dt.datetime.combine(today - dt.timedelta(days=3), dt.time.min, tzinfo=tz).timestamp())
+    soon_48h_ceil = float(dt.datetime.combine(today + dt.timedelta(days=2), dt.time(23, 59, 59), tzinfo=tz).timestamp())
     if kind == "today":
         return (0, ts)
     if kind == "overdue":
@@ -4239,8 +4544,9 @@ def _merge_commitments(
     closed_items: list[dict[str, Any]] | None = None,
     existing_sigs: list[dict[str, Any]] | None = None,
     limit: int | None = None,
+    tz: dt.tzinfo | None = None,
 ) -> list[dict[str, Any]]:
-    ref_today = today or _local_now().date()
+    ref_today = today or _local_now().astimezone(tz).date()
     entries = brief_entries or []
     closed = closed_items or []
     candidates: list[dict[str, Any]] = []
@@ -4248,12 +4554,12 @@ def _merge_commitments(
         title = item.get("title") or ""
         if not title or is_pr_review_item(title):
             continue
-        if _is_commitment_completed(item, entries, closed):
+        if _is_commitment_completed(item, entries, closed, tz=tz):
             continue
         candidates.append(item)
 
     merged, _ = _dedup_items(candidates, is_followup=False, existing_sigs=existing_sigs)
-    merged.sort(key=lambda r: _commitment_sort_key(r, ref_today))
+    merged.sort(key=lambda r: _commitment_sort_key(r, ref_today, tz=tz))
     sliced = merged[:limit] if limit is not None else merged
     return _strip_internal_fields(sliced, keep_legacy_id=True)
 
@@ -4451,6 +4757,7 @@ def _dedup_personal_by_date_and_title(
     additions: list[dict[str, Any]],
     *,
     require_same_day: bool = True,
+    tz: dt.tzinfo | None = None,
 ) -> list[dict[str, Any]]:
     """Append items from `additions` that are not near-duplicates of `primary` (or earlier additions)."""
     accepted = list(primary)
@@ -4462,7 +4769,7 @@ def _dedup_personal_by_date_and_title(
         if (cid and cid in seen_ids) or (csid and csid in seen_sessions):
             continue
         if any(
-            _personal_items_near_duplicate(existing, cand, require_same_day=require_same_day)
+            _personal_items_near_duplicate(existing, cand, require_same_day=require_same_day, tz=tz)
             for existing in accepted
         ):
             continue
@@ -4515,12 +4822,13 @@ def _apply_freshness_rules(results: dict[str, dict[str, Any]], now_dt: dt.dateti
                 tickets=tickets,
                 tokenize=_extract_tokens,
                 normalize_person=normalize_person,
+                tz=now_dt.tzinfo,
             )
             if verdict:
                 _record("followups", item, verdict)
                 continue
             baseline_day = (
-                dt.datetime.fromtimestamp(float(baseline)).date()
+                dt.datetime.fromtimestamp(float(baseline), tz=now_dt.tzinfo).date()
                 if isinstance(baseline, (int, float))
                 else None
             )
@@ -4626,6 +4934,7 @@ async def collect_snapshot(
                 current,
                 db_path=personal_calendar_db,
                 cache_path=personal_cache_path,
+                timeout=min(config.PERSONAL_CALENDAR_READ_TIMEOUT, per_source_timeout),
             ),
         ),
         _guard("personalProjects", collect_personal_projects(current, projects_dir=personal_projects_dir)),
@@ -4684,6 +4993,7 @@ async def collect_snapshot(
         brief_entries=brief_recent,
         closed_items=ledger_closed,
         existing_sigs=work_sigs,
+        tz=current.tzinfo,
     )
     # Personal V6 scope: Overdue + Needs me + Coming up (72h) + Routines + Mail watch + Active project
     # 1. Overdue reminders
@@ -4706,8 +5016,8 @@ async def collect_snapshot(
     ]
 
     # Deduplicate same-day calendar/project items against reminders (preferring reminders so `✓` completes them)
-    today_merged = _dedup_personal_by_date_and_title(personal_rem_today, personal_cal_today, require_same_day=True)
-    today_merged = _dedup_personal_by_date_and_title(today_merged, personal_proj_today, require_same_day=True)
+    today_merged = _dedup_personal_by_date_and_title(personal_rem_today, personal_cal_today, require_same_day=True, tz=current.tzinfo)
+    today_merged = _dedup_personal_by_date_and_title(today_merged, personal_proj_today, require_same_day=True, tz=current.tzinfo)
     today_merged = _dedup_personal_by_date_and_title(
         [*personal_decisions, *personal_deliveries, *today_merged],
         personal_other_today,
@@ -4722,8 +5032,8 @@ async def collect_snapshot(
     coming_up_rem = results["reminders"].get("personalComingUp", [])
     coming_up_cal = results["personalCalendar"].get("comingUp", [])
     coming_up_proj = results["personalProjects"].get("comingUp", [])
-    coming_up_merged = _dedup_personal_by_date_and_title(coming_up_rem, coming_up_cal, require_same_day=True)
-    coming_up_merged = _dedup_personal_by_date_and_title(coming_up_merged, coming_up_proj, require_same_day=True)
+    coming_up_merged = _dedup_personal_by_date_and_title(coming_up_rem, coming_up_cal, require_same_day=True, tz=current.tzinfo)
+    coming_up_merged = _dedup_personal_by_date_and_title(coming_up_merged, coming_up_proj, require_same_day=True, tz=current.tzinfo)
     coming_up_merged.sort(key=lambda item: float(item.get("ts") or 0.0))
 
     # 4. Daily routines (quiet fold)
@@ -4743,11 +5053,11 @@ async def collect_snapshot(
         )
     ]
 
-    personal_overdue = _strip_internal_fields(personal_overdue_deduped)
-    personal_needs_me = _strip_internal_fields(personal_needs_me_deduped)
-    personal_coming_up = _strip_internal_fields(coming_up_merged)
-    personal_routines = _strip_internal_fields(personal_routines_raw)
-    personal_mail_watch = _strip_internal_fields(personal_mail_watch_deduped)
+    personal_overdue = _strip_internal_fields(personal_overdue_deduped, keep_legacy_id=True)
+    personal_needs_me = _strip_internal_fields(personal_needs_me_deduped, keep_legacy_id=True)
+    personal_coming_up = _strip_internal_fields(coming_up_merged, keep_legacy_id=True)
+    personal_routines = _strip_internal_fields(personal_routines_raw, keep_legacy_id=True)
+    personal_mail_watch = _strip_internal_fields(personal_mail_watch_deduped, keep_legacy_id=True)
     personal_active_project = results["personalProjects"].get("activeProject")
 
     # Time-horizon honesty (Work): separate distant (> 7 days out) follow-ups & commitments into work.later
@@ -4756,12 +5066,12 @@ async def collect_snapshot(
     work_commitments_near: list[dict[str, Any]] = []
     work_later: list[dict[str, Any]] = []
     for fu in work_followups:
-        if _is_distant_work_item(fu, today_date, is_followup=True):
+        if _is_distant_work_item(fu, today_date, is_followup=True, tz=current.tzinfo):
             work_later.append({**fu, "bucketKind": "followup"})
         else:
             work_followups_near.append(fu)
     for cm in work_commitments:
-        if _is_distant_work_item(cm, today_date, is_followup=False):
+        if _is_distant_work_item(cm, today_date, is_followup=False, tz=current.tzinfo):
             work_later.append({**cm, "bucketKind": "commitment"})
         else:
             work_commitments_near.append(cm)
@@ -4782,9 +5092,9 @@ async def collect_snapshot(
     suppressed_work: list[dict[str, Any]] = []
     suppressed_personal: list[dict[str, Any]] = []
     vetted_day = None
-    vetted_at = _parse_iso((vetting_data or {}).get("vettedAt")) if isinstance(vetting_data, dict) else None
+    vetted_at = _parse_iso((vetting_data or {}).get("vettedAt"), tz=current.tzinfo) if isinstance(vetting_data, dict) else None
     if vetted_at is not None:
-        vetted_day = vetted_at.astimezone().date()
+        vetted_day = vetted_at.date()
     active_project_title = (
         str(personal_active_project.get("title") or "")
         if isinstance(personal_active_project, dict)
@@ -4941,6 +5251,7 @@ async def collect_snapshot(
             "url": None,
             "sessionId": cm.get("sessionId"),
             "ts": cm.get("ts"),
+            **{key: cm[key] for key in ("recurring", "occurrenceDate") if key in cm},
         }
         for cm in work_commitments[:4]
     ]
@@ -5033,16 +5344,77 @@ async def collect_snapshot(
 collect_home_snapshot = collect_snapshot
 
 
+class DismissedStoreError(RuntimeError):
+    """Raised when home-dismissed.json exists on disk but cannot be safely read."""
+
+
+@contextlib.contextmanager
+def _locked_file(path: Path):
+    """Cross-process exclusive advisory lock matching journal_write.py."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lock_path = path.parent / f".{path.name}.lock"
+    fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        os.close(fd)
+
+
 def _write_snapshot_atomic_sync(path: Path, payload: dict[str, Any]) -> int | None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(f"{path.suffix}.tmp.{os.getpid()}")
-    tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    os.chmod(tmp, 0o600)
-    tmp.replace(path)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
+    tmp = Path(tmp_name)
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        with contextlib.suppress(FileNotFoundError):
+            tmp.unlink()
+        raise
+    with contextlib.suppress(OSError):
+        os.chmod(path, 0o600)
+    with contextlib.suppress(OSError):
+        dir_fd = os.open(path.parent, os.O_RDONLY)
+        try:
+            os.fsync(dir_fd)
+        finally:
+            os.close(dir_fd)
     try:
         return path.stat().st_mtime_ns
     except OSError:
         return None
+
+
+def _write_snapshot_if_newer_sync(
+    path: Path,
+    payload: dict[str, Any],
+) -> tuple[bool, int | None, dict[str, Any]]:
+    """Atomically write snapshot only if its generatedAtEpoch is not older than disk."""
+    new_epoch = float(payload.get("generatedAtEpoch") or 0.0)
+    with _locked_file(path):
+        if path.is_file():
+            try:
+                existing = json.loads(path.read_text(encoding="utf-8"))
+                if (
+                    isinstance(existing, dict)
+                    and isinstance(existing.get("scopes"), dict)
+                    and float(existing.get("generatedAtEpoch") or 0.0) > new_epoch > 0.0
+                ):
+                    try:
+                        mtime_ns = path.stat().st_mtime_ns
+                    except OSError:
+                        mtime_ns = None
+                    return False, mtime_ns, existing
+            except (OSError, json.JSONDecodeError, TypeError, ValueError):
+                pass
+        mtime_ns = _write_snapshot_atomic_sync(path, payload)
+        return True, mtime_ns, payload
 
 
 def _read_snapshot_sync(path: Path, cached_mtime_ns: int | None) -> tuple[str, int | None, dict[str, Any] | None]:
@@ -5064,29 +5436,195 @@ def _read_snapshot_sync(path: Path, cached_mtime_ns: int | None) -> tuple[str, i
     return "loaded", st.st_mtime_ns, data
 
 
-def _read_dismissed_sync(path: Path) -> dict[str, dict[str, Any]]:
-    """Read local dismissed item map keyed by item id."""
+def _prune_cleared_legs(
+    cleared_legs: dict[str, dict[str, Any]],
+    *,
+    today: dt.date | None = None,
+    now_epoch: float | None = None,
+) -> bool:
+    """Drop travel-leg clearances older than 2 days past their eventDate (or >7 days old)."""
+    ref_today = today or _local_now().date()
+    ref_epoch = now_epoch if now_epoch is not None else _local_now().timestamp()
+    removed_any = False
+    for leg_id in list(cleared_legs.keys()):
+        meta = cleared_legs.get(leg_id)
+        if not isinstance(meta, dict):
+            cleared_legs.pop(leg_id, None)
+            removed_any = True
+            continue
+        raw_ev_date = str(meta.get("eventDate") or "").strip()[:10]
+        if raw_ev_date:
+            try:
+                ev_date = dt.date.fromisoformat(raw_ev_date)
+                if ev_date < ref_today - dt.timedelta(days=2):
+                    cleared_legs.pop(leg_id, None)
+                    removed_any = True
+                    continue
+            except ValueError:
+                pass
+        cleared_epoch = meta.get("clearedAtEpoch")
+        if isinstance(cleared_epoch, (int, float)) and (ref_epoch - float(cleared_epoch)) > 7 * 86400:
+            cleared_legs.pop(leg_id, None)
+            removed_any = True
+    return removed_any
+
+
+def _read_dismissed_state_sync(
+    path: Path,
+    *,
+    strict: bool = False,
+) -> tuple[int, dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
+    """Read (revision, items, cleared_legs) from home-dismissed.json."""
     if not path.is_file():
-        return {}
+        return 0, {}, {}
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return {}
+    except (OSError, json.JSONDecodeError) as exc:
+        if strict:
+            raise DismissedStoreError(f"cannot read dismissed store {path}: {exc}") from exc
+        log.warning("failed to read dismissed store path=%s err=%s", path, exc)
+        return 0, {}, {}
     if not isinstance(data, dict):
-        return {}
-    items = data.get("items")
-    if not isinstance(items, dict):
-        return {}
-    return {
+        if strict:
+            raise DismissedStoreError(f"invalid dismissed store shape at {path}")
+        return 0, {}, {}
+    raw_items = data.get("items")
+    if raw_items is None:
+        raw_items = {}
+    if not isinstance(raw_items, dict):
+        if strict:
+            raise DismissedStoreError(f"invalid dismissed items map at {path}")
+        return 0, {}, {}
+    items = {
         str(k): v
-        for k, v in items.items()
+        for k, v in raw_items.items()
         if isinstance(k, str) and k.strip() and isinstance(v, dict)
     }
+    raw_legs = data.get("clearedLegs")
+    cleared_legs = (
+        {
+            str(k): v
+            for k, v in raw_legs.items()
+            if isinstance(k, str) and k.strip() and isinstance(v, dict)
+        }
+        if isinstance(raw_legs, dict)
+        else {}
+    )
+    raw_rev = data.get("revision")
+    revision = int(raw_rev) if isinstance(raw_rev, int) and not isinstance(raw_rev, bool) and raw_rev >= 0 else 0
+    return revision, items, cleared_legs
 
 
-def _write_dismissed_atomic_sync(path: Path, items: dict[str, dict[str, Any]]) -> None:
-    payload = {"version": DISMISSED_VERSION, "items": items}
+def _read_dismissed_sync(path: Path) -> dict[str, dict[str, Any]]:
+    """Read local dismissed item map keyed by item id."""
+    _, items, _ = _read_dismissed_state_sync(path, strict=False)
+    return items
+
+
+def _write_dismissed_state_atomic_sync(
+    path: Path,
+    items: dict[str, dict[str, Any]],
+    *,
+    revision: int = 0,
+    cleared_legs: dict[str, dict[str, Any]] | None = None,
+) -> None:
+    payload: dict[str, Any] = {
+        "version": DISMISSED_VERSION,
+        "revision": max(0, int(revision)),
+        "items": items,
+    }
+    if cleared_legs:
+        payload["clearedLegs"] = cleared_legs
     _write_snapshot_atomic_sync(path, payload)
+
+
+def _mutate_dismissed_sync(
+    path: Path,
+    mutator: Callable[[dict[str, dict[str, Any]], dict[str, dict[str, Any]]], bool],
+) -> tuple[int, dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
+    """Cross-process locked read-modify-write for home-dismissed.json."""
+    with _locked_file(path):
+        revision, items, cleared_legs = _read_dismissed_state_sync(path, strict=True)
+        pruned = _prune_cleared_legs(cleared_legs)
+        changed = bool(mutator(items, cleared_legs))
+        if changed or pruned:
+            revision += 1
+            _write_dismissed_state_atomic_sync(
+                path,
+                items,
+                revision=revision,
+                cleared_legs=cleared_legs,
+            )
+        return revision, items, cleared_legs
+
+
+def _canonical_dismiss_fingerprint(scope: str, item: dict[str, Any]) -> str:
+    """Bucket-and-day-independent fingerprint surviving Today->16 Dec and bucket rollovers."""
+    norm_scope = str(scope or "").strip().lower()
+    primary = _norm_stable_part(item.get("summary") or item.get("title") or "")
+    person = _norm_stable_part(item.get("person") or "")
+    source = _norm_stable_part(item.get("source") or "")
+    if not primary:
+        return ""
+    canonical = json.dumps([norm_scope, primary, person, source], separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
+
+
+def _extract_source_keys(item: dict[str, Any]) -> list[str]:
+    """Extract canonical upstream source keys that survive title rewrites or bucket changes."""
+    keys: list[str] = []
+
+    def _add(val: str) -> None:
+        cleaned = val.strip().lower()
+        if cleaned and cleaned not in keys:
+            keys.append(cleaned)
+
+    explicit = item.get("sourceKey")
+    if isinstance(explicit, str) and explicit.strip():
+        _add(explicit)
+
+    item_id = str(item.get("id") or "").strip()
+    if item_id.startswith(("due:", "rem:")):
+        raw_uuid = item_id.split(":", 1)[1].strip()
+        if _REMINDER_UUID_RE.match(raw_uuid):
+            _add(f"reminder-uuid:{raw_uuid}")
+    elif item_id.startswith(("slack-todo:", "slack-dm:", "slack-mention:")):
+        parts = item_id.split(":")
+        if len(parts) >= 3 and parts[1] and parts[2]:
+            ts_digits = re.sub(r"[^0-9]", "", parts[2])
+            if parts[1][0].upper() in ("C", "D", "G", "W") and len(ts_digits) >= 10:
+                _add(f"slack-msg:{parts[1].upper()}:{ts_digits[:16]}")
+    elif item_id.startswith(("hex-you:", "hex-oth:")):
+        parts = item_id.split(":")
+        if len(parts) >= 3 and parts[1] and parts[2]:
+            _add(f"hex-report:{parts[1]}:{parts[2]}")
+
+    url = str(item.get("url") or "").strip()
+    for candidate_text in (url, str(item.get("title") or ""), str(item.get("summary") or "")):
+        if not candidate_text:
+            continue
+        m_slack = _SLACK_ARCHIVE_URL_RE.search(candidate_text)
+        if m_slack:
+            _add(f"slack-msg:{m_slack.group(1).upper()}:{m_slack.group(2)[:16]}")
+
+    return keys
+
+
+def _entry_dismissed_date(meta: dict[str, Any], tz: dt.tzinfo | None = None) -> str:
+    explicit = str(meta.get("dismissedDate") or "").strip()[:10]
+    if len(explicit) == 10 and explicit[4] == "-" and explicit[7] == "-":
+        return explicit
+    raw_iso = str(meta.get("dismissedAt") or "").strip()
+    parsed = _parse_iso(raw_iso, tz=tz)
+    if parsed is not None:
+        return parsed.date().isoformat()
+    epoch = meta.get("dismissedAtEpoch")
+    if isinstance(epoch, (int, float)) and epoch > 0:
+        try:
+            return dt.datetime.fromtimestamp(float(epoch), tz=tz).date().isoformat()
+        except (OSError, OverflowError, ValueError):
+            pass
+    return ""
 
 
 def _find_item_in_snapshot(
@@ -5102,7 +5640,7 @@ def _find_item_in_snapshot(
 
     work = scopes.get("work")
     if isinstance(work, dict):
-        for bucket in ("followups", "commitments", "slackActions", "later"):
+        for bucket in ("followups", "commitments", "slackActions", "comingUp", "later"):
             for it in work.get(bucket) or []:
                 if isinstance(it, dict) and str(it.get("id") or "") == item_id:
                     return ("work", bucket, it)
@@ -5132,29 +5670,214 @@ def _find_item_in_snapshot(
     return None
 
 
+@dataclass
+class _DismissedMatcher:
+    dismissed_ids: set[str]
+    routine_ids_by_date: dict[str, set[str]]
+    bare_legacy_ids: set[str]
+    dismissed_fps: set[str]
+    canonical_fps_by_scope: dict[str, set[str]]
+    source_keys_by_scope: dict[str, set[str]]
+    session_watermarks: dict[tuple[str, str], float]
+    scoped_title_person: dict[str, set[tuple[str, str]]]
+    unscoped_title_person: set[tuple[str, str]]
+    scoped_titles_only: dict[str, set[str]]
+    unscoped_titles_only: set[str]
+    today_iso: str
+    all_ids: set[str] = field(default_factory=set)
+    occurrence_ids: set[str] = field(default_factory=set)
+    occurrence_matchers: dict[str, "_DismissedMatcher"] = field(default_factory=dict)
+    cutoff_matchers: dict[str, "_DismissedMatcher"] = field(default_factory=dict)
+
+
+_OPEN_ENDED_CUTOFF = "9999-12-31"
+
+
+def _valid_iso_day(raw: Any) -> str:
+    """Return `raw` cut to `YYYY-MM-DD` when it parses as a calendar date, else an empty string."""
+    text = str(raw or "").strip()[:10]
+    try:
+        return dt.date.fromisoformat(text).isoformat() if len(text) == 10 else ""
+    except ValueError:
+        return ""
+
+
+def _item_occurrence_date(item: dict[str, Any]) -> str:
+    """Return the occurrence day a dismissal of `item` should be limited to, or an empty string.
+
+    Calendar events (`cal:` ids or `kind == "event"`) and recurring reminders
+    (`recurring is True`) carry a public `occurrenceDate`. Every other item is
+    occurrence-independent and keeps whole-item dismissal.
+    """
+    occurrence = _valid_iso_day(item.get("occurrenceDate"))
+    if not occurrence:
+        return ""
+    item_id = str(item.get("id") or "")
+    if item.get("recurring") is True or item_id.startswith("cal:") or item.get("kind") == "event":
+        return occurrence
+    return ""
+
+
+def _entry_occurrence_date(meta: dict[str, Any]) -> str:
+    """Return the occurrence day a stored dismissal applies to, or an empty string when unscoped.
+
+    New entries store `occurrenceDate` explicitly. Older calendar entries are recovered from
+    their dated `cal-uuid:<uuid>:<YYYY-MM-DD>` source key.
+    """
+    explicit = _valid_iso_day(meta.get("occurrenceDate"))
+    if explicit:
+        return explicit
+    raw_skeys = meta.get("sourceKeys")
+    candidates = list(raw_skeys) if isinstance(raw_skeys, list) else []
+    if isinstance(meta.get("sourceKey"), str):
+        candidates.append(meta["sourceKey"])
+    for sk in candidates:
+        parts = str(sk or "").strip().lower().split(":")
+        if len(parts) >= 3 and parts[0] == "cal-uuid" and parts[1]:
+            day = _valid_iso_day(parts[2])
+            if day:
+                return day
+    return ""
+
+
 def _build_dismissed_matcher(
     dismissed: dict[str, dict[str, Any]] | set[str],
-) -> tuple[set[str], set[str], set[str], set[tuple[str, str]], set[str]]:
-    """Build exact-id, bare-legacy-id, fingerprint, and conservative (title, person) match sets."""
+    *,
+    today_iso: str | None = None,
+    tz: dt.tzinfo | None = None,
+) -> _DismissedMatcher:
+    """Build exact-id, routine-day, canonical-fp, source-key, session, and scoped title match sets.
+
+    Entries scoped to one occurrence (see `_entry_occurrence_date`) go into per-day
+    `occurrence_matchers`, so dismissing a recurring reminder or a dated calendar event hides
+    only that occurrence. Unscoped entries also feed `cutoff_matchers`, keyed by the day they
+    were dismissed, so an older unscoped dismissal hides occurrences due up to that day only.
+    """
+    ref_today = today_iso or _local_now().astimezone(tz).date().isoformat()
     if isinstance(dismissed, set):
-        return set(dismissed), set(dismissed), set(), set(), set()
+        dismissed = {key: None for key in dismissed}
+    occurrence_groups: dict[str, dict[str, dict[str, Any]]] = {}
+    cutoff_groups: dict[str, dict[str, Any]] = {}
+    unscoped: dict[str, Any] = {}
+    for key, meta in dismissed.items():
+        if not isinstance(key, str) or not key.strip():
+            continue
+        is_routine = isinstance(meta, dict) and str(meta.get("bucket") or "").strip().lower() == "routines"
+        occurrence = _entry_occurrence_date(meta) if isinstance(meta, dict) and not is_routine else ""
+        if occurrence:
+            occurrence_groups.setdefault(occurrence, {})[key] = meta
+            continue
+        unscoped[key] = meta
+        if is_routine:
+            continue
+        cutoff = (_entry_dismissed_date(meta, tz=tz) if isinstance(meta, dict) else "") or _OPEN_ENDED_CUTOFF
+        cutoff_groups.setdefault(cutoff, {})[key] = meta
+    matcher = _build_unscoped_dismissed_matcher(unscoped, today_iso=ref_today, tz=tz)
+    matcher.all_ids = {key for key in dismissed if isinstance(key, str) and key.strip()}
+    matcher.occurrence_ids = {key for group in occurrence_groups.values() for key in group}
+    matcher.occurrence_matchers = {
+        day: _build_unscoped_dismissed_matcher(group, today_iso=ref_today, tz=tz)
+        for day, group in occurrence_groups.items()
+    }
+    matcher.cutoff_matchers = {
+        day: _build_unscoped_dismissed_matcher(group, today_iso=ref_today, tz=tz)
+        for day, group in cutoff_groups.items()
+    }
+    return matcher
+
+
+def _build_unscoped_dismissed_matcher(
+    dismissed: dict[str, Any] | set[str],
+    *,
+    today_iso: str,
+    tz: dt.tzinfo | None = None,
+) -> _DismissedMatcher:
+    """Build the flat match sets for `dismissed` without any occurrence scoping."""
+    ref_today = today_iso
+    if isinstance(dismissed, set):
+        return _DismissedMatcher(
+            dismissed_ids=set(dismissed),
+            routine_ids_by_date={},
+            bare_legacy_ids=set(dismissed),
+            dismissed_fps=set(),
+            canonical_fps_by_scope={},
+            source_keys_by_scope={},
+            session_watermarks={},
+            scoped_title_person={},
+            unscoped_title_person=set(),
+            scoped_titles_only={},
+            unscoped_titles_only=set(),
+            today_iso=ref_today,
+        )
 
     dismissed_ids: set[str] = set()
+    routine_ids_by_date: dict[str, set[str]] = {}
     bare_legacy_ids: set[str] = set()
     dismissed_fps: set[str] = set()
-    dismissed_title_person: set[tuple[str, str]] = set()
-    dismissed_titles_only: set[str] = set()
+    canonical_fps_by_scope: dict[str, set[str]] = {}
+    source_keys_by_scope: dict[str, set[str]] = {}
+    session_watermarks: dict[tuple[str, str], float] = {}
+    scoped_title_person: dict[str, set[tuple[str, str]]] = {}
+    unscoped_title_person: set[tuple[str, str]] = set()
+    scoped_titles_only: dict[str, set[str]] = {}
+    unscoped_titles_only: set[str] = set()
 
     for key, meta in dismissed.items():
         if not isinstance(key, str) or not key.strip():
             continue
-        dismissed_ids.add(key)
         if not isinstance(meta, dict):
+            dismissed_ids.add(key)
             bare_legacy_ids.add(key)
             continue
+
+        entry_scope = str(meta.get("scope") or "").strip().lower()
+        entry_bucket = str(meta.get("bucket") or "").strip().lower()
+        if entry_bucket == "routines":
+            entry_day = _entry_dismissed_date(meta, tz=tz)
+            if entry_day:
+                routine_ids_by_date.setdefault(entry_day, set()).add(key)
+            continue
+
+        dismissed_ids.add(key)
         fp = str(meta.get("fingerprint") or "").strip()
         if fp:
             dismissed_fps.add(fp)
+
+        cfp = str(meta.get("canonicalFingerprint") or "").strip()
+        if not cfp and entry_scope and meta.get("title"):
+            cfp = _canonical_dismiss_fingerprint(
+                entry_scope,
+                {"title": meta.get("title"), "person": meta.get("person"), "source": meta.get("source")},
+            )
+        if cfp:
+            canonical_fps_by_scope.setdefault(entry_scope or "*", set()).add(cfp)
+
+        raw_skeys = meta.get("sourceKeys")
+        skeys: list[str] = []
+        if isinstance(raw_skeys, list):
+            skeys.extend(str(s).strip().lower() for s in raw_skeys if isinstance(s, str) and s.strip())
+        elif isinstance(meta.get("sourceKey"), str) and meta["sourceKey"].strip():
+            skeys.append(meta["sourceKey"].strip().lower())
+        for inferred in _extract_source_keys({"id": key, "title": meta.get("title")}):
+            if inferred not in skeys:
+                skeys.append(inferred)
+        if skeys:
+            target_set = source_keys_by_scope.setdefault(entry_scope or "*", set())
+            target_set.update(skeys)
+
+        sid = str(meta.get("sessionId") or "").strip()
+        if not sid and key.startswith(("aside:", "followup:")):
+            sid = key.split(":", 1)[1].strip()
+        if sid:
+            raw_ts = meta.get("sessionTs")
+            if not isinstance(raw_ts, (int, float)) or raw_ts <= 0:
+                raw_ts = meta.get("dismissedAtEpoch") or 0.0
+            ts_val = float(raw_ts or 0.0)
+            wm_key = (entry_scope or "*", sid)
+            prev_ts = session_watermarks.get(wm_key, -1.0)
+            if ts_val > prev_ts:
+                session_watermarks[wm_key] = ts_val
+
         norm_title = _norm_stable_part(meta.get("title") or "")
         if norm_title:
             norm_person = _norm_stable_part(meta.get("person") or "")
@@ -5163,40 +5886,151 @@ def _build_dismissed_matcher(
                 if m_legacy:
                     norm_person = _norm_stable_part(m_legacy.group(1))
             if norm_person:
-                dismissed_title_person.add((norm_title, norm_person))
+                if entry_scope:
+                    scoped_title_person.setdefault(entry_scope, set()).add((norm_title, norm_person))
+                else:
+                    unscoped_title_person.add((norm_title, norm_person))
             elif len(norm_title) >= 8:
-                dismissed_titles_only.add(norm_title)
-        if not fp and not norm_title:
+                if entry_scope:
+                    scoped_titles_only.setdefault(entry_scope, set()).add(norm_title)
+                else:
+                    unscoped_titles_only.add(norm_title)
+        if not fp and not norm_title and not skeys and not sid:
             bare_legacy_ids.add(key)
 
-    return dismissed_ids, bare_legacy_ids, dismissed_fps, dismissed_title_person, dismissed_titles_only
+    return _DismissedMatcher(
+        dismissed_ids=dismissed_ids,
+        routine_ids_by_date=routine_ids_by_date,
+        bare_legacy_ids=bare_legacy_ids,
+        dismissed_fps=dismissed_fps,
+        canonical_fps_by_scope=canonical_fps_by_scope,
+        source_keys_by_scope=source_keys_by_scope,
+        session_watermarks=session_watermarks,
+        scoped_title_person=scoped_title_person,
+        unscoped_title_person=unscoped_title_person,
+        scoped_titles_only=scoped_titles_only,
+        unscoped_titles_only=unscoped_titles_only,
+        today_iso=ref_today,
+    )
+
+
+def _source_key_namespace(sk: str) -> str:
+    return sk.split(":", 1)[0].strip().lower() if ":" in sk else ""
+
+
+def _cal_uuid_prefix(sk: str) -> str:
+    """Return `cal-uuid:<uuid>` without trailing date so midnight flight delays stay matched."""
+    cleaned = sk.strip().lower()
+    if not cleaned.startswith("cal-uuid:"):
+        return ""
+    parts = cleaned.split(":")
+    return f"{parts[0]}:{parts[1]}" if len(parts) >= 2 and parts[1] else ""
 
 
 def _is_item_dismissed(
     scope: str,
     bucket: str,
     item: dict[str, Any],
-    matcher: tuple[set[str], set[str], set[str], set[tuple[str, str]], set[str]],
+    matcher: _DismissedMatcher,
 ) -> bool:
-    dismissed_ids, bare_legacy_ids, dismissed_fps, dismissed_title_person, dismissed_titles_only = matcher
+    """Return True if `item` in `scope`/`bucket` is hidden by a stored dismissal.
+
+    Daily routines stay dismissed only on the day they were checked off. Calendar events and
+    recurring reminders (see `_item_occurrence_date`) match only dismissals of the same
+    occurrence day, plus unscoped dismissals made on or after that day. Calendar ids already
+    embed the event day, so an exact calendar id always matches.
+    """
+    norm_bucket = str(bucket or "").strip().lower()
     item_id = str(item.get("id") or "")
-    if item_id and item_id in dismissed_ids:
+
+    if norm_bucket == "routines":
+        today_routines = matcher.routine_ids_by_date.get(matcher.today_iso)
+        if item_id and today_routines and item_id in today_routines:
+            return True
+        if item_id and item_id in matcher.dismissed_ids:
+            return True
+        return False
+
+    occurrence = _item_occurrence_date(item)
+    if not occurrence:
+        if item_id and item_id in matcher.occurrence_ids:
+            return True
+        return _matches_dismissal(scope, bucket, item, matcher)
+
+    if item_id.startswith("cal:"):
+        legacy_id = str(item.get("_legacyId") or "")
+        if item_id in matcher.all_ids or (legacy_id and legacy_id in matcher.all_ids):
+            return True
+    same_day = matcher.occurrence_matchers.get(occurrence)
+    if same_day is not None and _matches_dismissal(scope, bucket, item, same_day):
+        return True
+    return any(
+        cutoff >= occurrence and _matches_dismissal(scope, bucket, item, cutoff_matcher)
+        for cutoff, cutoff_matcher in matcher.cutoff_matchers.items()
+    )
+
+
+def _matches_dismissal(
+    scope: str,
+    bucket: str,
+    item: dict[str, Any],
+    matcher: _DismissedMatcher,
+) -> bool:
+    """Return True if `item` matches the flat id, source-key, fingerprint, session or title sets of `matcher`."""
+    norm_scope = str(scope or "").strip().lower()
+    item_id = str(item.get("id") or "")
+
+    if item_id and item_id in matcher.dismissed_ids:
         return True
     legacy_id = str(item.get("_legacyId") or "")
-    if legacy_id and legacy_id in bare_legacy_ids:
+    if legacy_id and legacy_id in matcher.bare_legacy_ids:
         return True
-    if dismissed_fps:
+    if legacy_id and legacy_id in matcher.dismissed_ids:
+        return True
+    skeys = _extract_source_keys(item)
+    if skeys:
+        scoped_keys = matcher.source_keys_by_scope.get(norm_scope, ())
+        any_keys = matcher.source_keys_by_scope.get("*", ())
+        for sk in skeys:
+            if sk in scoped_keys or sk in any_keys:
+                return True
+    # Avoid cross-suppressing two distinct upstream Gmail threads (distinct `gmail:` source keys)
+    # solely via fingerprint, canonical fingerprint, or title fallback.
+    has_distinct_gmail_key = any(sk.startswith("gmail:") for sk in skeys)
+    if not has_distinct_gmail_key and matcher.dismissed_fps:
         fp = home_vetting.item_fingerprint(scope, bucket, item)
-        if fp in dismissed_fps:
+        if fp in matcher.dismissed_fps:
             return True
-    if dismissed_title_person or dismissed_titles_only:
+    if not has_distinct_gmail_key:
+        cfp = _canonical_dismiss_fingerprint(scope, item)
+        if cfp:
+            if cfp in matcher.canonical_fps_by_scope.get(norm_scope, ()):
+                return True
+            if cfp in matcher.canonical_fps_by_scope.get("*", ()):
+                return True
+    sid = str(item.get("sessionId") or "").strip()
+    if sid and (item_id.startswith(("dec:", "aside:", "followup:")) or item.get("kind") in ("decision", "reply", "action")):
+        wm = matcher.session_watermarks.get((norm_scope, sid))
+        if wm is None:
+            wm = matcher.session_watermarks.get(("*", sid))
+        if wm is not None:
+            item_ts = float(item.get("ts") or 0.0)
+            if item_ts <= 0.0 or wm <= 0.0 or item_ts <= wm + 5.0:
+                return True
+    if not has_distinct_gmail_key:
         norm_title = _norm_stable_part(item.get("summary") or item.get("title") or "")
         if norm_title:
             norm_person = _norm_stable_part(item.get("person") or "")
-            if norm_person and (norm_title, norm_person) in dismissed_title_person:
-                return True
-            if not norm_person and len(norm_title) >= 8 and norm_title in dismissed_titles_only:
-                return True
+            if norm_person:
+                if (norm_title, norm_person) in matcher.scoped_title_person.get(norm_scope, ()):
+                    return True
+                if (norm_title, norm_person) in matcher.unscoped_title_person:
+                    return True
+            elif len(norm_title) >= 8:
+                if norm_title in matcher.scoped_titles_only.get(norm_scope, ()):
+                    return True
+                if norm_title in matcher.unscoped_titles_only:
+                    return True
     return False
 
 
@@ -5204,28 +6038,15 @@ def _migrate_legacy_dismissed_sync(
     snapshot: dict[str, Any],
     dismissed_path: Path,
 ) -> dict[str, dict[str, Any]]:
-    """Auto-migrate legacy positional dismissed keys matching `_legacyId` to stable id + fingerprint."""
-    items = _read_dismissed_sync(dismissed_path)
-    if not items:
-        return items
+    """Auto-migrate legacy positional dismissed keys matching `_legacyId` to stable id + fingerprint (cross-process locked)."""
     scopes = snapshot.get("scopes")
     if not isinstance(scopes, dict):
-        return items
-
-    bare_legacy_keys = {
-        k
-        for k, meta in items.items()
-        if isinstance(meta, dict)
-        and not str(meta.get("fingerprint") or "").strip()
-        and not str(meta.get("title") or "").strip()
-    }
-    if not bare_legacy_keys:
-        return items
+        return _read_dismissed_sync(dismissed_path)
 
     candidates: list[tuple[str, str, dict[str, Any]]] = []
     work = scopes.get("work")
     if isinstance(work, dict):
-        for bucket in ("followups", "commitments", "slackActions"):
+        for bucket in ("followups", "commitments", "slackActions", "comingUp", "later"):
             for it in work.get(bucket) or []:
                 if isinstance(it, dict) and it.get("_legacyId"):
                     candidates.append(("work", bucket, it))
@@ -5242,54 +6063,84 @@ def _migrate_legacy_dismissed_sync(
                 if isinstance(it, dict) and it.get("_legacyId"):
                     candidates.append(("personal", bucket, it))
 
-    changed = False
-    for scope_name, bucket_name, it in candidates:
-        legacy_id = str(it.get("_legacyId") or "")
-        new_id = str(it.get("id") or "")
-        if not legacy_id or not new_id or legacy_id not in bare_legacy_keys or legacy_id not in items:
-            continue
-        old_meta = items.pop(legacy_id)
-        fp = home_vetting.item_fingerprint(scope_name, bucket_name, it)
-        title = str(it.get("summary") or it.get("title") or "").strip()
-        person = str(it.get("person") or "").strip()
-        migrated: dict[str, Any] = {
-            "dismissedAt": old_meta.get("dismissedAt") or _local_now().isoformat(timespec="seconds"),
-            "dismissedAtEpoch": old_meta.get("dismissedAtEpoch") or round(_local_now().timestamp(), 3),
-            "fingerprint": fp,
-            "scope": scope_name,
-            "bucket": bucket_name,
-            "migratedFromLegacyId": legacy_id,
-        }
-        if title:
-            migrated["title"] = title
-        if person:
-            migrated["person"] = person
-        items[new_id] = migrated
-        bare_legacy_keys.discard(legacy_id)
-        changed = True
+    if not candidates:
+        return _read_dismissed_sync(dismissed_path)
 
-    if changed:
-        try:
-            _write_dismissed_atomic_sync(dismissed_path, items)
-        except OSError:
-            log.warning("failed to persist migrated legacy dismissed entries path=%s", dismissed_path)
-    return items
+    with _locked_file(dismissed_path):
+        revision, items, cleared_legs = _read_dismissed_state_sync(dismissed_path, strict=False)
+        if not items:
+            return items
+
+        bare_legacy_keys = {
+            k
+            for k, meta in items.items()
+            if isinstance(meta, dict)
+            and not str(meta.get("fingerprint") or "").strip()
+            and not str(meta.get("title") or "").strip()
+        }
+        if not bare_legacy_keys:
+            return items
+
+        changed = False
+        for scope_name, bucket_name, it in candidates:
+            legacy_id = str(it.get("_legacyId") or "")
+            new_id = str(it.get("id") or "")
+            if not legacy_id or not new_id or legacy_id not in bare_legacy_keys or legacy_id not in items:
+                continue
+            old_meta = items.pop(legacy_id)
+            fp = home_vetting.item_fingerprint(scope_name, bucket_name, it)
+            cfp = _canonical_dismiss_fingerprint(scope_name, it)
+            title = str(it.get("summary") or it.get("title") or "").strip()
+            person = str(it.get("person") or "").strip()
+            skeys = _extract_source_keys(it)
+            migrated: dict[str, Any] = {
+                "dismissedAt": old_meta.get("dismissedAt") or _local_now().isoformat(timespec="seconds"),
+                "dismissedAtEpoch": old_meta.get("dismissedAtEpoch") or round(_local_now().timestamp(), 3),
+                "fingerprint": fp,
+                "scope": scope_name,
+                "bucket": bucket_name,
+                "migratedFromLegacyId": legacy_id,
+            }
+            if cfp:
+                migrated["canonicalFingerprint"] = cfp
+            if title:
+                migrated["title"] = title
+            if person:
+                migrated["person"] = person
+            if skeys:
+                migrated["sourceKeys"] = skeys
+            items[new_id] = migrated
+            bare_legacy_keys.discard(legacy_id)
+            changed = True
+
+        if changed:
+            try:
+                _write_dismissed_state_atomic_sync(
+                    dismissed_path,
+                    items,
+                    revision=revision + 1,
+                    cleared_legs=cleared_legs,
+                )
+            except OSError:
+                log.warning("failed to persist migrated legacy dismissed entries path=%s", dismissed_path)
+        return items
 
 
 def _apply_dismissed(
     snapshot: dict[str, Any],
     dismissed: dict[str, dict[str, Any]] | set[str],
+    tz: dt.tzinfo | None = None,
 ) -> dict[str, Any]:
-    """Return a copy of snapshot with dismissed items removed (by id, fingerprint, or title+person) and counts recomputed."""
+    """Return a copy of snapshot with dismissed items removed and counts + slackMeta recomputed."""
     if not dismissed:
         return snapshot
     scopes = snapshot.get("scopes")
     if not isinstance(scopes, dict):
         return snapshot
 
-    matcher = _build_dismissed_matcher(dismissed)
-    dismissed_ids = matcher[0]
-    suppressed_work_ids: set[str] = set(dismissed_ids)
+    snap_date = str(snapshot.get("date") or "").strip()[:10] or _local_now().astimezone(tz).date().isoformat()
+    matcher = _build_dismissed_matcher(dismissed, today_iso=snap_date, tz=tz)
+    suppressed_work_ids: set[str] = set()
 
     next_scopes: dict[str, Any] = {}
     work = scopes.get("work")
@@ -5314,15 +6165,22 @@ def _apply_dismissed(
                 continue
             commitments.append(it)
 
+        raw_slack_actions = [it for it in (work.get("slackActions") or []) if isinstance(it, dict)]
         slack_actions: list[dict[str, Any]] = []
-        for it in work.get("slackActions") or []:
-            if not isinstance(it, dict):
-                continue
+        dismissed_slack_count = 0
+        for it in raw_slack_actions:
             if _is_item_dismissed("work", "slackActions", it, matcher):
+                dismissed_slack_count += 1
                 if it.get("id"):
                     suppressed_work_ids.add(str(it["id"]))
                 continue
             slack_actions.append(it)
+
+        work_coming_up = [
+            it
+            for it in (work.get("comingUp") or [])
+            if isinstance(it, dict) and not _is_item_dismissed("work", "comingUp", it, matcher)
+        ]
 
         work_later: list[dict[str, Any]] = []
         for it in work.get("later") or []:
@@ -5342,7 +6200,14 @@ def _apply_dismissed(
             and not _is_item_dismissed("work", "todo", it, matcher)
         ]
         one_on_ones = work.get("oneOnOnes") or []
-        next_scopes["work"] = {
+        next_slack_meta = work.get("slackMeta")
+        if isinstance(next_slack_meta, dict) and dismissed_slack_count > 0:
+            raw_open = int(next_slack_meta.get("openTodos") or 0)
+            adjusted_open = max(len(slack_actions), raw_open - dismissed_slack_count)
+            if len(raw_slack_actions) > 0 and len(slack_actions) == 0 and raw_open <= len(raw_slack_actions):
+                adjusted_open = 0
+            next_slack_meta = {**next_slack_meta, "openTodos": adjusted_open}
+        next_work: dict[str, Any] = {
             **work,
             "followups": followups,
             "commitments": commitments,
@@ -5351,6 +6216,11 @@ def _apply_dismissed(
             "todo": todo,
             "counts": _work_counts(followups, commitments, slack_actions, one_on_ones, work_later),
         }
+        if "comingUp" in work:
+            next_work["comingUp"] = work_coming_up
+        if next_slack_meta is not None:
+            next_work["slackMeta"] = next_slack_meta
+        next_scopes["work"] = next_work
 
     personal = scopes.get("personal")
     if isinstance(personal, dict):
@@ -5410,6 +6280,127 @@ def _apply_dismissed(
     return {**snapshot, "scopes": {**scopes, **next_scopes}}
 
 
+def _resolve_cleared_leg_ids(
+    snapshot: dict[str, Any] | None,
+    cleared_legs: dict[str, dict[str, Any]],
+) -> list[str]:
+    """Return active cleared leg IDs (matching exact sourceKey and Calendar UUID across renames/midnight delays)."""
+    if not cleared_legs:
+        return []
+    out: list[str] = []
+    seen: set[str] = set()
+    cleared_skeys: set[str] = set()
+    cleared_cal_uuids: set[str] = set()
+    for leg_id, meta in cleared_legs.items():
+        if leg_id not in seen:
+            seen.add(leg_id)
+            out.append(leg_id)
+        if isinstance(meta, dict):
+            sk = str(meta.get("sourceKey") or "").strip().lower()
+            if sk:
+                cleared_skeys.add(sk)
+                cal_prefix = _cal_uuid_prefix(sk)
+                if cal_prefix:
+                    cleared_cal_uuids.add(cal_prefix)
+    if (cleared_skeys or cleared_cal_uuids) and isinstance(snapshot, dict):
+        personal = (snapshot.get("scopes") or {}).get("personal")
+        if isinstance(personal, dict):
+            for bucket in ("comingUp", "needsMe", "overdue", "todo"):
+                for it in personal.get(bucket) or []:
+                    if not isinstance(it, dict):
+                        continue
+                    item_id = str(it.get("id") or "")
+                    if not item_id or item_id in seen:
+                        continue
+                    sk = str(it.get("sourceKey") or "").strip().lower()
+                    cal_prefix = _cal_uuid_prefix(sk) if sk else ""
+                    if (sk and sk in cleared_skeys) or (cal_prefix and cal_prefix in cleared_cal_uuids):
+                        seen.add(item_id)
+                        out.append(item_id)
+    return out
+
+
+_CLIENT_ITEM_BUCKETS: tuple[str, ...] = (
+    "followups", "commitments", "slackActions", "overdue", "needsMe",
+    "comingUp", "routines", "mailWatch", "later", "todo",
+)
+
+
+def _visible_occurrence_item_ids(snapshot: dict[str, Any] | None) -> set[str]:
+    """Return ids of occurrence-scoped items (see `_item_occurrence_date`) still shown in `snapshot`."""
+    visible: set[str] = set()
+    scopes = snapshot.get("scopes") if isinstance(snapshot, dict) else None
+    if not isinstance(scopes, dict):
+        return visible
+    for scope_data in scopes.values():
+        if not isinstance(scope_data, dict):
+            continue
+        for bucket in _CLIENT_ITEM_BUCKETS:
+            for it in scope_data.get(bucket) or []:
+                if isinstance(it, dict) and it.get("id") and _item_occurrence_date(it):
+                    visible.add(str(it["id"]))
+    return visible
+
+
+def _collect_client_dismissed_meta(
+    dismissed: dict[str, dict[str, Any]],
+    scope: str | None,
+    *,
+    today_iso: str,
+    redact_work: bool = False,
+    tz: dt.tzinfo | None = None,
+    visible_snapshot: dict[str, Any] | None = None,
+) -> tuple[list[str], list[dict[str, Any]]]:
+    """Return (dismissedIds, dismissedSessions) safe for client live-session suppression.
+
+    The client hides items by id. A recurring reminder keeps its id across occurrences, so
+    ids of occurrence-scoped items still shown in `visible_snapshot` (the server-filtered
+    snapshot) are left out, otherwise the client would hide the next occurrence again.
+    """
+    shown_occurrence_ids = _visible_occurrence_item_ids(visible_snapshot)
+    ids: list[str] = []
+    seen_ids: set[str] = set()
+    sessions_map: dict[tuple[str, str], float] = {}
+    for key, meta in dismissed.items():
+        if not isinstance(key, str) or not key.strip() or not isinstance(meta, dict):
+            continue
+        entry_scope = str(meta.get("scope") or "").strip().lower()
+        entry_bucket = str(meta.get("bucket") or "").strip().lower()
+        if entry_bucket == "routines" and _entry_dismissed_date(meta, tz=tz) != today_iso:
+            continue
+        if redact_work and (
+            entry_scope == "work"
+            or (
+                not entry_scope
+                and key.startswith(("ledger:", "ledger-todo:", "hex-", "rem:", "slack-", "slack:", "1on1:"))
+            )
+        ):
+            continue
+        if scope in VALID_SCOPES and entry_scope and entry_scope != scope:
+            continue
+        if key in shown_occurrence_ids:
+            continue
+        if key not in seen_ids:
+            seen_ids.add(key)
+            ids.append(key)
+        sid = str(meta.get("sessionId") or "").strip()
+        if not sid and key.startswith(("aside:", "followup:")):
+            sid = key.split(":", 1)[1].strip()
+        if sid:
+            raw_ts = meta.get("sessionTs")
+            if not isinstance(raw_ts, (int, float)) or raw_ts <= 0:
+                raw_ts = meta.get("dismissedAtEpoch") or 0.0
+            ts_val = float(raw_ts or 0.0)
+            s_key = (entry_scope or (scope or "*"), sid)
+            if ts_val > sessions_map.get(s_key, -1.0):
+                sessions_map[s_key] = ts_val
+    dismissed_sessions = [
+        {"sessionId": sid, "ts": ts_val, **({"scope": sc} if sc in VALID_SCOPES else {})}
+        for (sc, sid), ts_val in sessions_map.items()
+    ]
+    return ids, dismissed_sessions
+
+
 def _apply_display_caps(snapshot: dict[str, Any]) -> dict[str, Any]:
     """Apply display caps to work buckets after vetting/dismissal and keep counts consistent."""
     scopes = snapshot.get("scopes")
@@ -5439,13 +6430,56 @@ def _apply_display_caps(snapshot: dict[str, Any]) -> dict[str, Any]:
     return {**snapshot, "scopes": {**scopes, "work": next_work}}
 
 
-def format_response(snapshot: dict[str, Any], scope: str | None, *, stale: bool, refreshing: bool) -> dict[str, Any]:
+def format_response(
+    snapshot: dict[str, Any],
+    scope: str | None,
+    *,
+    stale: bool,
+    refreshing: bool,
+    dismiss_revision: int = 0,
+    dismissed_ids: list[str] | None = None,
+    dismissed_sessions: list[dict[str, Any]] | None = None,
+    cleared_leg_ids: list[str] | None = None,
+) -> dict[str, Any]:
     """Project a stored snapshot into the HTTP response shape (scoped or full)."""
     clean_snapshot = _apply_display_caps(_strip_snapshot_internal_fields(snapshot))
     # Local test override (a private file on this Mac, never a request parameter) moves the date
     # for the per-request parts only: the compass and Work away mode.
     now_dt = work_away.as_of_override() or _local_now()
     away = work_away.work_away(now_dt)
+    is_away_active = bool(away and away["state"] == "away")
+    redact_work = bool(is_away_active and scope in (None, "work"))
+
+    vetting_block = clean_snapshot.get("vetting") or {
+        "ok": False,
+        "model": "",
+        "vettedAt": "",
+        "suppressedWork": 0,
+        "suppressedPersonal": 0,
+        "suppressed": [],
+    }
+    freshness_block = clean_snapshot.get("freshness") or {"expiredWork": 0, "expired": [], "relabelled": []}
+    sources_block = dict(clean_snapshot.get("sources") or {})
+    if is_away_active:
+        vetting_block = {
+            **vetting_block,
+            "suppressedWork": 0,
+            "suppressed": [
+                s for s in (vetting_block.get("suppressed") or [])
+                if isinstance(s, dict) and s.get("scope") != "work"
+            ],
+        }
+        freshness_block = {"expiredWork": 0, "expired": [], "relabelled": []}
+        for work_source_key in (
+            "basalBrief",
+            "slackLedger",
+            "slackCache",
+            "hexReports",
+            "hexMeetings",
+            "oneOnOneState",
+        ):
+            sources_block.pop(work_source_key, None)
+
     base = {
         "version": clean_snapshot.get("version", SNAPSHOT_VERSION),
         "generatedAt": clean_snapshot.get("generatedAt"),
@@ -5454,21 +6488,18 @@ def format_response(snapshot: dict[str, Any], scope: str | None, *, stale: bool,
         "dateLabel": clean_snapshot.get("dateLabel") or _date_label(now_dt),
         "stale": stale,
         "refreshing": refreshing,
-        "sources": clean_snapshot.get("sources") or {},
-        "vetting": clean_snapshot.get("vetting") or {
-            "ok": False,
-            "model": "",
-            "vettedAt": "",
-            "suppressedWork": 0,
-            "suppressedPersonal": 0,
-            "suppressed": [],
-        },
-        "freshness": clean_snapshot.get("freshness") or {"expiredWork": 0, "expired": [], "relabelled": []},
+        "dismissRevision": max(0, int(dismiss_revision)),
+        "dismissedIds": [] if (redact_work and scope == "work") else list(dismissed_ids or []),
+        "dismissedSessions": [] if (redact_work and scope == "work") else list(dismissed_sessions or []),
+        **({} if scope == "work" else {"clearedLegIds": list(cleared_leg_ids or [])}),
+        "sources": sources_block,
+        "vetting": vetting_block,
+        "freshness": freshness_block,
         "workAway": away,
         "workAwayWindow": work_away.away_window(now_dt),
     }
     scopes = clean_snapshot.get("scopes") if isinstance(clean_snapshot.get("scopes"), dict) else {}
-    if away and away["state"] == "away" and scope in (None, "work"):
+    if redact_work:
         # Away: nothing from Work is shown. The stored snapshot keeps refreshing for a later catch-up.
         scopes = {**scopes, "work": work_away.blank_work_scope(_empty_snapshot(now_dt)["scopes"]["work"])}
     if scope in (None, "personal"):
@@ -5490,7 +6521,7 @@ def format_response(snapshot: dict[str, Any], scope: str | None, *, stale: bool,
 
 
 class HomeSnapshotStore:
-    """In-memory + disk-backed home snapshot store with coalesced background refreshes and local dismiss persistence."""
+    """In-memory + disk-backed home snapshot store with coalesced background refreshes and locked dismiss persistence."""
 
     def __init__(
         self,
@@ -5507,6 +6538,7 @@ class HomeSnapshotStore:
         self._cached: dict[str, Any] | None = None
         self._cached_mtime_ns: int | None = None
         self._refresh_task: asyncio.Task[dict[str, Any]] | None = None
+        self._reminder_locks: dict[str, asyncio.Lock] = {}
 
     @property
     def snapshot_path(self) -> Path:
@@ -5520,7 +6552,15 @@ class HomeSnapshotStore:
         self._cached = None
         self._cached_mtime_ns = None
 
-    def _is_stale(self, snapshot: dict[str, Any] | None, now_epoch: float) -> bool:
+    def _reminder_lock(self, item_id: str) -> asyncio.Lock:
+        key = item_id.split(":", 1)[1].strip().lower() if ":" in item_id else item_id
+        lock = self._reminder_locks.get(key)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._reminder_locks[key] = lock
+        return lock
+
+    def _is_stale(self, snapshot: dict[str, Any] | None, now_dt: dt.datetime) -> bool:
         if not snapshot:
             return True
         if snapshot.get("version") != SNAPSHOT_VERSION:
@@ -5528,9 +6568,9 @@ class HomeSnapshotStore:
         epoch = snapshot.get("generatedAtEpoch")
         if not isinstance(epoch, (int, float)) or epoch <= 0:
             return True
-        if snapshot.get("date") != _local_now().date().isoformat():
+        if snapshot.get("date") != now_dt.date().isoformat():
             return True
-        return (now_epoch - float(epoch)) > config.HOME_SNAPSHOT_TTL_SEC
+        return (now_dt.timestamp() - float(epoch)) > config.HOME_SNAPSHOT_TTL_SEC
 
     def _is_refreshing(self) -> bool:
         return self._refresh_task is not None and not self._refresh_task.done()
@@ -5545,10 +6585,16 @@ class HomeSnapshotStore:
             list_sessions_fn=self._list_sessions_fn,
             followup_queue=self._followup_queue,
         )
-        await asyncio.to_thread(_migrate_legacy_dismissed_sync, snapshot, self.dismissed_path)
+        try:
+            await asyncio.to_thread(_migrate_legacy_dismissed_sync, snapshot, self.dismissed_path)
+        except OSError:
+            log.warning("legacy dismissed migration skipped path=%s", self.dismissed_path)
         clean_snapshot = _strip_snapshot_internal_fields(snapshot)
         try:
-            mtime_ns = await asyncio.to_thread(_write_snapshot_atomic_sync, self.snapshot_path, clean_snapshot)
+            _, mtime_ns, winning = await asyncio.to_thread(
+                _write_snapshot_if_newer_sync, self.snapshot_path, clean_snapshot
+            )
+            clean_snapshot = winning
         except OSError:
             log.exception("failed to write home snapshot cache path=%s", self.snapshot_path)
             mtime_ns = None
@@ -5568,27 +6614,81 @@ class HomeSnapshotStore:
             self._cached = None
             self._cached_mtime_ns = None
 
-    async def _load_dismissed_items(self) -> dict[str, dict[str, Any]]:
-        return await asyncio.to_thread(_read_dismissed_sync, self.dismissed_path)
+    async def _load_dismissed_state(
+        self,
+    ) -> tuple[int, dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
+        return await asyncio.to_thread(_read_dismissed_state_sync, self.dismissed_path, strict=False)
+
+    def _project_response(
+        self,
+        snapshot: dict[str, Any],
+        scope: str | None,
+        *,
+        stale: bool,
+        refreshing: bool,
+        revision: int,
+        dismissed_items: dict[str, dict[str, Any]],
+        cleared_legs: dict[str, dict[str, Any]],
+    ) -> dict[str, Any]:
+        now_dt = work_away.as_of_override() or _local_now()
+        away = work_away.work_away(now_dt)
+        redact_work = bool(away and away["state"] == "away")
+        snap_date = str(snapshot.get("date") or "").strip()[:10] or now_dt.date().isoformat()
+        filtered = _apply_dismissed(snapshot, dismissed_items, tz=now_dt.tzinfo)
+        pruned_legs = dict(cleared_legs)
+        _prune_cleared_legs(pruned_legs, today=now_dt.date(), now_epoch=now_dt.timestamp())
+        dismissed_ids, dismissed_sessions = _collect_client_dismissed_meta(
+            dismissed_items,
+            scope,
+            today_iso=snap_date,
+            redact_work=redact_work,
+            tz=now_dt.tzinfo,
+            visible_snapshot=filtered,
+        )
+        cleared_leg_ids = _resolve_cleared_leg_ids(filtered, pruned_legs)
+        return format_response(
+            filtered,
+            scope,
+            stale=stale,
+            refreshing=refreshing,
+            dismiss_revision=revision,
+            dismissed_ids=dismissed_ids,
+            dismissed_sessions=dismissed_sessions,
+            cleared_leg_ids=cleared_leg_ids,
+        )
 
     async def get(self, scope: str | None = None, *, auto_refresh: bool = True) -> dict[str, Any]:
         await self._load_cached_from_disk()
         now_dt = _local_now()
-        stale = self._is_stale(self._cached, now_dt.timestamp())
+        stale = self._is_stale(self._cached, now_dt)
         if stale and auto_refresh:
             self._ensure_refresh_task()
         refreshing = self._is_refreshing()
         snapshot = self._cached or _empty_snapshot(now_dt, stale=True, refreshing=refreshing)
-        dismissed_items = await self._load_dismissed_items()
-        filtered = _apply_dismissed(snapshot, dismissed_items)
-        return format_response(filtered, scope, stale=stale, refreshing=refreshing)
+        revision, dismissed_items, cleared_legs = await self._load_dismissed_state()
+        return self._project_response(
+            snapshot,
+            scope,
+            stale=stale,
+            refreshing=refreshing,
+            revision=revision,
+            dismissed_items=dismissed_items,
+            cleared_legs=cleared_legs,
+        )
 
     async def refresh(self, scope: str | None = None) -> dict[str, Any]:
         task = self._ensure_refresh_task()
         snapshot = await task
-        dismissed_items = await self._load_dismissed_items()
-        filtered = _apply_dismissed(snapshot, dismissed_items)
-        return format_response(filtered, scope, stale=False, refreshing=False)
+        revision, dismissed_items, cleared_legs = await self._load_dismissed_state()
+        return self._project_response(
+            snapshot,
+            scope,
+            stale=False,
+            refreshing=False,
+            revision=revision,
+            dismissed_items=dismissed_items,
+            cleared_legs=cleared_legs,
+        )
 
     async def dismiss(
         self,
@@ -5597,6 +6697,10 @@ class HomeSnapshotStore:
         *,
         fingerprint: str | None = None,
         title: str | None = None,
+        session_id: str | None = None,
+        source_key: str | None = None,
+        bucket: str | None = None,
+        ts: float | None = None,
     ) -> dict[str, Any]:
         now_dt = _local_now()
         await self._load_cached_from_disk()
@@ -5604,35 +6708,128 @@ class HomeSnapshotStore:
         entry: dict[str, Any] = {
             "dismissedAt": now_dt.isoformat(timespec="seconds"),
             "dismissedAtEpoch": round(now_dt.timestamp(), 3),
+            "dismissedDate": now_dt.date().isoformat(),
         }
+        effective_scope = scope or ""
+        effective_bucket = str(bucket or "").strip()
         effective_fp = str(fingerprint or "").strip()
+        effective_cfp = ""
         effective_title = str(title or "").strip()
         effective_person = ""
+        effective_source = ""
+        effective_sid = str(session_id or "").strip()
+        effective_session_ts: float | None = ts if isinstance(ts, (int, float)) and ts > 0 else None
+        effective_skeys: list[str] = []
+
+        if source_key and source_key.strip():
+            effective_skeys.append(source_key.strip().lower())
+
         if found is not None:
             found_scope, found_bucket, found_item = found
+            effective_scope = found_scope
+            effective_bucket = found_bucket
             effective_fp = home_vetting.item_fingerprint(found_scope, found_bucket, found_item) or effective_fp
+            effective_cfp = _canonical_dismiss_fingerprint(found_scope, found_item)
             effective_title = str(found_item.get("summary") or found_item.get("title") or "").strip() or effective_title
             effective_person = str(found_item.get("person") or "").strip()
-            entry["scope"] = found_scope
-            entry["bucket"] = found_bucket
+            effective_source = str(found_item.get("source") or "").strip()
+            if not effective_sid and found_item.get("sessionId"):
+                effective_sid = str(found_item.get("sessionId")).strip()
+            if effective_session_ts is None and isinstance(found_item.get("ts"), (int, float)):
+                effective_session_ts = float(found_item["ts"])
+            for sk in _extract_source_keys(found_item):
+                if sk not in effective_skeys:
+                    effective_skeys.append(sk)
+            if found_bucket != "routines":
+                found_occurrence = _item_occurrence_date(found_item)
+                if found_occurrence:
+                    entry["occurrenceDate"] = found_occurrence
+        else:
+            for sk in _extract_source_keys({"id": item_id, "title": effective_title, "sourceKey": source_key}):
+                if sk not in effective_skeys:
+                    effective_skeys.append(sk)
+            if effective_title and effective_scope:
+                effective_cfp = _canonical_dismiss_fingerprint(effective_scope, {"title": effective_title})
+
+        if not effective_sid and item_id.startswith(("aside:", "followup:")):
+            effective_sid = item_id.split(":", 1)[1].strip()
+
+        if effective_scope:
+            entry["scope"] = effective_scope
+        if effective_bucket:
+            entry["bucket"] = effective_bucket
         if effective_fp:
             entry["fingerprint"] = effective_fp
+        if effective_cfp:
+            entry["canonicalFingerprint"] = effective_cfp
         if effective_title:
             entry["title"] = effective_title
         if effective_person:
             entry["person"] = effective_person
+        if effective_source:
+            entry["source"] = effective_source
+        if effective_skeys:
+            entry["sourceKeys"] = effective_skeys
+        if effective_sid:
+            entry["sessionId"] = effective_sid
+            entry["sessionTs"] = round(effective_session_ts or now_dt.timestamp(), 3)
 
-        items = await asyncio.to_thread(_read_dismissed_sync, self.dismissed_path)
-        items[item_id] = entry
-        await asyncio.to_thread(_write_dismissed_atomic_sync, self.dismissed_path, items)
+        def _apply_add(items: dict[str, dict[str, Any]], _legs: dict[str, dict[str, Any]]) -> bool:
+            items[item_id] = entry
+            return True
+
+        try:
+            revision, items, cleared_legs = await asyncio.to_thread(
+                _mutate_dismissed_sync, self.dismissed_path, _apply_add
+            )
+        except DismissedStoreError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+
         reminder_completed = False
         if item_id.startswith(("due:", "rem:")):
-            reminder_completed = await complete_apple_reminder(item_id)
-        stale = self._is_stale(self._cached, now_dt.timestamp())
+            async with self._reminder_lock(item_id):
+                # Re-check whether item is still dismissed (in case an Undo arrived while waiting)
+                _, current_items, _ = await self._load_dismissed_state()
+                if item_id in current_items:
+                    reminder_completed = await complete_apple_reminder(item_id)
+                    if reminder_completed:
+                        still_dismissed = False
+
+                        def _mark_completed(
+                            cur: dict[str, dict[str, Any]], _legs: dict[str, dict[str, Any]]
+                        ) -> bool:
+                            nonlocal still_dismissed
+                            if item_id in cur and isinstance(cur[item_id], dict):
+                                cur[item_id]["reminderCompleted"] = True
+                                still_dismissed = True
+                                return True
+                            still_dismissed = False
+                            return False
+
+                        try:
+                            revision, items, cleared_legs = await asyncio.to_thread(
+                                _mutate_dismissed_sync, self.dismissed_path, _mark_completed
+                            )
+                        except DismissedStoreError:
+                            still_dismissed = True
+                        if not still_dismissed:
+                            # An inter-tab Undo removed the dismissal while Apple completion was running:
+                            # immediately reopen the Apple Reminder under the same per-UUID lock!
+                            await uncomplete_apple_reminder(item_id)
+                            reminder_completed = False
+
+        stale = self._is_stale(self._cached, now_dt)
         refreshing = self._is_refreshing()
         snapshot = self._cached or _empty_snapshot(now_dt, stale=True, refreshing=refreshing)
-        filtered = _apply_dismissed(snapshot, items)
-        resp = format_response(filtered, scope, stale=stale, refreshing=refreshing)
+        resp = self._project_response(
+            snapshot,
+            scope,
+            stale=stale,
+            refreshing=refreshing,
+            revision=revision,
+            dismissed_items=items,
+            cleared_legs=cleared_legs,
+        )
         resp["reminderCompleted"] = reminder_completed
         return resp
 
@@ -5645,29 +6842,194 @@ class HomeSnapshotStore:
     ) -> dict[str, Any]:
         now_dt = _local_now()
         await self._load_cached_from_disk()
-        items = await asyncio.to_thread(_read_dismissed_sync, self.dismissed_path)
-        if clear_all:
-            items = {}
-        elif item_id is not None:
+        found = _find_item_in_snapshot(self._cached, item_id) if (item_id and not clear_all) else None
+        reopen_ids: list[str] = []
+
+        def _apply_remove(items: dict[str, dict[str, Any]], _legs: dict[str, dict[str, Any]]) -> bool:
+            if clear_all:
+                if not items:
+                    return False
+                for key, meta in items.items():
+                    if isinstance(meta, dict) and meta.get("reminderCompleted") and key not in reopen_ids:
+                        reopen_ids.append(key)
+                items.clear()
+                return True
+            if item_id is None:
+                return False
+
             removed = items.pop(item_id, None)
+            if isinstance(removed, dict) and removed.get("reminderCompleted"):
+                reopen_ids.append(item_id)
+            changed = removed is not None
+
             target_fps: set[str] = set()
-            if isinstance(removed, dict) and removed.get("fingerprint"):
-                target_fps.add(str(removed["fingerprint"]))
-            found = _find_item_in_snapshot(self._cached, item_id)
+            target_cfps: set[str] = set()
+            target_skeys: set[str] = set()
+            target_scope = (scope or "").strip().lower()
+            target_norm_title = ""
+            target_norm_person = ""
+
+            if isinstance(removed, dict):
+                if removed.get("fingerprint"):
+                    target_fps.add(str(removed["fingerprint"]))
+                if removed.get("canonicalFingerprint"):
+                    target_cfps.add(str(removed["canonicalFingerprint"]))
+                for sk in removed.get("sourceKeys") or []:
+                    if isinstance(sk, str) and sk.strip():
+                        target_skeys.add(sk.strip().lower())
+                if removed.get("scope"):
+                    target_scope = str(removed["scope"]).strip().lower()
+                if removed.get("title"):
+                    target_norm_title = _norm_stable_part(removed["title"])
+                if removed.get("person"):
+                    target_norm_person = _norm_stable_part(removed["person"])
+
             if found is not None:
                 found_scope, found_bucket, found_item = found
+                target_scope = found_scope
                 target_fps.add(home_vetting.item_fingerprint(found_scope, found_bucket, found_item))
-            if target_fps:
-                for key in list(items.keys()):
-                    meta = items.get(key)
-                    if isinstance(meta, dict) and str(meta.get("fingerprint") or "") in target_fps:
-                        items.pop(key, None)
-        await asyncio.to_thread(_write_dismissed_atomic_sync, self.dismissed_path, items)
-        stale = self._is_stale(self._cached, now_dt.timestamp())
+                cfp = _canonical_dismiss_fingerprint(found_scope, found_item)
+                if cfp:
+                    target_cfps.add(cfp)
+                target_skeys.update(_extract_source_keys(found_item))
+                target_norm_title = _norm_stable_part(found_item.get("summary") or found_item.get("title") or "") or target_norm_title
+                target_norm_person = _norm_stable_part(found_item.get("person") or "") or target_norm_person
+
+            for key in list(items.keys()):
+                meta = items.get(key)
+                if not isinstance(meta, dict):
+                    continue
+                meta_scope = str(meta.get("scope") or "").strip().lower()
+                scope_ok = not target_scope or not meta_scope or meta_scope == target_scope
+                match = False
+                if target_fps and str(meta.get("fingerprint") or "") in target_fps:
+                    match = True
+                elif scope_ok and target_cfps and str(meta.get("canonicalFingerprint") or "") in target_cfps:
+                    match = True
+                elif scope_ok and target_skeys:
+                    meta_skeys = {
+                        str(sk).strip().lower()
+                        for sk in (meta.get("sourceKeys") or [])
+                        if isinstance(sk, str) and sk.strip()
+                    }
+                    if meta_skeys & target_skeys:
+                        match = True
+                elif scope_ok and target_norm_title and len(target_norm_title) >= 8:
+                    meta_title = _norm_stable_part(meta.get("title") or "")
+                    meta_person = _norm_stable_part(meta.get("person") or "")
+                    if meta_title == target_norm_title and (not target_norm_person or meta_person == target_norm_person):
+                        match = True
+                if match:
+                    popped = items.pop(key, None)
+                    if isinstance(popped, dict) and popped.get("reminderCompleted") and key not in reopen_ids:
+                        reopen_ids.append(key)
+                    changed = True
+
+            return changed
+
+        try:
+            revision, items, cleared_legs = await asyncio.to_thread(
+                _mutate_dismissed_sync, self.dismissed_path, _apply_remove
+            )
+        except DismissedStoreError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+        reminder_reopened = False
+        for rid in reopen_ids:
+            if rid.startswith(("due:", "rem:")):
+                async with self._reminder_lock(rid):
+                    _, current_items, _ = await self._load_dismissed_state()
+                    if rid not in current_items:
+                        if await uncomplete_apple_reminder(rid):
+                            reminder_reopened = True
+
+        stale = self._is_stale(self._cached, now_dt)
         refreshing = self._is_refreshing()
         snapshot = self._cached or _empty_snapshot(now_dt, stale=True, refreshing=refreshing)
-        filtered = _apply_dismissed(snapshot, items)
-        return format_response(filtered, scope, stale=stale, refreshing=refreshing)
+        resp = self._project_response(
+            snapshot,
+            scope,
+            stale=stale,
+            refreshing=refreshing,
+            revision=revision,
+            dismissed_items=items,
+            cleared_legs=cleared_legs,
+        )
+        if reopen_ids:
+            resp["reminderReopened"] = reminder_reopened
+        return resp
+
+    async def set_cleared_leg(
+        self,
+        leg_id: str,
+        *,
+        cleared: bool,
+        event_date: str | None = None,
+        source_key: str | None = None,
+        scope: str | None = None,
+    ) -> dict[str, Any]:
+        """Persist or clear travel-leg completion state WITHOUT filtering the leg from the itinerary."""
+        now_dt = _local_now()
+        await self._load_cached_from_disk()
+        found = _find_item_in_snapshot(self._cached, leg_id)
+        effective_event_date = str(event_date or "").strip()[:10]
+        effective_skey = str(source_key or "").strip().lower()
+        if found is not None:
+            _, _, found_item = found
+            if not effective_skey and isinstance(found_item.get("sourceKey"), str):
+                effective_skey = found_item["sourceKey"].strip().lower()
+            if not effective_event_date and isinstance(found_item.get("ts"), (int, float)) and found_item["ts"] > 0:
+                try:
+                    effective_event_date = dt.datetime.fromtimestamp(float(found_item["ts"]), tz=now_dt.tzinfo).date().isoformat()
+                except (OSError, OverflowError, ValueError):
+                    pass
+
+        def _apply_leg(_items: dict[str, dict[str, Any]], legs: dict[str, dict[str, Any]]) -> bool:
+            if cleared:
+                entry: dict[str, Any] = {
+                    "clearedAt": now_dt.isoformat(timespec="seconds"),
+                    "clearedAtEpoch": round(now_dt.timestamp(), 3),
+                }
+                if effective_event_date:
+                    entry["eventDate"] = effective_event_date
+                if effective_skey:
+                    entry["sourceKey"] = effective_skey
+                legs[leg_id] = entry
+                return True
+            removed = legs.pop(leg_id, None) is not None
+            if effective_skey:
+                target_cal_prefix = _cal_uuid_prefix(effective_skey)
+                for key in list(legs.keys()):
+                    meta = legs.get(key)
+                    if not isinstance(meta, dict):
+                        continue
+                    meta_sk = str(meta.get("sourceKey") or "").strip().lower()
+                    if meta_sk == effective_skey or (
+                        target_cal_prefix and _cal_uuid_prefix(meta_sk) == target_cal_prefix
+                    ):
+                        legs.pop(key, None)
+                        removed = True
+            return removed
+
+        try:
+            revision, items, cleared_legs = await asyncio.to_thread(
+                _mutate_dismissed_sync, self.dismissed_path, _apply_leg
+            )
+        except DismissedStoreError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+        stale = self._is_stale(self._cached, now_dt)
+        refreshing = self._is_refreshing()
+        snapshot = self._cached or _empty_snapshot(now_dt, stale=True, refreshing=refreshing)
+        return self._project_response(
+            snapshot,
+            scope,
+            stale=stale,
+            refreshing=refreshing,
+            revision=revision,
+            dismissed_items=items,
+            cleared_legs=cleared_legs,
+        )
 
 
 def _validate_scope(scope: str | None) -> str | None:
@@ -5716,33 +7078,55 @@ def attach(
     router = APIRouter()
 
     @router.get("/api/home-snapshot", dependencies=[Depends(auth_dependency)])
-    async def api_home_snapshot(scope: str | None = Query(default=None)):
+    async def api_home_snapshot(response: Response, scope: str | None = Query(default=None)):
+        response.headers["Cache-Control"] = "private, no-store"
         normalized = _validate_scope(scope)
         return await store.get(normalized)
 
     @router.post("/api/home-snapshot/refresh", dependencies=[Depends(auth_dependency)])
-    async def api_home_snapshot_refresh(scope: str | None = Query(default=None)):
+    async def api_home_snapshot_refresh(response: Response, scope: str | None = Query(default=None)):
+        response.headers["Cache-Control"] = "private, no-store"
         normalized = _validate_scope(scope)
         return await store.refresh(normalized)
 
     @router.post("/api/home-snapshot/dismiss", dependencies=[Depends(auth_dependency)])
-    async def api_home_snapshot_dismiss(request: Request, scope: str | None = Query(default=None)):
+    async def api_home_snapshot_dismiss(request: Request, response: Response, scope: str | None = Query(default=None)):
+        response.headers["Cache-Control"] = "private, no-store"
         normalized = _validate_scope(scope)
         body = await _parse_json_body(request)
         item_id = _validate_dismiss_id(body.get("id"))
         raw_fp = body.get("fingerprint")
         raw_title = body.get("title")
+        raw_sid = body.get("sessionId")
+        raw_skey = body.get("sourceKey")
+        raw_bucket = body.get("bucket")
+        raw_ts = body.get("ts")
         fingerprint = raw_fp.strip()[:64] if isinstance(raw_fp, str) and raw_fp.strip() else None
         title = raw_title.strip()[:240] if isinstance(raw_title, str) and raw_title.strip() else None
-        return await store.dismiss(item_id, scope=normalized, fingerprint=fingerprint, title=title)
+        session_id = raw_sid.strip()[:120] if isinstance(raw_sid, str) and raw_sid.strip() else None
+        source_key = raw_skey.strip()[:240] if isinstance(raw_skey, str) and raw_skey.strip() else None
+        bucket = raw_bucket.strip()[:40] if isinstance(raw_bucket, str) and raw_bucket.strip() else None
+        ts = float(raw_ts) if isinstance(raw_ts, (int, float)) and not isinstance(raw_ts, bool) and raw_ts > 0 else None
+        return await store.dismiss(
+            item_id,
+            scope=normalized,
+            fingerprint=fingerprint,
+            title=title,
+            session_id=session_id,
+            source_key=source_key,
+            bucket=bucket,
+            ts=ts,
+        )
 
     @router.delete("/api/home-snapshot/dismiss", dependencies=[Depends(auth_dependency)])
     async def api_home_snapshot_undismiss(
         request: Request,
+        response: Response,
         scope: str | None = Query(default=None),
         id: str | None = Query(default=None),
         all: bool = Query(default=False),
     ):
+        response.headers["Cache-Control"] = "private, no-store"
         normalized = _validate_scope(scope)
         body = await _parse_json_body(request)
         clear_all = bool(body.get("all")) or all
@@ -5751,14 +7135,55 @@ def attach(
         item_id = _validate_dismiss_id(body.get("id") if "id" in body else id)
         return await store.undismiss(item_id, scope=normalized)
 
+    @router.post("/api/home-snapshot/travel-leg", dependencies=[Depends(auth_dependency)])
+    async def api_home_snapshot_clear_leg(request: Request, response: Response, scope: str | None = Query(default=None)):
+        response.headers["Cache-Control"] = "private, no-store"
+        normalized = _validate_scope(scope)
+        body = await _parse_json_body(request)
+        leg_id = _validate_dismiss_id(body.get("id"))
+        raw_ev_date = body.get("eventDate")
+        raw_skey = body.get("sourceKey")
+        event_date = raw_ev_date.strip()[:10] if isinstance(raw_ev_date, str) and raw_ev_date.strip() else None
+        source_key = raw_skey.strip()[:240] if isinstance(raw_skey, str) and raw_skey.strip() else None
+        return await store.set_cleared_leg(
+            leg_id,
+            cleared=True,
+            event_date=event_date,
+            source_key=source_key,
+            scope=normalized,
+        )
+
+    @router.delete("/api/home-snapshot/travel-leg", dependencies=[Depends(auth_dependency)])
+    async def api_home_snapshot_unclear_leg(
+        request: Request,
+        response: Response,
+        scope: str | None = Query(default=None),
+        id: str | None = Query(default=None),
+    ):
+        response.headers["Cache-Control"] = "private, no-store"
+        normalized = _validate_scope(scope)
+        body = await _parse_json_body(request)
+        leg_id = _validate_dismiss_id(body.get("id") if "id" in body else id)
+        raw_skey = body.get("sourceKey")
+        source_key = raw_skey.strip()[:240] if isinstance(raw_skey, str) and raw_skey.strip() else None
+        return await store.set_cleared_leg(
+            leg_id,
+            cleared=False,
+            source_key=source_key,
+            scope=normalized,
+        )
+
     return router
 
 
 async def collect_and_save(output_path: Path | None = None) -> dict[str, Any]:
     """Standalone zero-token collection entry point (used by scripts/collect_home_snapshot.py)."""
     snapshot = await collect_snapshot()
-    await asyncio.to_thread(_migrate_legacy_dismissed_sync, snapshot, config.HOME_DISMISSED_FILE)
+    try:
+        await asyncio.to_thread(_migrate_legacy_dismissed_sync, snapshot, config.HOME_DISMISSED_FILE)
+    except OSError:
+        log.warning("legacy dismissed migration skipped in standalone collect path=%s", config.HOME_DISMISSED_FILE)
     clean_snapshot = _strip_snapshot_internal_fields(snapshot)
     target = output_path or config.HOME_SNAPSHOT_FILE
-    await asyncio.to_thread(_write_snapshot_atomic_sync, target, clean_snapshot)
-    return clean_snapshot
+    _, _, winning = await asyncio.to_thread(_write_snapshot_if_newer_sync, target, clean_snapshot)
+    return winning

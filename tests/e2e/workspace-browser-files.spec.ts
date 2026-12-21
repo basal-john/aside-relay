@@ -8,7 +8,7 @@ test('subagent approval omits always-allow and resolves optimistically', async (
     suspension: { kind: 'permission-approval', toolCallId: 'tool-approval-1', title: 'Approval needed', request: { message: 'Allow browser access?', source: { taskId: 'subagent-task-1' } } },
   };
   await page.goto(`/c/${SESSION_A}`);
-  await page.getByRole('button', { name: /Approval needed/ }).click();
+  await page.getByRole('button', { name: /^Approval needed\b/ }).click();
   const dialog = page.getByRole('dialog', { name: 'Approval needed' });
   await expect(dialog.getByText('Do not ask again')).toHaveCount(0);
   await dialog.getByRole('button', { name: 'Allow' }).click();

@@ -1476,3 +1476,161 @@ test('Welcome back banner shows on Work with the items, and dismisses for the da
     assert.equal(localStorage.getItem('asideRelayWelcomeBackDismissed'), '2027-01-09')
   } finally { await act(() => root.unmount()) }
 })
+
+test('V5Home renders all 4 Hero Rail states, toggles checkmarks with live progress, and hides zero-count actions', async t => {
+  const { V5Home } = await components()
+  withDialogDom(t)
+  localStorage.clear()
+  const nowSec = Math.floor(Date.now() / 1000)
+  const calls = []
+  const request = async (url, init) => {
+    calls.push([init?.method ?? 'GET', url, init?.body ? JSON.parse(init.body) : null])
+    return new Response(JSON.stringify({ ok: true }), { headers: { 'content-type': 'application/json' } })
+  }
+
+  // 1. Personal · Travel Day
+  const travelSnap = parseHomeSnapshot({
+    version: 5,
+    date: '2026-12-17',
+    dateLabel: 'Thursday, Dec 17',
+    scopes: {
+      personal: {
+        overdue: [],
+        needsMe: [
+          { id: 'dec:singtel', source: 'Decision', title: 'Singtel SIM validity', displayTitle: 'Check Singtel SIM validity', displayMeta: 'Singtel Thanks', age: '4h', kind: 'decision', prefill: 'Singtel', ts: nowSec - 3600 },
+        ],
+        comingUp: [
+          { id: 'cal:train', source: 'Calendar', title: 'Train to Frankfurt(M) Flughafen Fernbf', displayTitle: 'Train to Frankfurt Airport', displayMeta: 'Tomorrow 05:59', age: 'Tomorrow · 05:59', kind: 'event', prefill: 'Train', ts: nowSec + 19 * 3600 },
+          { id: 'cal:qr70', source: 'Calendar', title: 'Flight to Doha (QR 70)', displayTitle: 'Flight to Doha (QR 70)', displayMeta: 'Tomorrow 10:25', age: 'Tomorrow · 10:25', kind: 'event', prefill: 'QR 70', ts: nowSec + 23 * 3600 },
+          { id: 'cal:qr944', source: 'Calendar', title: 'Flight to Singapore (QR 944)', displayTitle: 'Flight to Singapore (QR 944)', displayMeta: 'Tomorrow 19:05', age: 'Tomorrow · 19:05', kind: 'event', prefill: 'QR 944', ts: nowSec + 32 * 3600 },
+          { id: 'cal:hof', source: 'Calendar', title: '[Leo] Hofdienst', displayTitle: 'Leo Hofdienst · class 6a', displayMeta: 'Sun 20 Dec', age: 'Sun 20 Dec', kind: 'event', allDay: true, prefill: 'Hofdienst', ts: nowSec + 72 * 3600 },
+        ],
+        mailWatch: [
+          { id: 'mail:insure24', source: 'Admin', title: 'Insure24 Versicherung portal', displayTitle: 'Read Insure24 portal message', displayMeta: 'Today', age: 'Today', kind: 'mail', prefill: 'Insure24', ts: nowSec - 1800 },
+        ],
+        later: [{ id: 'mail:hm', source: 'Claim', title: 'H&M claim', displayTitle: 'H&M claim', displayMeta: '14 Dec', kind: 'mail', prefill: 'H&M' }],
+        activeProject: { title: 'Summer trip', badge: 'Summer trip · 1d', openCount: 4 },
+        briefingLine: 'Check Singtel SIM validity and Insure24 portal before departure.',
+        compass: { label: 'Tonight', title: 'Evening for Jordan and Leo', body: 'Should not render.' },
+        todo: [],
+        counts: { overdue: 0, dueToday: 0, mailActive: 3 },
+      },
+    },
+  })
+
+  const host = document.createElement('div')
+  document.body.append(host)
+  const root = createRoot(host)
+  try {
+    await act(async () => root.render(createElement(V5Home, {
+      key: 'travel', set: 'Personal', sessions: [], canFetch: true, request,
+      openSession() {}, onChoose() {}, initialSnapshot: travelSnap,
+    })))
+    assert.equal(host.querySelector('.hr-hero')?.getAttribute('data-hero-mode'), 'travel')
+    assert.equal(host.querySelector('.hr-date')?.textContent, 'Thu, Dec 17')
+    assert.equal(host.querySelectorAll('.hr-leg').length, 3)
+    assert.ok(host.textContent.includes('FRA Train'))
+    assert.ok(host.textContent.includes('DOH · QR 70'))
+    assert.ok(host.textContent.includes('SIN · QR 944'))
+    assert.ok(host.textContent.includes('Leo Hofdienst · class 6a'))
+    assert.ok(host.textContent.includes('Check mail'))
+    assert.equal(host.textContent.includes('Run due items'), false, 'zero-count Run due items should be hidden')
+    assert.equal(host.textContent.includes('Evening for Jordan and Leo'), false, 'old Tonight compass card should be removed')
+    assert.ok(host.querySelector('.hr-quote-footer'), 'daily present-moment quote should show at bottom')
+
+    // 2. Personal · Ordinary Day — check off + uncheck updates progress bar & persists via API
+    const ordSnap = parseHomeSnapshot({
+      version: 5,
+      date: '2026-12-15',
+      dateLabel: 'Tuesday, Dec 15',
+      scopes: {
+        personal: {
+          overdue: [{ id: 'd1', source: 'Due', title: 'Send rug return', displayTitle: 'Send rug return', displayMeta: '10:00', age: '10:00', kind: 'due', prefill: 'Rug', ts: nowSec - 600 }],
+          needsMe: [{ id: 'd2', source: 'Due', title: 'Book taxi van', displayTitle: 'Book taxi van', displayMeta: '15:00', age: '15:00', kind: 'due', prefill: 'Taxi', ts: nowSec + 3600 }],
+          comingUp: [],
+          later: [],
+          todo: [],
+          counts: { overdue: 1, dueToday: 2, mailActive: 0 },
+        },
+      },
+    })
+    await act(async () => root.render(createElement(V5Home, {
+      key: 'ordinary', set: 'Personal', sessions: [], canFetch: true, request,
+      openSession() {}, onChoose() {}, initialSnapshot: ordSnap,
+    })))
+    assert.equal(host.querySelector('.hr-hero')?.getAttribute('data-hero-mode'), 'ordinary')
+    assert.equal(host.querySelector('.hr-status-btn')?.textContent, '0 of 2 done')
+    assert.equal(host.querySelector('.hr-hero-green')?.textContent, '0%')
+    assert.equal(host.textContent.includes('Check mail'), false, 'zero-count Check mail should be hidden')
+    assert.ok(host.textContent.includes('Run due items'))
+
+    await act(async () => host.querySelector('.hr-check-btn').click())
+    assert.equal(host.querySelector('.hr-status-btn')?.textContent, '1 of 2 done')
+    assert.equal(host.querySelector('.hr-hero-green')?.textContent, '50%')
+    assert.equal(host.querySelector('.hr-progress-fill')?.style.width, '50%')
+    assert.equal(host.querySelector('.hr-row')?.getAttribute('data-checked'), 'true')
+    assert.ok(calls.some(([m, u, b]) => m === 'POST' && u === '/api/home-snapshot/dismiss?scope=personal' && b?.id === 'd1'))
+
+    await act(async () => host.querySelector('.hr-check-btn').click())
+    assert.equal(host.querySelector('.hr-status-btn')?.textContent, '0 of 2 done')
+    assert.equal(host.querySelector('.hr-progress-fill')?.style.width, '0%')
+    assert.ok(calls.some(([m, u, b]) => m === 'DELETE' && u === '/api/home-snapshot/dismiss?scope=personal' && b?.id === 'd1'))
+
+    // 3. Personal · Quiet Day — promotes quote to Hero card, no duplicate footer
+    const quietSnap = parseHomeSnapshot({
+      version: 5,
+      date: '2026-12-19',
+      dateLabel: 'Saturday, Dec 19',
+      scopes: {
+        personal: {
+          overdue: [],
+          needsMe: [],
+          comingUp: [{ id: 'c1', source: 'Calendar', title: 'Family lunch', displayTitle: 'Family lunch', displayMeta: 'Sun 12:30', age: 'Sun 12:30', kind: 'event', prefill: 'Lunch', ts: nowSec + 86400 }],
+          later: [],
+          todo: [],
+          counts: { overdue: 0, dueToday: 0, mailActive: 1 },
+        },
+      },
+    })
+    await act(async () => root.render(createElement(V5Home, {
+      key: 'quiet', set: 'Personal', sessions: [], canFetch: true, request,
+      openSession() {}, onChoose() {}, initialSnapshot: quietSnap,
+    })))
+    assert.equal(host.querySelector('.hr-hero')?.getAttribute('data-hero-mode'), 'quiet')
+    assert.equal(host.querySelector('.hr-status-btn')?.textContent, 'Open day')
+    assert.ok(host.querySelector('.hr-hero-quote'), 'quote should be promoted into Hero card')
+    assert.equal(host.querySelector('.hr-quote-footer'), null, 'quiet day must not duplicate quote in footer')
+
+    // 4. Work · Normal Day — Next up meeting + actions + Slack + Waiting on team, no personal quote
+    const workSnap = parseHomeSnapshot({
+      version: 5,
+      date: '2026-12-17',
+      dateLabel: 'Thursday, Dec 17',
+      scopes: {
+        work: {
+          followups: [{ id: 'fu1', person: 'Arlo', summary: 'Review', displayTitle: 'Follow up with Arlo', displayMeta: 'Waiting', source: 'Slack', timing: 'Waiting', urgency: 'high', prefill: 'Arlo' }],
+          commitments: [{ id: 'wc1', title: 'Send Felix handover', displayTitle: 'Send Felix handover', displayMeta: '16:00', source: 'Huddle', timeline: 'Today', timelineKind: 'today', prefill: 'Felix', ts: nowSec + 7200 }],
+          comingUp: [{ id: 'wm1', source: 'Calendar', title: '1:1 with Morgan', displayTitle: '1:1 with Morgan', displayMeta: '11:00', age: '11:00', kind: 'event', prefill: '/one-on-one-prep Morgan', ts: nowSec + 40 * 60 }],
+          slackActions: [{ id: 'ws1', source: 'Slack', title: 'Reply to Morgan', displayTitle: 'Reply to Morgan', displayMeta: '14m', age: '14m', kind: 'reply', prefill: 'Reply' }],
+          later: [{ id: 'wl1', kind: 'commitment', title: 'Q1 planning', displayTitle: 'Q1 planning', displayMeta: 'Jan 2027', source: '1:1', prefill: 'Q1' }],
+          oneOnOnes: [],
+          todo: [],
+          counts: {},
+        },
+      },
+    })
+    await act(async () => root.render(createElement(V5Home, {
+      key: 'work', set: 'Work', sessions: [], canFetch: true, request,
+      openSession() {}, onChoose() {}, initialSnapshot: workSnap,
+    })))
+    assert.equal(host.querySelector('.hr-hero')?.getAttribute('data-hero-mode'), 'work')
+    assert.equal(host.querySelector('.hr-status-btn')?.textContent, '1 meeting')
+    assert.ok(host.textContent.includes('1:1 with Morgan'))
+    assert.ok(host.textContent.includes('Slack to-dos'))
+    assert.ok(host.textContent.includes('Waiting on team'))
+    assert.ok(host.textContent.includes('Check work mail'))
+    assert.equal(host.querySelector('.hr-quote-footer'), null, 'Work home must not show personal quote')
+  } finally {
+    await act(() => root.unmount())
+  }
+})

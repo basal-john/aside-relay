@@ -41,6 +41,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 import config
+from home_time import local_now as _local_now
 import home_freshness
 import home_snapshot
 import home_vetting
@@ -600,10 +601,6 @@ class SlackFetchError(RuntimeError):
 
 class SlackLockContentionError(RuntimeError):
     """Raised when `ego-slack.lock` is already held by another Slack scan."""
-
-
-def _local_now() -> dt.datetime:
-    return dt.datetime.now().astimezone()
 
 
 def _off_switch_path() -> Path:

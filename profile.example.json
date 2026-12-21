@@ -265,6 +265,21 @@
         "detail": "School",
         "text": "Check Leo's school updates and upcoming tests"
       }
+    },
+    "travel": {
+      "prepTerms": [
+        "roaming",
+        "insurer"
+      ],
+      "briefingStopwords": [
+        "summer"
+      ],
+      "mailDedupeTerms": [
+        "insurer"
+      ],
+      "placeCodes": {
+        "hometown": "HMT"
+      }
     }
   }
 }

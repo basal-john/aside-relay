@@ -36,6 +36,7 @@ from zoneinfo import ZoneInfo
 import httpx
 
 import config
+from home_time import local_now as _local_now, parse_iso as _parse_iso
 import user_profile
 
 log = logging.getLogger("aside-relay.home_vetting")
@@ -164,27 +165,6 @@ _SYSTEM_PROMPT = render_system_prompt()
 
 class VettingError(RuntimeError):
     """Safe-to-display failure during Vertex AI vetting."""
-
-
-def _local_now() -> dt.datetime:
-    return dt.datetime.now().astimezone()
-
-
-def _parse_iso(value: Any) -> dt.datetime | None:
-    if not isinstance(value, str):
-        return None
-    text = value.strip()
-    if not text:
-        return None
-    if text.endswith(("Z", "z")):
-        text = text[:-1] + "+00:00"
-    try:
-        parsed = dt.datetime.fromisoformat(text)
-    except ValueError:
-        return None
-    if parsed.tzinfo is None:
-        return parsed.astimezone()
-    return parsed.astimezone()
 
 
 def sanitize_text(value: Any, limit: int = 240) -> str:
@@ -525,7 +505,7 @@ def _read_basal_brief_evidence(path: Path, cutoff_dt: dt.datetime, limit: int = 
             continue
         if not isinstance(obj, dict):
             continue
-        parsed_ts = _parse_iso(obj.get("ts"))
+        parsed_ts = _parse_iso(obj.get("ts"), tz=cutoff_dt.tzinfo)
         if parsed_ts is None or parsed_ts < cutoff_dt:
             continue
         done = sanitize_text(obj.get("done") or "", limit=180)
@@ -878,8 +858,8 @@ def _read_completed_reminders_evidence(
     for row in rows:
         if not isinstance(row, dict):
             continue
-        comp_dt = _parse_iso(row.get("completionDate")) or (
-            _parse_iso(row.get("lastModifiedDate")) if row.get("isCompleted") else None
+        comp_dt = _parse_iso(row.get("completionDate"), tz=cutoff_dt.tzinfo) or (
+            _parse_iso(row.get("lastModifiedDate"), tz=cutoff_dt.tzinfo) if row.get("isCompleted") else None
         )
         if comp_dt is None or comp_dt < cutoff_dt:
             continue
@@ -1947,7 +1927,7 @@ async def vet_home_snapshot(
         home_snapshot._read_dismissed_sync, resolved_dismissed_path
     )
     if dismissed_items:
-        snapshot = home_snapshot._apply_dismissed(snapshot, dismissed_items)
+        snapshot = home_snapshot._apply_dismissed(snapshot, dismissed_items, tz=current.tzinfo)
 
     candidates = extract_candidates(snapshot)
     existing = await asyncio.to_thread(read_vetting_sync, target_path)

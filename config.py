@@ -151,6 +151,7 @@ REMINDERS_APP = Path(_env(
 )).expanduser()
 HOME_SNAPSHOT_TTL_SEC = max(10.0, float(_env("ASIDE_RELAY_HOME_SNAPSHOT_TTL", "900")))
 HOME_SNAPSHOT_SOURCE_TIMEOUT = max(1.0, float(_env("ASIDE_RELAY_HOME_SNAPSHOT_TIMEOUT", "6")))
+PERSONAL_CALENDAR_READ_TIMEOUT = max(0.5, float(_env("ASIDE_RELAY_PERSONAL_CALENDAR_TIMEOUT", "5")))
 for _d in (CACHE_DIR, MEDIA_DIR, SHOT_DIR):
     _d.mkdir(parents=True, exist_ok=True)
 

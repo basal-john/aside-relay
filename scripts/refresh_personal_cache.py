@@ -6,9 +6,16 @@ Collects read-only personal operational signals at 0 LLM tokens from:
      ONE batched read-only `aside repl --account u0 --file -` call, dynamically
      verifying each account's `/u/N` slot from Gmail's atom feed `<title>`
      (checking `N = 0..4`, never hardcoding UIDs).
-  2. Recent Apple Notes (last 7 days) via fast `osascript` (timeout 10s),
-     skipping private/archive folders and extracting only unchecked checklist
-     lines (`- [ ]` / `☐`), sanitized and capped at 10 notes.
+  2. Recent Apple Notes (last 7 days) via one bulk-property `osascript` JXA call
+     (timeout 10s), skipping private/archive folders and extracting only
+     unchecked checklist lines (`- [ ]` / `☐`), sanitized and capped at 10 notes.
+  3. Upcoming personal Calendar.sqlitedb events, read in a killable child process
+     with a hard deadline so a pending TCC/AppData consent prompt can never hang
+     the run (falls back to the cached events in personal-cache.json).
+
+Every external source runs as a killable child (own process group, SIGKILL on
+timeout) and the whole run is bounded by a total budget below bb's 120 s
+automation timeout, enforced by a last-resort watchdog.
 
 Classifies emails deterministically into compact operational buckets
 (`deliveries`, `returnsAndClaims`, `schoolDigest`, `travelAndAdmin`,
@@ -25,16 +32,18 @@ import json
 import os
 from pathlib import Path
 import re
-import subprocess
 import sys
 import tempfile
-from typing import Any
+import threading
+import time
+from typing import Any, Callable
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 import config
+from home_time import local_now as _local_now
 import home_snapshot
 import home_vetting
 import user_profile
@@ -68,6 +77,11 @@ SCHOOL_DIGEST_WINDOW_DAYS = 3
 CALENDAR_WINDOW_DAYS = 5
 MAX_CALENDAR_EVENTS = 30
 CALENDAR_CACHE_MAX_AGE_HOURS = 12.0
+CALENDAR_TIMEOUT_SEC = 5.0
+
+RUN_BUDGET_SEC = 90.0
+FINAL_STAGE_RESERVE_SEC = 20.0
+MIN_SOURCE_TIMEOUT_SEC = 0.5
 
 # --- Classification patterns -----------------------------------------------
 _DELIVERED_RE = re.compile(
@@ -137,22 +151,18 @@ _ITEM_STOPWORDS = frozenset({
 _UNCHECKED_LINE_RE = re.compile(r"^\s*(?:[-*•]\s*\[\s*\]|☐|◯)\s*(.+?)\s*$")
 
 
-def _local_now() -> dt.datetime:
-    return dt.datetime.now().astimezone()
-
-
-def _parse_ts(value: Any) -> tuple[float, dt.datetime | None]:
+def _parse_ts(value: Any, tz: dt.tzinfo | None = None) -> tuple[float, dt.datetime | None]:
     """Parse epoch seconds/ms or ISO string into (epoch_seconds, aware_dt)."""
     if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0:
         epoch = float(value)
         if epoch > 1e12:
             epoch /= 1000.0
         try:
-            return epoch, dt.datetime.fromtimestamp(epoch).astimezone()
+            return epoch, dt.datetime.fromtimestamp(epoch, tz=dt.timezone.utc).astimezone(tz)
         except (OSError, OverflowError, ValueError):
             return 0.0, None
     if isinstance(value, str) and value.strip():
-        parsed = home_vetting._parse_iso(value.strip())
+        parsed = home_vetting._parse_iso(value.strip(), tz=tz)
         if parsed is not None:
             return parsed.timestamp(), parsed
     return 0.0, None
@@ -194,7 +204,7 @@ def _matches_same_item(
     return False
 
 
-def _sanitize_thread(raw: Any, fallback_account: str = "") -> dict[str, Any] | None:
+def _sanitize_thread(raw: Any, fallback_account: str = "", *, tz: dt.tzinfo | None = None) -> dict[str, Any] | None:
     if not isinstance(raw, dict):
         return None
     account = home_vetting.sanitize_text(raw.get("account") or fallback_account, limit=80).lower()
@@ -204,7 +214,7 @@ def _sanitize_thread(raw: Any, fallback_account: str = "") -> dict[str, Any] | N
     sender = home_vetting.sanitize_text(raw.get("from") or "", limit=120)
     if not subject and not snippet:
         return None
-    epoch, parsed_dt = _parse_ts(raw.get("timestamp") or raw.get("date"))
+    epoch, parsed_dt = _parse_ts(raw.get("timestamp") or raw.get("date"), tz=tz)
     date_iso = parsed_dt.isoformat(timespec="seconds") if parsed_dt else home_vetting.sanitize_text(raw.get("date") or "", limit=40)
     return {
         "id": thread_id,
@@ -294,6 +304,53 @@ def render_gmail_repl_script(
     )
 
 
+class RunBudget:
+    """Total wall-clock budget for one feeder run.
+
+    Sources ask `source_timeout()` for their deadline, which is their own timeout clamped
+    to what is left after reserving `reserve` seconds for the cache write and snapshot refresh.
+    """
+
+    def __init__(
+        self,
+        total: float = RUN_BUDGET_SEC,
+        *,
+        reserve: float = FINAL_STAGE_RESERVE_SEC,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self.total = max(1.0, float(total))
+        self.reserve = max(0.0, min(float(reserve), self.total / 2.0))
+        self._clock = clock
+        self._start = clock()
+
+    def elapsed(self) -> float:
+        """Seconds since the run started."""
+        return self._clock() - self._start
+
+    def remaining(self) -> float:
+        """Seconds left in the total budget (never negative)."""
+        return max(0.0, self.total - self.elapsed())
+
+    def source_timeout(self, wanted: float) -> float:
+        """Clamp a source's own timeout to the budget left before the final-stage reserve."""
+        return max(0.0, min(float(wanted), self.remaining() - self.reserve))
+
+
+def _warn(message: str) -> None:
+    """Print one WARN line to stderr."""
+    print(message, file=sys.stderr, flush=True)
+
+
+def _run_killable(
+    cmd: list[str],
+    *,
+    timeout: float,
+    input_text: str | None = None,
+) -> home_snapshot.KillableResult:
+    """Run a source command in its own process group, SIGKILLed on timeout (see `home_snapshot.run_killable_sync`)."""
+    return home_snapshot.run_killable_sync(cmd, timeout=timeout, input_text=input_text)
+
+
 def fetch_personal_gmail(
     *,
     target_accounts: tuple[str, ...] = TARGET_ACCOUNTS,
@@ -301,7 +358,7 @@ def fetch_personal_gmail(
     max_threads: int = MAX_THREADS_PER_ACCOUNT,
     aside_bin: str | None = None,
     account: str | None = None,
-    timeout: int = GMAIL_TIMEOUT_SEC,
+    timeout: float = GMAIL_TIMEOUT_SEC,
 ) -> dict[str, Any]:
     """Fetch recent threads for the personal Gmails in ONE read-only `aside repl` call (fail-safe `{}`)."""
     if not target_accounts:
@@ -317,16 +374,9 @@ def fetch_personal_gmail(
         query=query,
         max_threads=max_threads,
     )
-    try:
-        proc = subprocess.run(
-            cmd,
-            input=script,
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
+    proc = _run_killable(cmd, timeout=timeout, input_text=script)
+    if proc.timed_out:
+        _warn(f"WARN: personal gmail source timed out after {float(timeout):.1f}s; using empty Gmail data")
         return {}
     if proc.returncode != 0:
         return {}
@@ -377,7 +427,7 @@ def classify_personal_emails(
     seen_keys: set[tuple[str, str]] = set()
     cleaned_threads: list[dict[str, Any]] = []
     for raw in threads:
-        clean = _sanitize_thread(raw)
+        clean = _sanitize_thread(raw, tz=current.tzinfo)
         if clean is not None:
             cleaned_threads.append(clean)
     cleaned_threads.sort(key=lambda t: (-float(t.get("timestamp") or 0.0), t.get("id") or ""))
@@ -413,7 +463,7 @@ def classify_personal_emails(
         sender = t["from"]
         combined = f"{subject} {snippet}"
         ts = float(t.get("timestamp") or 0.0)
-        _, parsed_dt = _parse_ts(ts or t.get("date"))
+        _, parsed_dt = _parse_ts(ts or t.get("date"), tz=current.tzinfo)
 
         # 1. School digest (latest 3 days)
         if _SCHOOL_DIGEST_RE.search(subject):
@@ -488,31 +538,30 @@ def extract_unchecked_checklist_items(text: str, *, limit: int = MAX_UNCHECKED_P
     return out
 
 
-def fetch_recent_apple_notes(
-    now_dt: dt.datetime | None = None,
-    *,
-    timeout: int = NOTES_TIMEOUT_SEC,
-    skip_folders: frozenset[str] = SKIP_NOTE_FOLDERS,
-    max_notes: int = MAX_NOTES,
-) -> list[dict[str, Any]]:
-    """Fetch recent Apple Notes (last 7 days) via fast JXA osascript (fail-safe `[]`)."""
-    current = now_dt or _local_now()
-    if current.tzinfo is None:
-        current = current.astimezone()
-    cutoff_ms = int((current - dt.timedelta(days=NOTES_WINDOW_DAYS)).timestamp() * 1000)
-    skip_json = json.dumps(sorted(skip_folders))
-    jxa = (
+def render_notes_jxa(cutoff_ms: int, skip_json: str, max_notes: int) -> str:
+    """Render the Notes JXA that bulk-fetches `modificationDate` per folder in one Apple Event.
+
+    Calling `note.modificationDate()` on every note costs one Apple Event per note (~35 s for
+    ~300 notes), so the script reads `folder.notes.modificationDate()` as a single array and only
+    touches individual notes (name, plaintext) that fall inside the cutoff window.
+    """
+    return (
         'const app = Application("Notes");\n'
-        f"const cutoff = {cutoff_ms};\n"
+        f"const cutoff = {int(cutoff_ms)};\n"
         f"const skip = new Set({skip_json});\n"
         "const out = [];\n"
         "for (const acct of app.accounts()) {\n"
-        "  for (const folder of acct.folders()) {\n"
-        "    const fname = String(folder.name() || '');\n"
+        "  const folders = acct.folders;\n"
+        "  const names = folders.name();\n"
+        "  for (let fi = 0; fi < names.length; fi++) {\n"
+        "    const fname = String(names[fi] || '');\n"
         "    if (skip.has(fname)) continue;\n"
-        "    for (const note of folder.notes()) {\n"
-        "      const mod = note.modificationDate();\n"
+        "    const notes = folders[fi].notes;\n"
+        "    const mods = notes.modificationDate();\n"
+        "    for (let i = 0; i < mods.length; i++) {\n"
+        "      const mod = mods[i];\n"
         "      if (!mod || mod.getTime() < cutoff) continue;\n"
+        "      const note = notes[i];\n"
         "      out.push({\n"
         "        folder: fname,\n"
         "        title: String(note.name() || ''),\n"
@@ -526,15 +575,25 @@ def fetch_recent_apple_notes(
         "out.sort((a, b) => b.modifiedMs - a.modifiedMs);\n"
         f"JSON.stringify(out.slice(0, {int(max_notes) * 2}));\n"
     )
-    try:
-        proc = subprocess.run(
-            ["/usr/bin/osascript", "-l", "JavaScript", "-e", jxa],
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
+
+
+def fetch_recent_apple_notes(
+    now_dt: dt.datetime | None = None,
+    *,
+    timeout: float = NOTES_TIMEOUT_SEC,
+    skip_folders: frozenset[str] = SKIP_NOTE_FOLDERS,
+    max_notes: int = MAX_NOTES,
+) -> list[dict[str, Any]]:
+    """Fetch recent Apple Notes (last 7 days) via one killable bulk JXA osascript call (fail-safe `[]`)."""
+    current = now_dt or _local_now()
+    if current.tzinfo is None:
+        current = current.astimezone()
+    cutoff_ms = int((current - dt.timedelta(days=NOTES_WINDOW_DAYS)).timestamp() * 1000)
+    skip_json = json.dumps(sorted(skip_folders))
+    jxa = render_notes_jxa(cutoff_ms, skip_json, max_notes)
+    proc = _run_killable(["/usr/bin/osascript", "-l", "JavaScript", "-e", jxa], timeout=timeout)
+    if proc.timed_out:
+        _warn(f"WARN: apple notes source timed out after {float(timeout):.1f}s; using empty notes")
         return []
     if proc.returncode != 0:
         return []
@@ -577,21 +636,34 @@ def fetch_personal_calendar_events(
     db_path: Path | None = None,
     days_ahead: int = CALENDAR_WINDOW_DAYS,
     max_events: int = MAX_CALENDAR_EVENTS,
+    timeout: float | None = None,
 ) -> list[dict[str, Any]]:
-    """Read upcoming personal Calendar.sqlitedb events in user context (fail-safe `[]`)."""
+    """Read upcoming personal Calendar.sqlitedb events in a killable child (fail-safe `[]`).
+
+    The read is bounded by `timeout` seconds (default `config.PERSONAL_CALENDAR_READ_TIMEOUT`).
+    On timeout or error one WARN line is printed to stderr and `[]` is returned so the caller
+    falls back to `preserve_cached_calendar_events`.
+    """
     current = now_dt or _local_now()
     if current.tzinfo is None:
         current = current.astimezone()
     target = db_path or config.PERSONAL_CALENDAR_DB
+    deadline = config.PERSONAL_CALENDAR_READ_TIMEOUT if timeout is None else float(timeout)
     try:
-        events, _err = home_snapshot.read_personal_calendar_events_sync(
+        events, err = home_snapshot.read_personal_calendar_events_sync(
             target,
             current,
             days_ahead=days_ahead,
+            timeout=deadline,
         )
-    except Exception:
-        return []
+    except Exception as exc:
+        events, err = None, type(exc).__name__
     if not isinstance(events, list):
+        detail = f"timed out after {deadline:.1f}s" if err == "timeout" else f"failed ({err or 'unknown'})"
+        _warn(
+            f"WARN: personal calendar source {target.name} {detail}; using cached events "
+            "(TCC/AppData approval pending?)"
+        )
         return []
 
     sanitized: list[dict[str, Any]] = []
@@ -638,10 +710,10 @@ def preserve_cached_calendar_events(
     if not isinstance(raw_events, list) or not raw_events:
         return [], None
     ts_str = str(existing.get("calendarUpdatedAt") or existing.get("updatedAt") or "").strip()
-    _, parsed_dt = _parse_ts(ts_str)
+    _, parsed_dt = _parse_ts(ts_str, tz=current.tzinfo)
     if parsed_dt is None:
         return [], None
-    age_seconds = (current - parsed_dt).total_seconds()
+    age_seconds = current.timestamp() - parsed_dt.timestamp()
     if age_seconds < -300 or age_seconds > max_age_hours * 3600.0:
         return [], None
     preserved = [ev for ev in raw_events if isinstance(ev, dict)][:MAX_CALENDAR_EVENTS]
@@ -731,18 +803,62 @@ def _refresh_home_snapshot(
     snapshot_output: Path,
     *,
     vetting_output: Path | None = None,
+    skip_live_calendar: bool = False,
 ) -> None:
+    """Rebuild home-snapshot.json from the fresh cache.
+
+    With `skip_live_calendar`, the snapshot's personalCalendar source is pointed at a path
+    that does not exist so it serves the cached events instead of re-probing a Calendar.sqlitedb
+    that just timed out.
+    """
     prev_cache_path = config.PERSONAL_CACHE_PATH
     prev_vetting_path = config.HOME_VETTING_FILE
+    prev_calendar_db = config.PERSONAL_CALENDAR_DB
     try:
         if cache_output != prev_cache_path:
             config.PERSONAL_CACHE_PATH = cache_output
         if vetting_output is not None and vetting_output != prev_vetting_path:
             config.HOME_VETTING_FILE = vetting_output
+        if skip_live_calendar:
+            config.PERSONAL_CALENDAR_DB = cache_output.parent / ".calendar-unavailable.sqlitedb"
         asyncio.run(home_snapshot.collect_and_save(snapshot_output))
     finally:
         config.PERSONAL_CACHE_PATH = prev_cache_path
         config.HOME_VETTING_FILE = prev_vetting_path
+        config.PERSONAL_CALENDAR_DB = prev_calendar_db
+
+
+def _start_budget_watchdog(total: float, state: dict[str, Any]) -> threading.Timer:
+    """Arm a last-resort timer that hard-exits the process when the run budget is spent.
+
+    A thread blocked in a TCC-held `open()` cannot be interrupted, so the only guaranteed
+    way to finish before bb's 120 s kill is `os._exit`. Exits 0 when the personal cache was
+    already written (the run degraded but produced data), otherwise 1.
+    """
+
+    def _expire() -> None:
+        _warn(
+            f"WARN: feeder run budget {total:.0f}s exhausted during {state.get('stage') or 'run'}; exiting"
+        )
+        try:
+            sys.stdout.flush()
+        except (OSError, ValueError):
+            pass
+        os._exit(0 if state.get("cache_written") else 1)
+
+    timer = threading.Timer(max(1.0, float(total)), _expire)
+    timer.daemon = True
+    timer.start()
+    return timer
+
+
+def _source_timeout(budget: RunBudget, wanted: float, label: str) -> float | None:
+    """Return a budget-clamped timeout for a source, or None (with a WARN) when no budget is left."""
+    allowed = budget.source_timeout(wanted)
+    if allowed < MIN_SOURCE_TIMEOUT_SEC:
+        _warn(f"WARN: run budget exhausted; skipping {label} source")
+        return None
+    return allowed
 
 
 def _run_vetting_pass(
@@ -816,26 +932,64 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--gmail-timeout",
-        type=int,
+        type=float,
         default=GMAIL_TIMEOUT_SEC,
         help="Timeout in seconds for the batched `aside repl` Gmail call.",
     )
     parser.add_argument(
         "--notes-timeout",
-        type=int,
+        type=float,
         default=NOTES_TIMEOUT_SEC,
         help="Timeout in seconds for Apple Notes osascript.",
     )
+    parser.add_argument(
+        "--calendar-timeout",
+        type=float,
+        default=config.PERSONAL_CALENDAR_READ_TIMEOUT,
+        help="Hard deadline in seconds for the killable Calendar.sqlitedb read.",
+    )
+    parser.add_argument(
+        "--budget",
+        type=float,
+        default=RUN_BUDGET_SEC,
+        help="Total run budget in seconds (keep below the 120 s bb automation timeout).",
+    )
     args = parser.parse_args(argv)
 
+    budget = RunBudget(args.budget)
+    state: dict[str, Any] = {"stage": "collect", "cache_written": False}
+    watchdog = _start_budget_watchdog(budget.total, state)
+    try:
+        return _run(args, budget, state)
+    finally:
+        watchdog.cancel()
+
+
+def _run(args: argparse.Namespace, budget: RunBudget, state: dict[str, Any]) -> int:
+    """Collect sources within `budget`, write the cache, then vet and refresh the snapshot."""
     now_dt = _local_now()
-    if TARGET_ACCOUNTS:
-        gmail_raw = fetch_personal_gmail(timeout=args.gmail_timeout)
-    else:
+    state["stage"] = "gmail"
+    gmail_timeout = _source_timeout(budget, args.gmail_timeout, "personal gmail")
+    if not TARGET_ACCOUNTS:
         print("SKIP: Gmail (no personalEmails in the profile)", file=sys.stderr)
         gmail_raw = {}
-    notes = fetch_recent_apple_notes(now_dt=now_dt, timeout=args.notes_timeout)
-    calendar_events = fetch_personal_calendar_events(now_dt=now_dt)
+    else:
+        gmail_raw = fetch_personal_gmail(timeout=gmail_timeout) if gmail_timeout is not None else {}
+    state["stage"] = "notes"
+    notes_timeout = _source_timeout(budget, args.notes_timeout, "apple notes")
+    notes = (
+        fetch_recent_apple_notes(now_dt=now_dt, timeout=notes_timeout)
+        if notes_timeout is not None
+        else []
+    )
+    state["stage"] = "calendar"
+    calendar_timeout = _source_timeout(budget, args.calendar_timeout, "personal calendar")
+    calendar_events = (
+        fetch_personal_calendar_events(now_dt=now_dt, timeout=calendar_timeout)
+        if calendar_timeout is not None
+        else []
+    )
+    live_calendar_ok = bool(calendar_events)
     calendar_updated_at: str | None = None
     if not calendar_events:
         calendar_events, calendar_updated_at = preserve_cached_calendar_events(
@@ -864,13 +1018,18 @@ def main(argv: list[str] | None = None) -> int:
             )
         return 0
 
+    state["stage"] = "cache write"
     try:
         write_json_atomic(args.output, payload)
     except OSError as exc:
         print(f"ERROR: could not write personal cache file: {type(exc).__name__}", file=sys.stderr)
         return 1
+    state["cache_written"] = True
 
-    if not args.no_vet:
+    if not args.no_vet and budget.remaining() <= budget.reserve:
+        _warn(f"WARN: run budget low ({budget.remaining():.0f}s left); skipping home vetting")
+    elif not args.no_vet:
+        state["stage"] = "home vetting"
         try:
             vet_result = _run_vetting_pass(
                 cache_output=args.output,
@@ -886,11 +1045,13 @@ def main(argv: list[str] | None = None) -> int:
             print(f"WARN: home vetting failed: {type(exc).__name__}", file=sys.stderr)
 
     if not args.no_snapshot:
+        state["stage"] = "home snapshot refresh"
         try:
             _refresh_home_snapshot(
                 args.output,
                 args.snapshot_output,
                 vetting_output=args.vetting_output,
+                skip_live_calendar=not live_calendar_ok,
             )
         except Exception as exc:
             print(f"ERROR: home snapshot refresh failed: {type(exc).__name__}", file=sys.stderr)

@@ -2,7 +2,7 @@
  * Haptic feedback for taps on buttons, links and menu actions.
  *
  * Ported from the bb haptics plugin (~/.bb-plugins-dev/bb-plugin-haptics, commit 565f923), whose
- * iOS behaviour was measured on Basal's iPhone.
+ * iOS behaviour was measured on a real iPhone.
  *
  * iOS: Safari has no Vibration API. It plays the system tick only when a real tap toggles an
  * `<input type="checkbox" switch>`. Programmatic clicks do not buzz. Every leaf control gets a

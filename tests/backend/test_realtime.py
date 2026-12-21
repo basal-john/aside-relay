@@ -2,11 +2,13 @@
 import asyncio
 import json
 from types import SimpleNamespace
+from unittest import skipUnless
 from unittest.mock import AsyncMock, Mock, patch
 
 from tests.backend import support
 
 from fastapi.testclient import TestClient
+from starlette import websockets
 from starlette.websockets import WebSocketDisconnect
 
 import server
@@ -24,6 +26,41 @@ class FakeSocket:
         if self.fail:
             raise ConnectionError("socket closed")
         self.payloads.append(json.loads(value))
+
+
+class WebSocketCleanupTests(support.IsolatedBackendTest):
+    def setUp(self):
+        super().setUp()
+        self.hub = server.Hub()
+        self.enterContext(patch.object(server, "hub", self.hub))
+        self.socket = Mock(spec=server.WebSocket)
+        self.socket.headers = {"authorization": f"Bearer {support.TEST_TOKEN}"}
+        self.hub._subs[SESSION_ID] = {self.socket}
+
+    def assert_socket_removed(self):
+        self.assertNotIn(self.socket, self.hub.clients)
+        self.assertNotIn(self.socket, self.hub.socket_digests)
+        self.assertNotIn(SESSION_ID, self.hub._subs)
+        self.socket.close.assert_awaited_once()
+
+    @skipUnless(hasattr(websockets, "WebSocketDisconnected"), "requires WebSocketDisconnected")
+    async def test_receive_disconnected_exits_quietly(self):
+        self.socket.receive_text.side_effect = websockets.WebSocketDisconnected("closed")
+        with self.assertNoLogs(server.log, level="ERROR"):
+            await server.ws_endpoint(self.socket)
+        self.socket.receive_text.assert_awaited_once()
+        self.assert_socket_removed()
+
+    async def test_unexpected_handler_error_is_logged(self):
+        self.socket.receive_text.return_value = "{}"
+        error = RuntimeError("boom")
+        with patch.object(server, "_handle_ws", side_effect=error), self.assertLogs(
+            server.log, level="ERROR"
+        ) as logs:
+            await server.ws_endpoint(self.socket)
+        self.assertEqual([record.getMessage() for record in logs.records], ["ws error"])
+        self.assertIs(logs.records[0].exc_info[1], error)
+        self.assert_socket_removed()
 
 
 class RealtimeWebSocketTests(support.IsolatedBackendTest):

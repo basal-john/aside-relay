@@ -2,10 +2,13 @@
 from __future__ import annotations
 
 import datetime as dt
+import io
 import json
+import os
 import sqlite3
 import stat
-import subprocess
+import threading
+import time
 from unittest.mock import MagicMock, patch
 
 from tests.backend import support
@@ -58,29 +61,34 @@ class RefreshPersonalCacheTests(support.IsolatedBackendTest):
                 }
             ],
         }
-        ok_proc = MagicMock(
+        ok_proc = home_snapshot.KillableResult(
             returncode=0,
             stdout=f"noise line\n{feeder.GMAIL_MARKER}{json.dumps(fake_payload)}\n",
             stderr="",
+            timed_out=False,
         )
-        with patch.object(subprocess, "run", return_value=ok_proc) as run_mock:
+        with patch.object(feeder, "_run_killable", return_value=ok_proc) as run_mock:
             result = feeder.fetch_personal_gmail(aside_bin="/usr/local/bin/aside", account="u0")
         self.assertEqual(run_mock.call_count, 1)
         cmd = run_mock.call_args[0][0]
         self.assertEqual(cmd, ["/usr/local/bin/aside", "repl", "--account", "u0", "--file", "-"])
+        self.assertIn("gmail.search(uid, query)", run_mock.call_args.kwargs["input_text"])
         self.assertEqual(result["accounts"], {"alex@example.com": 0, "alex.family@example.com": 2})
         self.assertEqual(len(result["threads"]), 1)
         self.assertNotIn("supersecrettoken123456", result["threads"][0]["snippet"])
         self.assertIn("[REDACTED]", result["threads"][0]["snippet"])
 
         # Offline / non-zero exit fails safe to {}
-        err_proc = MagicMock(returncode=1, stdout="", stderr="Aside browser offline")
-        with patch.object(subprocess, "run", return_value=err_proc):
+        err_proc = home_snapshot.KillableResult(1, "", "Aside browser offline", False)
+        with patch.object(feeder, "_run_killable", return_value=err_proc):
             self.assertEqual(feeder.fetch_personal_gmail(), {})
 
         # Timeout fails safe to {}
-        with patch.object(subprocess, "run", side_effect=subprocess.TimeoutExpired("aside", 45)):
-            self.assertEqual(feeder.fetch_personal_gmail(), {})
+        timed_out = home_snapshot.KillableResult(None, "", "", True)
+        with patch.object(feeder, "_run_killable", return_value=timed_out), \
+                patch("sys.stderr", new_callable=io.StringIO) as err:
+            self.assertEqual(feeder.fetch_personal_gmail(timeout=3), {})
+        self.assertIn("WARN: personal gmail source timed out after 3.0s", err.getvalue())
 
     def test_classify_personal_emails_buckets_and_delivered_suppression(self):
         now_ts = FIXED_NOW.timestamp()
@@ -231,16 +239,20 @@ class RefreshPersonalCacheTests(support.IsolatedBackendTest):
                 "plaintext": "Header\n- [x] Done item\n- [ ] Pack adapter\n☐ Buy ibuprofen\nNormal line password=secretval",
             },
         ]
-        ok_proc = MagicMock(returncode=0, stdout=json.dumps(raw_notes), stderr="")
-        with patch.object(subprocess, "run", return_value=ok_proc):
+        ok_proc = home_snapshot.KillableResult(0, json.dumps(raw_notes), "", False)
+        with patch.object(feeder, "_run_killable", return_value=ok_proc) as run_mock:
             notes = feeder.fetch_recent_apple_notes(now_dt=FIXED_NOW)
+        jxa = run_mock.call_args[0][0][-1]
+        self.assertIn("notes.modificationDate()", jxa)
+        self.assertNotIn("for (const note of folder.notes())", jxa)
         self.assertEqual(len(notes), 1)
         self.assertEqual(notes[0]["folder"], "Notes")
         self.assertEqual(notes[0]["title"], "Packing reminders")
         self.assertEqual(notes[0]["uncheckedItems"], ["Pack adapter", "Buy ibuprofen"])
 
         # Timeout fails safe to []
-        with patch.object(subprocess, "run", side_effect=subprocess.TimeoutExpired("osascript", 10)):
+        with patch.object(feeder, "_run_killable", return_value=home_snapshot.KillableResult(None, "", "", True)), \
+                patch("sys.stderr", new_callable=io.StringIO):
             self.assertEqual(feeder.fetch_recent_apple_notes(now_dt=FIXED_NOW), [])
 
     def test_cli_writes_atomic_0600_and_honors_no_vet_and_force_vet(self):
@@ -350,16 +362,19 @@ class RefreshPersonalCacheTests(support.IsolatedBackendTest):
         self.assertEqual(len(fallback["comingUp"]), 4)
 
         # Missing or TCC-denied Calendar.sqlitedb fails gracefully to []
-        self.assertEqual(
-            feeder.fetch_personal_calendar_events(now_dt=FIXED_NOW, db_path=self.root / "missing.sqlitedb"),
-            [],
-        )
-        with patch.object(
-            home_snapshot,
-            "read_personal_calendar_events_sync",
-            return_value=(None, "sqlite:OperationalError"),
-        ):
-            self.assertEqual(feeder.fetch_personal_calendar_events(now_dt=FIXED_NOW, db_path=cal_db), [])
+        with patch("sys.stderr", new_callable=io.StringIO) as err:
+            self.assertEqual(
+                feeder.fetch_personal_calendar_events(now_dt=FIXED_NOW, db_path=self.root / "missing.sqlitedb"),
+                [],
+            )
+            with patch.object(
+                home_snapshot,
+                "read_personal_calendar_events_sync",
+                return_value=(None, "sqlite:OperationalError"),
+            ):
+                self.assertEqual(feeder.fetch_personal_calendar_events(now_dt=FIXED_NOW, db_path=cal_db), [])
+        self.assertIn("failed (missing)", err.getvalue())
+        self.assertIn("failed (sqlite:OperationalError)", err.getvalue())
 
     def test_main_preserves_cached_calendar_events_under_12h_when_calendar_returns_empty(self):
         cached_events = [
@@ -435,3 +450,152 @@ class RefreshPersonalCacheTests(support.IsolatedBackendTest):
         self.assertEqual(written2["calendarEvents"], [])
         self.assertEqual(written2["counts"]["calendarEvents"], 0)
 
+
+class FeederHangGuardTests(support.IsolatedBackendTest):
+    """The feeder must never block on a TCC-held path or overrun bb's 120 s automation timeout."""
+
+    def setUp(self):
+        super().setUp()
+        self.personal_cache = self.root / "state" / "personal-cache.json"
+        self.enterContext(patch.object(config, "PERSONAL_CACHE_PATH", self.personal_cache))
+        self.enterContext(patch.object(config, "PERSONAL_CALENDAR_DB", self.root / "Calendar.sqlitedb"))
+        self.cached_events = [{
+            "uuid": "ev-cached",
+            "calendar": "Family",
+            "summary": "Flight to Singapore (QR 944)",
+            "description": "",
+            "date": "2026-12-18",
+            "startAt": "2026-12-18T19:05:00+01:00",
+            "startTimestamp": dt.datetime(2026, 12, 18, 19, 5, tzinfo=FIXED_NOW.tzinfo).timestamp(),
+            "allDay": False,
+        }]
+        feeder.write_json_atomic(
+            self.personal_cache,
+            feeder.build_personal_cache_payload(
+                {"accounts": {}, "threads": []},
+                [],
+                calendar_events=self.cached_events,
+                now_dt=FIXED_NOW - dt.timedelta(hours=1),
+            ),
+        )
+
+    def _write_fake_db(self):
+        db = self.root / "fake.sqlitedb"
+        db.write_bytes(b"")
+        return db
+
+    def test_run_killable_sync_kills_process_group_when_grandchild_holds_pipes(self):
+        started = time.monotonic()
+        result = home_snapshot.run_killable_sync(["/bin/sh", "-c", "sleep 30 & sleep 30"], timeout=0.5)
+        elapsed = time.monotonic() - started
+        self.assertTrue(result.timed_out)
+        self.assertIsNone(result.returncode)
+        self.assertLess(elapsed, 3.0)
+
+        ok = home_snapshot.run_killable_sync(["/bin/cat"], timeout=5.0, input_text="hello")
+        self.assertFalse(ok.timed_out)
+        self.assertEqual((ok.returncode, ok.stdout), (0, "hello"))
+
+    def test_hanging_calendar_child_returns_within_deadline_and_main_uses_cached_events(self):
+        db = self._write_fake_db()
+        with patch.object(home_snapshot, "_CALENDAR_CHILD_SCRIPT", "import time\ntime.sleep(30)\n"), \
+                patch("sys.stderr", new_callable=io.StringIO) as err:
+            started = time.monotonic()
+            events, reason = home_snapshot.read_personal_calendar_events_sync(db, FIXED_NOW, timeout=0.5)
+            self.assertLess(time.monotonic() - started, 3.0)
+            self.assertIsNone(events)
+            self.assertEqual(reason, "timeout")
+
+            with patch.object(config, "PERSONAL_CALENDAR_DB", db), \
+                    patch.object(feeder, "_local_now", return_value=FIXED_NOW), \
+                    patch.object(feeder, "fetch_personal_gmail", return_value={"accounts": {}, "threads": []}), \
+                    patch.object(feeder, "fetch_recent_apple_notes", return_value=[]):
+                started = time.monotonic()
+                rc = feeder.main([
+                    "--output", str(self.personal_cache),
+                    "--no-vet",
+                    "--no-snapshot",
+                    "--calendar-timeout", "0.5",
+                ])
+                elapsed = time.monotonic() - started
+
+        self.assertEqual(rc, 0)
+        self.assertLess(elapsed, 3.0)
+        warn_lines = [line for line in err.getvalue().splitlines() if line.startswith("WARN:")]
+        self.assertEqual(len(warn_lines), 1)
+        self.assertIn("personal calendar source fake.sqlitedb timed out after 0.5s", warn_lines[0])
+        self.assertIn("TCC/AppData approval pending?", warn_lines[0])
+        written = json.loads(self.personal_cache.read_text(encoding="utf-8"))
+        self.assertEqual([ev["uuid"] for ev in written["calendarEvents"]], ["ev-cached"])
+
+    def test_blocking_fifo_calendar_db_times_out_in_child_and_bridge_serves_cache(self):
+        fifo = self.root / "Calendar.fifo"
+        os.mkfifo(fifo)
+        started = time.monotonic()
+        result = home_snapshot._read_personal_calendar_sync(
+            fifo,
+            FIXED_NOW,
+            cache_path=self.personal_cache,
+            timeout=0.5,
+        )
+        self.assertLess(time.monotonic() - started, 3.0)
+        self.assertEqual(result.get("source"), "cache")
+        self.assertEqual([item["title"] for item in result["comingUp"]], ["Flight to Singapore (QR 944)"])
+
+    def test_run_budget_clamps_sources_and_skips_them_once_spent(self):
+        clock = [100.0]
+        budget = feeder.RunBudget(90.0, reserve=20.0, clock=lambda: clock[0])
+        self.assertEqual(budget.source_timeout(45.0), 45.0)
+        clock[0] += 60.0
+        self.assertAlmostEqual(budget.source_timeout(45.0), 10.0)
+        self.assertAlmostEqual(budget.remaining(), 30.0)
+        clock[0] += 15.0
+        self.assertEqual(budget.source_timeout(45.0), 0.0)
+
+        fake_clock = [0.0]
+
+        class FakeBudget(feeder.RunBudget):
+            def __init__(self, total, **_kwargs):
+                super().__init__(total, reserve=20.0, clock=lambda: fake_clock[0])
+
+        seen: dict[str, float] = {}
+
+        def slow_gmail(*, timeout):
+            seen["gmail"] = timeout
+            fake_clock[0] += 80.0
+            return {"accounts": {}, "threads": []}
+
+        notes_mock = MagicMock(return_value=[])
+        calendar_mock = MagicMock(return_value=[])
+        with patch.object(feeder, "RunBudget", FakeBudget), \
+                patch.object(feeder, "_local_now", return_value=FIXED_NOW), \
+                patch.object(feeder, "fetch_personal_gmail", side_effect=slow_gmail), \
+                patch.object(feeder, "fetch_recent_apple_notes", notes_mock), \
+                patch.object(feeder, "fetch_personal_calendar_events", calendar_mock), \
+                patch("sys.stderr", new_callable=io.StringIO) as err:
+            rc = feeder.main(["--output", str(self.personal_cache), "--no-vet", "--no-snapshot", "--budget", "90"])
+
+        self.assertEqual(rc, 0)
+        self.assertEqual(seen["gmail"], 45.0)
+        notes_mock.assert_not_called()
+        calendar_mock.assert_not_called()
+        self.assertIn("skipping apple notes source", err.getvalue())
+        self.assertIn("skipping personal calendar source", err.getvalue())
+        written = json.loads(self.personal_cache.read_text(encoding="utf-8"))
+        self.assertEqual([ev["uuid"] for ev in written["calendarEvents"]], ["ev-cached"])
+
+    def test_budget_watchdog_hard_exits_with_status_reflecting_cache_write(self):
+        fired = threading.Event()
+        codes: list[int] = []
+
+        def fake_exit(code):
+            codes.append(code)
+            fired.set()
+
+        with patch.object(feeder.os, "_exit", side_effect=fake_exit), \
+                patch("sys.stderr", new_callable=io.StringIO) as err:
+            timer = feeder._start_budget_watchdog(1.0, {"stage": "home snapshot refresh", "cache_written": True})
+            self.assertTrue(fired.wait(5.0))
+            timer.cancel()
+        self.assertEqual(codes, [0])
+        self.assertIn("budget 1s exhausted during home snapshot refresh", err.getvalue())

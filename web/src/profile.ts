@@ -22,6 +22,17 @@ export type ClientProfile = {
   };
   /** The child's name, used to find their school items on the Personal rail. */
   childName?: string;
+  /** Trip vocabulary for the Personal Hero rail. */
+  travel?: {
+    /** Extra words that mark a pre-trip action worth surfacing first. */
+    prepTerms?: string[];
+    /** Words in the daily lead that never count as a keyword match (the trip's place names). */
+    briefingStopwords?: string[];
+    /** Senders whose near-identical mails collapse to one Hero row. */
+    mailDedupeTerms?: string[];
+    /** Extra place name to short code mappings for travel legs (e.g. home city to its station code). */
+    placeCodes?: Record<string, string>;
+  };
 };
 
 export const PROFILE_STORAGE_KEY = 'asideRelayProfile';
@@ -85,6 +96,23 @@ export function sanitizeProfile(raw: unknown): ClientProfile {
     }
   }
   if (text(source.childName)) out.childName = text(source.childName);
+  const travel = source.travel;
+  if (travel && typeof travel === 'object') {
+    const t = travel as Record<string, unknown>;
+    const cleanTravel: NonNullable<ClientProfile['travel']> = {};
+    for (const key of ['prepTerms', 'briefingStopwords', 'mailDedupeTerms'] as const) {
+      const list = strings(t[key]);
+      if (list.length) cleanTravel[key] = list;
+    }
+    const codes = t.placeCodes;
+    if (codes && typeof codes === 'object' && !Array.isArray(codes)) {
+      const entries = Object.entries(codes as Record<string, unknown>)
+        .filter((entry): entry is [string, string] => entry[0].trim() !== '' && typeof entry[1] === 'string' && entry[1].trim() !== '')
+        .map(([place, code]) => [place.trim(), code.trim()] as [string, string]);
+      if (entries.length) cleanTravel.placeCodes = Object.fromEntries(entries);
+    }
+    if (Object.keys(cleanTravel).length) out.travel = cleanTravel;
+  }
   return out;
 }
 

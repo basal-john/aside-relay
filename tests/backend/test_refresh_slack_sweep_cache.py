@@ -218,7 +218,7 @@ class RefreshSlackSweepCacheTests(support.IsolatedBackendTest):
                             "ts": _ts(-3600),
                             "user": "U333",
                             "authorName": "Mira",
-                            "text": "Should we cancel QECing?",
+                            "text": "Should we cancel testcing?",
                             "reply_count": 1,
                         },
                     ],
@@ -228,7 +228,7 @@ class RefreshSlackSweepCacheTests(support.IsolatedBackendTest):
                             "thread_ts": _ts(-3600),
                             "user": "U333",
                             "authorName": "Mira",
-                            "text": "Should we cancel QECing?",
+                            "text": "Should we cancel testcing?",
                         },
                         {
                             "ts": ts_basal_replied_thread,

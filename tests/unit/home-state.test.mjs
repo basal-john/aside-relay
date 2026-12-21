@@ -333,7 +333,7 @@ test('V6.1 buildWorkNeedsYou, buildPersonalToday, cleanDisplayText, and fallback
     date: '2026-12-15',
     scope: 'personal',
     overdue: [
-      { id: 'ov1', source: 'Due', title: 'Rug return label', displayTitle: 'Send rug return label', displayMeta: 'Overdue · 10:00', age: 'Overdue · 10:00', kind: 'due', overdue: true, prefill: 'Rug' },
+      { id: 'ov1', source: 'Due', title: 'Rug return label', displayTitle: 'Send parcel return label', displayMeta: 'Overdue · 10:00', age: 'Overdue · 10:00', kind: 'due', overdue: true, prefill: 'Rug' },
     ],
     needsMe: [
       { id: 'dec1', source: 'Decision', title: 'Taxi booking — Confirm van', displayTitle: 'Confirm Springfield taxi van', displayMeta: 'Open chat', age: '12m', kind: 'decision', sessionId: 's-1', prefill: '' },
@@ -344,7 +344,7 @@ test('V6.1 buildWorkNeedsYou, buildPersonalToday, cleanDisplayText, and fallback
   assert.deepEqual(
     pToday.map(i => [i.id, i.displayTitle, i.displayMeta, Boolean(i.overdue)]),
     [
-      ['ov1', 'Send rug return label', 'Overdue · 10:00', true],
+      ['ov1', 'Send parcel return label', 'Overdue · 10:00', true],
       ['dec1', 'Confirm Springfield taxi van', 'Open chat', false],
     ],
   );
@@ -478,7 +478,7 @@ test('sessionMatchesScope allowlists work sessions and keeps shopping/meta chats
   const workNeeds = buildWorkNeedsYou(undefined, sessions, new Set(), nowMs);
   assert.deepEqual(
     workNeeds.map(item => item.sessionId),
-    // s-qe is a Work chat but running, so it needs nothing from Basal yet (rule d).
+    // s-qe is a Work chat but running, so it needs nothing from the user yet (rule d).
     ['s-1on1'],
   );
 
@@ -490,7 +490,7 @@ test('sessionMatchesScope allowlists work sessions and keeps shopping/meta chats
   assert.equal(personalToday.some(item => item.sessionId === 's-meta'), false);
 });
 
-test('Work Needs you lists only chats waiting on Basal, never finished or running ones (rule d)', () => {
+test('Work Needs you lists only chats waiting on the user, never finished or running ones (rule d)', () => {
   const nowMs = new Date(2026, 11, 16, 17, 48, 0).getTime();
   const nowSec = Math.floor(nowMs / 1000);
   const sessions = [
@@ -505,7 +505,7 @@ test('Work Needs you lists only chats waiting on Basal, never finished or runnin
     commitments: [
       // Built while the chat still waited; the live list now says it finished.
       { id: 'aside:was-waiting', title: 'Deploy check', source: 'Chat', timeline: 'Needs reply', timelineKind: 'today', prefill: '', sessionId: 'was-waiting', ts: nowSec - 900 },
-      // Paused follow-up queues still need Basal whatever the chat status is.
+      // Paused follow-up queues still need the user whatever the chat status is.
       { id: 'followup:run', title: 'Follow-up paused: rerun', source: 'Chat', timeline: 'Paused', timelineKind: 'today', prefill: '', sessionId: 'run', ts: nowSec },
     ],
   };

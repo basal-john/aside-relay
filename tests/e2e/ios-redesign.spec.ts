@@ -1,5 +1,5 @@
 import type { Page } from '@playwright/test';
-import { test, expect, SESSION_A, SESSION_B } from './fixture';
+import { test, expect, isPhoneLayout, SESSION_A, SESSION_B } from './fixture';
 
 declare const process: { env: Record<string, string | undefined> };
 
@@ -17,7 +17,8 @@ async function setVisibility(page: Page, state: 'hidden' | 'visible') {
 }
 
 async function expectBlankChat(page: Page) {
-  await expect(page.getByRole('heading', { name: /^(What can I help with\?|Good (morning|afternoon|evening), Basal\.)$/ })).toBeVisible();
+  const heading = await isPhoneLayout(page) ? page.locator('.hr-home h1 time') : page.getByRole('heading', { name: 'What can I help with?' });
+  await expect(heading).toBeVisible();
   await expect(page.getByRole('article', { name: 'Response' })).toHaveCount(0);
   await expect(page).toHaveURL(/\/$/);
 }
@@ -54,8 +55,12 @@ test.describe('smoke', () => {
     }, SESSION_A);
     await openWorkHome(page);
     await expectBlankChat(page);
-    const pills = page.getByRole('group', { name: 'Starter prompts' }).getByRole('button');
-    for (const name of ['Slack', 'Daily brief', '1:1', 'Meetings']) await expect(pills.and(page.getByRole('button', { name, exact: true }))).toBeVisible();
+    if (await isPhoneLayout(page)) {
+      await expect(page.getByRole('button', { name: /^Slack to-dos/ })).toBeVisible();
+      await expect(page.getByRole('button', { name: /^Check work mail/ })).toBeVisible();
+    } else {
+      await expect(page.getByRole('group', { name: 'Starter prompts' }).getByRole('button')).toHaveText(['Check Slack', 'Team follow-ups', '1:1 prep', 'Daily brief']);
+    }
   });
 
   test('launch falls back cleanly to a blank chat if the remembered chat was removed', async ({ page, mockAside }) => {
@@ -67,17 +72,18 @@ test.describe('smoke', () => {
     await expect(page.getByRole('alert')).toHaveCount(0);
   });
 
-  test('personal and work cards select Opus 5.5 High over a saved Low preference', async ({ page }, testInfo) => {
+  test('personal and work cards select Opus 5.5 High over a saved Low preference', async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 900 });
     await page.addInitScript(() => localStorage.setItem('asideThinkingLevel', 'low'));
     await page.clock.setFixedTime('2026-11-22T12:00:00');
     await page.goto('/');
     const cards = page.getByRole('group', { name: 'Starter prompts' });
     await expect(cards.getByRole('button')).toHaveCount(4);
-    await cards.getByRole('button', { name: 'Review link', exact: true }).click();
+    await cards.getByRole('button', { name: 'Run due items', exact: true }).click();
     await expect(page.getByRole('button', { name: 'Model, Claude Opus 5.5 · High', exact: true })).toBeVisible();
-    await expect(page.getByRole('button', { name: /^(Work|Personal)$/ })).toHaveCount(isPhone(testInfo.project.name) ? 2 : 0);
+    await expect(page.getByRole('button', { name: /^(Work|Personal)$/ })).toHaveCount(0);
     await openWorkHome(page);
-    await cards.getByRole('button', { name: 'Slack', exact: true }).click();
+    await cards.getByRole('button', { name: 'Check Slack', exact: true }).click();
     await expect(page.getByRole('button', { name: 'Model, Claude Opus 5.5 · High', exact: true })).toBeVisible();
   });
 
@@ -93,27 +99,27 @@ test.describe('smoke', () => {
   test('a chat link still opens that chat', async ({ page }) => {
     await page.goto(`/c/${SESSION_A}`);
     await expect(page.getByRole('article', { name: 'Response' })).toContainText('Hello from the assistant.');
-    await expect(page.getByRole('heading', { name: /^(What can I help with\?|Good (morning|afternoon|evening), Basal\.)$/ })).toHaveCount(0);
+    await expect(page.locator('[data-chat-view="start"]')).toHaveCount(0);
   });
 
   test('a starter fills the composer, keeps the cursor at the end and sends nothing', async ({ page, mockAside }) => {
     await openWorkHome(page);
-    await expect(page.getByRole('group', { name: 'Starter prompts' }).getByRole('button')).toHaveCount(4);
-    await page.getByRole('button', { name: 'Slack', exact: true }).click();
+    await page.getByRole('button', { name: await isPhoneLayout(page) ? /^Slack to-dos/ : 'Check Slack' }).click();
     const composer = page.getByRole('textbox', { name: 'Message' });
-    await expect(composer).toHaveValue('Handle this Slack message or thread: ');
+    await expect(composer).toHaveValue('/slack-sweep');
     await expect(composer).toBeFocused();
-    await page.keyboard.type('Emil');
-    await expect(composer).toHaveValue('Handle this Slack message or thread: Emil');
+    await page.keyboard.type(' Emil');
+    await expect(composer).toHaveValue('/slack-sweep Emil');
     expect(mockAside.socketMessages.filter(message => message.op === 'run')).toHaveLength(0);
   });
 
   test('the 1:1 starter attaches the one-on-one-prep skill as a chip', async ({ page, mockAside }) => {
+    await page.setViewportSize({ width: 1280, height: 900 });
     mockAside.skills = [{ name: 'one-on-one-prep', path: 'user/one-on-one-prep', description: '1:1 prep' }];
     await openWorkHome(page);
-    await page.getByRole('button', { name: '1:1', exact: true }).click();
-    await expect(page.locator('#composer').getByText('one-on-one-prep')).toBeVisible();
-    await expect(page.getByRole('textbox', { name: 'Message' })).toHaveValue('');
+    await page.getByRole('button', { name: '1:1 prep', exact: true }).click();
+    await expect(page.getByRole('button', { name: 'Remove one-on-one-prep', exact: true })).toBeVisible();
+    await expect(page.getByRole('textbox', { name: 'Message' })).toHaveValue('/one-on-one-prep');
   });
 
   test('the + sheet shows device uploads and Mac context, and the model button and chat menu open the model picker', async ({ page }, testInfo) => {
@@ -184,24 +190,26 @@ test.describe('smoke', () => {
 
 test.describe('edge cases', () => {
   test('the 1:1 starter falls back to text when the skill is missing', async ({ page, mockAside }) => {
+    await page.setViewportSize({ width: 1280, height: 900 });
     mockAside.skills = [];
     await openWorkHome(page);
-    await page.getByRole('button', { name: '1:1', exact: true }).click();
-    await expect(page.getByRole('textbox', { name: 'Message' })).toHaveValue('Use my one-on-one-prep skill. ');
+    await page.getByRole('button', { name: '1:1 prep', exact: true }).click();
+    await expect(page.getByRole('textbox', { name: 'Message' })).toHaveValue('Use my one-on-one-prep skill. /one-on-one-prep');
   });
 
   test('tapping the same starter twice does not stack text', async ({ page }) => {
     await openWorkHome(page);
-    await page.getByRole('button', { name: 'Slack', exact: true }).click();
-    await page.getByRole('button', { name: 'Slack', exact: true }).click();
-    await expect(page.getByRole('textbox', { name: 'Message' })).toHaveValue('Handle this Slack message or thread: ');
+    await page.getByRole('button', { name: await isPhoneLayout(page) ? /^Slack to-dos/ : 'Check Slack' }).click();
+    await page.getByRole('button', { name: await isPhoneLayout(page) ? /^Slack to-dos/ : 'Check Slack' }).click();
+    await expect(page.getByRole('textbox', { name: 'Message' })).toHaveValue('/slack-sweep');
   });
 
-  test('the meetings starter falls back to text when the skill is missing', async ({ page, mockAside }) => {
+  test('the Daily brief starter falls back to text when the skill is missing', async ({ page, mockAside }) => {
+    await page.setViewportSize({ width: 1280, height: 900 });
     mockAside.skills = [];
     await openWorkHome(page);
-    await page.getByRole('button', { name: 'Meetings', exact: true }).click();
-    await expect(page.getByRole('textbox', { name: 'Message' })).toHaveValue('Use my meeting-actions skill. Action items and Slack drafts from my meeting with ');
+    await page.getByRole('button', { name: 'Daily brief', exact: true }).click();
+    await expect(page.getByRole('textbox', { name: 'Message' })).toHaveValue('Use my basal-brief skill. brief me');
   });
 
   test('a brief socket drop shows no banner, a lasting one does', async ({ page, mockAside }) => {

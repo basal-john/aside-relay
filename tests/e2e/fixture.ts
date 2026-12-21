@@ -1,4 +1,5 @@
 import { test as base, expect, type Page, type Route, type WebSocketRoute } from '@playwright/test';
+import type { WorkAway, WorkAwayWindow } from '../../web/src/workAway';
 
 export const SESSION_A = 'sessionalpha01';
 export const SESSION_B = 'session_bravo-0000002';
@@ -42,7 +43,7 @@ export class MockAside {
   readonly socketMessages: Record<string, unknown>[] = [];
   readonly sessions: Session[] = [
     session(SESSION_A, 'Alpha conversation', { isPinned: true, pinned: true }),
-    session(SESSION_B, 'Bravo conversation', { unread: true, status: 'suspended', statusLabel: 'Awaiting approval', suspensionKind: 'approval', lastPrompt: 'Prep 1:1 with Morgan', mtime: Date.now() / 1000 - 60 }),
+    session(SESSION_B, 'Bravo conversation', { unread: true, status: 'suspended', statusLabel: 'Awaiting approval', suspensionKind: 'approval', mtime: Date.now() / 1000 - 60 }),
     session('sessioncharlie03', 'Charlie conversation', { mtime: Date.now() / 1000 - 120 }),
     session('sessiondelta004', 'Delta conversation', { mtime: Date.now() / 1000 - 180 }),
     session('sessionecho0005', 'Echo conversation', { mtime: Date.now() / 1000 - 240 }),
@@ -69,6 +70,8 @@ export class MockAside {
     generatedAtEpoch: number;
     date: string;
     dateLabel: string;
+    workAwayWindow?: WorkAwayWindow;
+    workAway?: WorkAway;
     work: {
       followups: Record<string, unknown>[];
       commitments: Record<string, unknown>[];
@@ -521,6 +524,8 @@ export class MockAside {
         generatedAtEpoch: this.homeSnapshot.generatedAtEpoch,
         date: this.homeSnapshot.date,
         dateLabel: this.homeSnapshot.dateLabel,
+        workAwayWindow: this.homeSnapshot.workAwayWindow,
+        workAway: this.homeSnapshot.workAway,
         stale: false,
         refreshing: false,
         scope,

@@ -1,43 +1,53 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  CalendarCheck,
-  Check,
-  ChevronDown,
-  Clock,
-  Flag,
-  Inbox,
-  ListChecks,
-  MessageCircle,
-  NotebookText,
-  RefreshCw,
-  Users,
-  X,
-} from 'lucide-react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Check, ChevronDown, ChevronRight, RefreshCw, X } from 'lucide-react';
 import {
   buildPersonalToday,
   buildWorkNeedsYou,
+  childWeekDefaultDetail,
   cleanDisplayText,
-  fallbackBriefingLine,
+  formatCompactSweepAge,
   formatIsoDate,
   formatSweepAge,
-  formatTodayLabel,
-  childWeekDefaultDetail,
-  nextChildDetail,
   parseHomeSnapshot,
   playbookSetToScope,
-  v5Workflows,
   type HomeLaterItem,
   type HomeScope,
   type HomeScopeData,
   type HomeSnapshot,
   type HomeTodoItem,
   type PlaybookSet,
-  type V5WorkflowIcon,
   type WorkNeedsYouItem,
 } from './homeState';
+import {
+  ackItemMutation,
+  ackLegMutation,
+  applyFetchResponse,
+  beginFetch,
+  beginItemToggle,
+  beginLegToggle,
+  failItemMutation,
+  failLegMutation,
+  filterStaleResurrections,
+  getEffectiveClearedLegIds,
+  getLiveSessionSuppression,
+  homeSyncCoordinator,
+  isValidSnapshotPayload,
+  type HomeSyncState,
+} from './homeSync';
+import { dailyPresentQuote, formatQuoteAttribution } from './dailyQuotes';
+import {
+  buildPersonalFlatActions,
+  buildPersonalHeroModel,
+  buildWorkFlatActions,
+  buildWorkHeroModel,
+  formatCompactDateLabel,
+  readClearedLegs,
+  saveClearedLegs,
+  type HeroActionRow,
+  type TravelLeg,
+} from './heroRail';
 import type { ChatSession } from './types';
 import { clientProfile } from './profile';
-import { CompassCard } from './CompassCard';
 import { dismissWelcomeBack, isWelcomeBackDismissed, rememberWorkAwayWindow, type WorkAway } from './workAway';
 
 export type StarterCard = { title: string; detail: string; text: string; skill?: string };
@@ -79,18 +89,87 @@ export function recentTicket(sessions: ChatSession[]) {
   }
 }
 
-function WorkflowGlyph({ kind }: { kind: V5WorkflowIcon }) {
-  const props = { size: 17, strokeWidth: 1.7, 'aria-hidden': true as const };
-  switch (kind) {
-    case 'inbox': return <Inbox {...props} />;
-    case 'clock': return <Clock {...props} />;
-    case 'flag': return <Flag {...props} />;
-    case 'users': return <Users {...props} />;
-    case 'notebook': return <NotebookText {...props} />;
-    case 'calendar': return <CalendarCheck {...props} />;
-    case 'list': return <ListChecks {...props} />;
-    case 'message': return <MessageCircle {...props} />;
-  }
+type DismissMetadata = {
+  title?: string;
+  sessionId?: string | null;
+  sourceKey?: string;
+  bucket?: string;
+  ts?: number;
+};
+
+type HeroCheckRowProps = {
+  id: string;
+  title: string;
+  meta?: string;
+  overdue?: boolean;
+  checked: boolean;
+  onToggleCheck: (id: string, title: string, dismissMeta?: DismissMetadata) => void;
+  dismissMeta?: DismissMetadata;
+  onTap: () => void;
+};
+
+function HeroCheckRow({
+  id,
+  title,
+  meta,
+  overdue,
+  checked,
+  onToggleCheck,
+  dismissMeta,
+  onTap,
+}: HeroCheckRowProps) {
+  return (
+    <li className="hr-row" data-checked={checked || undefined}>
+      <button
+        type="button"
+        role="checkbox"
+        aria-checked={checked}
+        className="hr-check-btn"
+        aria-label={`${checked ? 'Uncheck' : 'Check off'}: ${title}`}
+        onClick={() => onToggleCheck(id, title, dismissMeta)}
+      >
+        <span className="hr-check-circle" aria-hidden="true">
+          {checked && <Check size={10} strokeWidth={2.8} />}
+        </span>
+      </button>
+      <button type="button" className="hr-row-main" onClick={onTap}>
+        <span className="hr-row-title">{title}</span>
+        {meta && (
+          <span className="hr-row-meta" data-overdue={(!checked && overdue) || undefined}>
+            {meta}
+          </span>
+        )}
+      </button>
+    </li>
+  );
+}
+
+type FlatActionListProps = {
+  actions: HeroActionRow[];
+  onChoose: (card: StarterCard) => void;
+};
+
+function FlatActionList({ actions, onChoose }: FlatActionListProps) {
+  if (actions.length === 0) return null;
+  return (
+    <div className="hr-actions" role="group" aria-label="Quick actions">
+      {actions.map(action => (
+        <button
+          key={action.id}
+          type="button"
+          className="hr-action-row"
+          aria-label={action.meta ? `${action.title} ${action.meta}` : action.title}
+          onClick={() => onChoose({ title: action.title, detail: action.meta, text: action.text, skill: action.skill })}
+        >
+          <span className="hr-action-title">{action.title}</span>
+          <span className="hr-action-right">
+            {action.meta && <span className="hr-action-meta">{action.meta}</span>}
+            <ChevronRight size={14} strokeWidth={1.8} className="hr-chevron" aria-hidden="true" />
+          </span>
+        </button>
+      ))}
+    </div>
+  );
 }
 
 export type V5HomeProps = {
@@ -101,11 +180,13 @@ export type V5HomeProps = {
   openSession: (id: string) => void;
   onChoose: (card: StarterCard) => void;
   initialSnapshot?: HomeSnapshot;
+  /** Optional clock override for deterministic tests. */
+  nowMs?: number;
   /** Called with each snapshot's Work away state (App opens Home on Personal while away). */
   onWorkAway?: (away: WorkAway | null) => void;
 };
 
-/** V6.1 Calm Editorial mobile homepage for Work and Personal views. */
+/** Hero Rail System mobile homepage for Personal and Work views. */
 export function V5Home({
   set,
   sessions,
@@ -114,6 +195,7 @@ export function V5Home({
   openSession,
   onChoose,
   initialSnapshot,
+  nowMs: nowMsProp,
   onWorkAway,
 }: V5HomeProps) {
   const scope: HomeScope = playbookSetToScope(set);
@@ -132,50 +214,75 @@ export function V5Home({
   const onWorkAwayRef = useRef(onWorkAway);
   onWorkAwayRef.current = onWorkAway;
   const [isRefreshing, setRefreshing] = useState(false);
-  const [showAllWork, setShowAllWork] = useState(false);
-  const [showWorkLater, setShowWorkLater] = useState(false);
-  const [showAllPersonalToday, setShowAllPersonalToday] = useState(false);
+
+  // Per-scope UI disclosure state
+  const [showAllHero, setShowAllHero] = useState(false);
   const [showAllComingUp, setShowAllComingUp] = useState(false);
-  const [activePersonalFold, setActivePersonalFold] = useState<'routines' | 'later' | null>(null);
-  const [dismissedIds, setDismissedIds] = useState<Set<string>>(() => new Set());
-  const [undoState, setUndoState] = useState<{ id: string; label: string } | null>(null);
-  const [nowMs, setNowMs] = useState(() => Date.now());
+  const [showPersonalRoutines, setShowPersonalRoutines] = useState(false);
+  const [showPersonalLater, setShowPersonalLater] = useState(false);
+  const [showWorkWaiting, setShowWorkWaiting] = useState(false);
+  const [showWorkLater, setShowWorkLater] = useState(false);
+
+  // Revision-guarded sync state (survives V5Home unmount/remount across chat navigation)
+  const [syncState, setSyncState] = useState<HomeSyncState>(() => homeSyncCoordinator.readInitial(initialSnapshot));
+  const [nowMs, setNowMs] = useState(() => nowMsProp ?? Date.now());
   const [announcement, setAnnouncement] = useState('');
+  const [errorNotice, setErrorNotice] = useState<string | null>(null);
   const mountedRef = useRef(true);
   const refreshInFlightRef = useRef(false);
-  const undoTimerRef = useRef<number | undefined>(undefined);
+  const lastFocusSyncRef = useRef(0);
+  const snapshotsRef = useRef(snapshots);
+  snapshotsRef.current = snapshots;
 
-  const clearUndoTimer = useCallback(() => {
-    if (undoTimerRef.current !== undefined) {
-      window.clearTimeout(undoTimerRef.current);
-      undoTimerRef.current = undefined;
-    }
+  const effectiveNowMs = nowMsProp ?? nowMs;
+  const isoDate = formatIsoDate(meta.date, new Date(effectiveNowMs));
+  const effectiveNowMsRef = useRef(effectiveNowMs);
+  effectiveNowMsRef.current = effectiveNowMs;
+  const isoDateRef = useRef(isoDate);
+  isoDateRef.current = isoDate;
+  const [localClearedLegs, setLocalClearedLegs] = useState<Set<string>>(() => readClearedLegs(isoDate, effectiveNowMs));
+
+  const commitSync = useCallback((next: HomeSyncState) => {
+    homeSyncCoordinator.commit(next);
   }, []);
+
+  const checkedIds = syncState.checkedByScope[scope];
+  const clearedLegIds = useMemo(
+    () => getEffectiveClearedLegIds(syncState, localClearedLegs),
+    [localClearedLegs, syncState],
+  );
 
   useEffect(() => {
     mountedRef.current = true;
+    const unsubscribe = homeSyncCoordinator.subscribe(next => {
+      if (mountedRef.current) setSyncState(next);
+    });
+    homeSyncCoordinator.reconcileOnMount(initialSnapshot);
     return () => {
       mountedRef.current = false;
-      clearUndoTimer();
+      unsubscribe();
     };
-  }, [clearUndoTimer]);
+  // Only reconcile on mount/unmount (initialSnapshot is used for cold mount seeding)
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
-  // Reset per-scope disclosure/filter state when switching Work | Personal.
+  // Reset disclosure toggles when switching Work | Personal.
   useEffect(() => {
-    setShowAllWork(false);
-    setShowWorkLater(false);
-    setShowAllPersonalToday(false);
+    setShowAllHero(false);
     setShowAllComingUp(false);
-    setActivePersonalFold(null);
-    setUndoState(null);
-    clearUndoTimer();
-  }, [clearUndoTimer, scope]);
+    setShowPersonalRoutines(false);
+    setShowPersonalLater(false);
+    setShowWorkWaiting(false);
+    setShowWorkLater(false);
+    setErrorNotice(null);
+  }, [scope]);
 
-  // Keep relative update age and local time-of-day overdue rollover fresh once a minute.
+  // Keep relative clock and midnight quote rollover fresh once a minute.
   useEffect(() => {
+    if (nowMsProp !== undefined) return;
     const timer = window.setInterval(() => setNowMs(Date.now()), 60_000);
     return () => window.clearInterval(timer);
-  }, []);
+  }, [nowMsProp]);
 
   const applyParsedSnapshot = useCallback((parsed: HomeSnapshot) => {
     if (!mountedRef.current) return;
@@ -188,8 +295,39 @@ export function V5Home({
       date: parsed.date || current.date,
       dateLabel: parsed.dateLabel || current.dateLabel,
     }));
-    setNowMs(Date.now());
-  }, []);
+    // Only update cleared travel legs from Personal (or full unscoped) responses — never let
+    // a Work or Work Away response wipe Personal itinerary clearances!
+    if (Array.isArray(parsed.clearedLegIds) && parsed.scopes?.personal) {
+      const serverSet = new Set(parsed.clearedLegIds);
+      setLocalClearedLegs(serverSet);
+      saveClearedLegs(isoDateRef.current, serverSet, effectiveNowMsRef.current);
+    }
+    if (nowMsProp === undefined) setNowMs(Date.now());
+  }, [nowMsProp]);
+
+  const fetchLatestSnapshot = useCallback(async (
+    targetScope: HomeScope,
+    signal?: AbortSignal,
+  ): Promise<{ parsed?: HomeSnapshot; rejectedByRevision?: boolean }> => {
+    const { nextState: started, token } = beginFetch(homeSyncCoordinator.state, targetScope);
+    commitSync(started);
+    const response = await request(`/api/home-snapshot?scope=${targetScope}`, {
+      cache: 'no-store',
+      ...(signal ? { signal } : {}),
+    });
+    if (!response.ok || signal?.aborted) return {};
+    const parsed = parseHomeSnapshot(await response.json());
+    if (!parsed || signal?.aborted) return {};
+    const { nextState, accepted } = applyFetchResponse(homeSyncCoordinator.state, token, parsed, 'get');
+    if (!accepted) {
+      const revRejected = typeof parsed.dismissRevision === 'number'
+        && parsed.dismissRevision < homeSyncCoordinator.state.serverRevision;
+      return { rejectedByRevision: revRejected };
+    }
+    commitSync(nextState);
+    applyParsedSnapshot(parsed);
+    return { parsed };
+  }, [applyParsedSnapshot, commitSync, request]);
 
   // Load cached snapshot immediately on mount / scope change; poll briefly if backend triggered a background refresh.
   useEffect(() => {
@@ -197,23 +335,25 @@ export function V5Home({
     const controller = new AbortController();
     let pollTimer: number | undefined;
     let pollAttempts = 0;
+    let revRetryCount = 0;
 
     async function load() {
       try {
-        const response = await request(`/api/home-snapshot?scope=${scope}`, {
-          cache: 'no-store',
-          signal: controller.signal,
-        });
-        if (!response.ok || controller.signal.aborted) return;
-        const parsed = parseHomeSnapshot(await response.json());
-        if (!parsed || controller.signal.aborted) return;
-        applyParsedSnapshot(parsed);
-        if (parsed.refreshing && pollAttempts < 4 && !controller.signal.aborted) {
+        const result = await fetchLatestSnapshot(scope, controller.signal);
+        if (controller.signal.aborted) return;
+        // If our initial mount GET lost a race against an in-flight POST that bumped serverRevision
+        // and we still have no snapshot for this scope, do ONE bounded immediate re-fetch.
+        if (result.rejectedByRevision && !snapshotsRef.current[scope] && revRetryCount < 1) {
+          revRetryCount += 1;
+          void load();
+          return;
+        }
+        if (result.parsed?.refreshing && pollAttempts < 4) {
           pollAttempts += 1;
           pollTimer = window.setTimeout(() => { void load(); }, 1800);
         }
       } catch {
-        // Degrade gracefully: keep existing/empty snapshot without interrupting the home screen.
+        // Degrade gracefully without interrupting the home screen.
       }
     }
 
@@ -222,228 +362,390 @@ export function V5Home({
       controller.abort();
       if (pollTimer !== undefined) window.clearTimeout(pollTimer);
     };
-  }, [applyParsedSnapshot, canFetch, request, scope]);
+  }, [canFetch, fetchLatestSnapshot, scope]);
+
+  // Re-sync when returning to the app/tab so dismissals from another device stay consistent.
+  useEffect(() => {
+    if (!canFetch) return;
+    let focusController: AbortController | null = null;
+    const syncOnReturn = () => {
+      if (document.visibilityState === 'hidden') return;
+      const now = Date.now();
+      if (now - lastFocusSyncRef.current < 15_000) return;
+      lastFocusSyncRef.current = now;
+      focusController?.abort();
+      focusController = new AbortController();
+      void fetchLatestSnapshot(scope, focusController.signal).catch(() => {});
+    };
+    document.addEventListener('visibilitychange', syncOnReturn);
+    window.addEventListener('focus', syncOnReturn);
+    return () => {
+      focusController?.abort();
+      document.removeEventListener('visibilitychange', syncOnReturn);
+      window.removeEventListener('focus', syncOnReturn);
+    };
+  }, [canFetch, fetchLatestSnapshot, scope]);
 
   const handleRefresh = useCallback(async () => {
     if (refreshInFlightRef.current || !canFetch) return;
     refreshInFlightRef.current = true;
+    const targetScope = scope;
     setRefreshing(true);
+    setErrorNotice(null);
+    const { nextState: started, token } = beginFetch(homeSyncCoordinator.state, targetScope);
+    commitSync(started);
     try {
-      const response = await request(`/api/home-snapshot/refresh?scope=${scope}`, {
+      const response = await request(`/api/home-snapshot/refresh?scope=${targetScope}`, {
         method: 'POST',
         cache: 'no-store',
       });
-      if (response.ok) {
-        const parsed = parseHomeSnapshot(await response.json());
-        if (parsed) {
-          applyParsedSnapshot(parsed);
-          setAnnouncement('Home updated just now.');
+      if (!response.ok) {
+        if (mountedRef.current) {
+          setErrorNotice('Could not refresh right now.');
+          setAnnouncement('Could not update right now.');
         }
+        return;
+      }
+      const parsed = parseHomeSnapshot(await response.json());
+      const { nextState, accepted } = applyFetchResponse(homeSyncCoordinator.state, token, parsed, 'refresh');
+      if (accepted && parsed) {
+        commitSync(nextState);
+        applyParsedSnapshot(parsed);
+        if (mountedRef.current) setAnnouncement('Home updated just now.');
+      } else if (mountedRef.current) {
+        setAnnouncement('Home is already up to date.');
       }
     } catch {
-      if (mountedRef.current) setAnnouncement('Could not update right now.');
+      if (mountedRef.current) {
+        setErrorNotice('Could not refresh right now.');
+        setAnnouncement('Could not update right now.');
+      }
     } finally {
       refreshInFlightRef.current = false;
       if (mountedRef.current) setRefreshing(false);
     }
-  }, [applyParsedSnapshot, canFetch, request, scope]);
+  }, [applyParsedSnapshot, canFetch, commitSync, request, scope]);
 
-  const handleDismiss = useCallback(async (id: string, label: string) => {
+  const handleToggleCheck = useCallback(async (id: string, label: string, dismissMeta?: DismissMetadata) => {
     if (!id) return;
-    setDismissedIds(prev => {
-      const next = new Set(prev);
-      next.add(id);
-      return next;
-    });
+    if (!canFetch) {
+      setErrorNotice('Reconnect to save changes.');
+      setAnnouncement('Offline. Reconnect to save changes.');
+      return;
+    }
+    const targetScope = scope;
+    const { nextState: optimistic, desired, seq } = beginItemToggle(homeSyncCoordinator.state, targetScope, id);
+    commitSync(optimistic);
+    setErrorNotice(null);
+
     const compactLabel = label.length > 42 ? `${label.slice(0, 41).trimEnd()}…` : label;
-    setUndoState({ id, label: compactLabel });
-    setAnnouncement(`Handled ${compactLabel}.`);
-    clearUndoTimer();
-    undoTimerRef.current = window.setTimeout(() => {
-      if (mountedRef.current) setUndoState(null);
-    }, 6000);
+    setAnnouncement(desired ? `Checked off ${compactLabel}.` : `Restored ${compactLabel}.`);
 
-    if (!canFetch) return;
-    try {
-      const response = await request(`/api/home-snapshot/dismiss?scope=${scope}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id }),
-        cache: 'no-store',
-      });
-      if (response.ok) {
-        const parsed = parseHomeSnapshot(await response.json());
-        if (parsed) applyParsedSnapshot(parsed);
-      } else if (mountedRef.current) {
-        setDismissedIds(prev => {
-          const next = new Set(prev);
-          next.delete(id);
-          return next;
-        });
-        setUndoState(null);
-        clearUndoTimer();
-        setAnnouncement('Could not update item right now.');
-      }
-    } catch {
-      if (mountedRef.current) {
-        setDismissedIds(prev => {
-          const next = new Set(prev);
-          next.delete(id);
-          return next;
-        });
-        setUndoState(null);
-        clearUndoTimer();
-        setAnnouncement('Could not update item right now.');
-      }
-    }
-  }, [applyParsedSnapshot, canFetch, clearUndoTimer, request, scope]);
+    await homeSyncCoordinator.enqueueItem(id, async () => {
+      // Skip superseded intermediate requests when rapid clicks already queued a newer intent.
+      const latestPending = homeSyncCoordinator.state.pendingItems.get(id);
+      if (latestPending && latestPending.seq !== seq) return;
 
-  const handleUndoDismiss = useCallback(async () => {
-    if (!undoState) return;
-    const { id, label } = undoState;
-    clearUndoTimer();
-    setUndoState(null);
-    setDismissedIds(prev => {
-      const next = new Set(prev);
-      next.delete(id);
-      return next;
+      const payload: Record<string, unknown> = { id };
+      if (desired) {
+        const rawTitle = (dismissMeta?.title || label || '').trim();
+        if (rawTitle) payload.title = rawTitle;
+        if (dismissMeta?.sessionId) payload.sessionId = dismissMeta.sessionId;
+        if (dismissMeta?.sourceKey) payload.sourceKey = dismissMeta.sourceKey;
+        if (dismissMeta?.bucket) payload.bucket = dismissMeta.bucket;
+        if (typeof dismissMeta?.ts === 'number' && Number.isFinite(dismissMeta.ts) && dismissMeta.ts > 0) {
+          payload.ts = dismissMeta.ts;
+        }
+      }
+
+      try {
+        let response: Response;
+        try {
+          response = await request(`/api/home-snapshot/dismiss?scope=${targetScope}`, {
+            method: desired ? 'POST' : 'DELETE',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload),
+            cache: 'no-store',
+          });
+          // Fallback for strict intermediaries that strip DELETE JSON bodies (non-throwing fetch).
+          if (!desired && response.status === 400) {
+            response = await request(
+              `/api/home-snapshot/dismiss?scope=${targetScope}&id=${encodeURIComponent(id)}`,
+              { method: 'DELETE', cache: 'no-store' },
+            );
+          }
+        } catch (firstErr) {
+          // Fallback when chat.request throws ApiError(status: 400) on stripped DELETE body.
+          const is400 = Boolean(
+            !desired && firstErr && typeof firstErr === 'object' && 'status' in firstErr
+            && (firstErr as { status?: unknown }).status === 400,
+          );
+          if (!is400) throw firstErr;
+          response = await request(
+            `/api/home-snapshot/dismiss?scope=${targetScope}&id=${encodeURIComponent(id)}`,
+            { method: 'DELETE', cache: 'no-store' },
+          );
+        }
+        if (response.ok) {
+          let parsedAck: HomeSnapshot | undefined;
+          try {
+            parsedAck = parseHomeSnapshot(await response.json());
+          } catch {}
+          const prevServerRev = homeSyncCoordinator.state.serverRevision;
+          commitSync(ackItemMutation(homeSyncCoordinator.state, id, seq, targetScope, desired, parsedAck));
+          // On Undo (DELETE), apply the restored snapshot immediately ONLY if revision did not regress.
+          const ackRev = typeof parsedAck?.dismissRevision === 'number' ? parsedAck.dismissRevision : undefined;
+          const ackIsFresh = ackRev === undefined || ackRev >= prevServerRev;
+          if (!desired && ackIsFresh && isValidSnapshotPayload(parsedAck, targetScope)) {
+            applyParsedSnapshot(parsedAck);
+          }
+        } else {
+          const { nextState, rolledBack } = failItemMutation(homeSyncCoordinator.state, id, seq, targetScope);
+          commitSync(nextState);
+          if (rolledBack && mountedRef.current) {
+            setErrorNotice('Could not save item change.');
+            setAnnouncement('Could not update item right now.');
+          }
+        }
+      } catch {
+        const { nextState, rolledBack } = failItemMutation(homeSyncCoordinator.state, id, seq, targetScope);
+        commitSync(nextState);
+        if (rolledBack && mountedRef.current) {
+          setErrorNotice('Could not save item change.');
+          setAnnouncement('Could not update item right now.');
+        }
+      }
     });
-    setAnnouncement(`Restored ${label}.`);
+  }, [applyParsedSnapshot, canFetch, commitSync, request, scope]);
 
-    if (!canFetch) return;
-    try {
-      const response = await request(`/api/home-snapshot/dismiss?scope=${scope}`, {
-        method: 'DELETE',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id }),
-        cache: 'no-store',
-      });
-      if (response.ok) {
-        const parsed = parseHomeSnapshot(await response.json());
-        if (parsed) applyParsedSnapshot(parsed);
-      }
-    } catch {
-      // Optimistic restore already keeps the item visible if server is momentarily unreachable.
+  const handleToggleLeg = useCallback((leg: TravelLeg) => {
+    if (!canFetch) {
+      setErrorNotice('Reconnect to save changes.');
+      setAnnouncement('Offline. Reconnect to save changes.');
+      return;
     }
-  }, [applyParsedSnapshot, canFetch, clearUndoTimer, request, scope, undoState]);
+    const { nextState: optimistic, desired, seq } = beginLegToggle(homeSyncCoordinator.state, leg.id, localClearedLegs);
+    commitSync(optimistic);
+    const nextLocal = getEffectiveClearedLegIds(optimistic, localClearedLegs);
+    setLocalClearedLegs(nextLocal);
+    saveClearedLegs(isoDateRef.current, nextLocal, effectiveNowMsRef.current);
 
-  const scopeData = snapshots[scope];
-  const updatedAge = formatSweepAge(meta.generatedAtEpoch, nowMs);
-  const dateLabel = formatTodayLabel(meta.dateLabel);
-  const isoDate = formatIsoDate(meta.date);
+    const eventDate = typeof leg.ts === 'number' && Number.isFinite(leg.ts) && leg.ts > 0
+      ? formatIsoDate(undefined, new Date(leg.ts * 1000))
+      : isoDateRef.current;
+
+    void homeSyncCoordinator.enqueueLeg(leg.id, async () => {
+      const latestPending = homeSyncCoordinator.state.pendingLegs.get(leg.id);
+      if (latestPending && latestPending.seq !== seq) return;
+      try {
+        const body: Record<string, unknown> = { id: leg.id };
+        if (desired && eventDate) body.eventDate = eventDate;
+        if (leg.sourceKey) body.sourceKey = leg.sourceKey;
+        let response: Response;
+        try {
+          response = await request(`/api/home-snapshot/travel-leg?scope=personal`, {
+            method: desired ? 'POST' : 'DELETE',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(body),
+            cache: 'no-store',
+          });
+          if (!desired && response.status === 400) {
+            response = await request(
+              `/api/home-snapshot/travel-leg?scope=personal&id=${encodeURIComponent(leg.id)}`,
+              { method: 'DELETE', cache: 'no-store' },
+            );
+          }
+        } catch (firstErr) {
+          const is400 = Boolean(
+            !desired && firstErr && typeof firstErr === 'object' && 'status' in firstErr
+            && (firstErr as { status?: unknown }).status === 400,
+          );
+          if (!is400) throw firstErr;
+          response = await request(
+            `/api/home-snapshot/travel-leg?scope=personal&id=${encodeURIComponent(leg.id)}`,
+            { method: 'DELETE', cache: 'no-store' },
+          );
+        }
+        if (response.ok) {
+          let parsedAck: HomeSnapshot | undefined;
+          try {
+            parsedAck = parseHomeSnapshot(await response.json());
+          } catch {}
+          const acked = ackLegMutation(homeSyncCoordinator.state, leg.id, seq, desired, parsedAck);
+          commitSync(acked);
+          const mergedLegs = getEffectiveClearedLegIds(acked);
+          if (mountedRef.current) setLocalClearedLegs(mergedLegs);
+          saveClearedLegs(isoDateRef.current, mergedLegs, effectiveNowMsRef.current);
+        } else {
+          const { nextState, rolledBack } = failLegMutation(homeSyncCoordinator.state, leg.id, seq);
+          commitSync(nextState);
+          if (rolledBack) {
+            const reverted = getEffectiveClearedLegIds(nextState);
+            if (mountedRef.current) {
+              setLocalClearedLegs(reverted);
+              setErrorNotice('Could not save itinerary step.');
+            }
+            saveClearedLegs(isoDateRef.current, reverted, effectiveNowMsRef.current);
+          }
+        }
+      } catch {
+        const { nextState, rolledBack } = failLegMutation(homeSyncCoordinator.state, leg.id, seq);
+        commitSync(nextState);
+        if (rolledBack) {
+          const reverted = getEffectiveClearedLegIds(nextState);
+          if (mountedRef.current) {
+            setLocalClearedLegs(reverted);
+            setErrorNotice('Could not save itinerary step.');
+          }
+          saveClearedLegs(isoDateRef.current, reverted, effectiveNowMsRef.current);
+        }
+      }
+    });
+  }, [canFetch, commitSync, localClearedLegs, request]);
+
+  const rawScopeData = snapshots[scope];
+  const scopeData = useMemo(
+    () => filterStaleResurrections(syncState, scope, rawScopeData),
+    [rawScopeData, scope, syncState],
+  );
+  const updatedAge = formatSweepAge(meta.generatedAtEpoch, effectiveNowMs);
+  const compactAge = formatCompactSweepAge(meta.generatedAtEpoch, effectiveNowMs);
+  const compactDate = formatCompactDateLabel(meta.dateLabel, meta.date, new Date(effectiveNowMs));
+
+  const quoteSourceDate = nowMsProp !== undefined
+    ? nowMsProp
+    : !canFetch && meta.date
+      ? meta.date
+      : effectiveNowMs;
+  const todayQuote = useMemo(() => dailyPresentQuote(quoteSourceDate), [quoteSourceDate]);
+  const quoteAttribution = useMemo(() => formatQuoteAttribution(todayQuote), [todayQuote]);
+
+  // Suppress server-dismissed live sessions while keeping just-checked items visible for immediate Undo.
+  const { dismissedIds: liveDismissedIds, dismissedSessions: liveDismissedSessions } = useMemo(
+    () => getLiveSessionSuppression(syncState, scope),
+    [scope, syncState],
+  );
+
+  // On cold reload while the initial snapshot GET is still in flight, hold live-session synthesis
+  // so previously dismissed chats never flash unchecked before server tombstones arrive.
+  const effectiveSessions = (canFetch && !rawScopeData) ? [] : sessions;
 
   // --- Work scope ---
   const workNeedsYou = useMemo(
-    () => (scope === 'work' ? buildWorkNeedsYou(scopeData, sessions, dismissedIds, nowMs) : []),
-    [dismissedIds, nowMs, scope, scopeData, sessions],
+    () => (scope === 'work'
+      ? buildWorkNeedsYou(scopeData, effectiveSessions, liveDismissedIds, effectiveNowMs, liveDismissedSessions)
+      : []),
+    [effectiveNowMs, effectiveSessions, liveDismissedIds, liveDismissedSessions, scope, scopeData],
   );
-  const visibleWorkNeeds = showAllWork ? workNeedsYou : workNeedsYou.slice(0, 5);
-
   const workLater = useMemo(
-    () => (scope === 'work' ? (scopeData?.later ?? []).filter(item => !dismissedIds.has(item.id)) : []),
-    [dismissedIds, scope, scopeData?.later],
+    () => (scope === 'work' ? (scopeData?.later ?? []) : []),
+    [scope, scopeData?.later],
   );
-
-  const activeFollowupCount = useMemo(
-    () => (scopeData?.followups ?? []).filter(item => !item.away && !dismissedIds.has(item.id)).length,
-    [dismissedIds, scopeData?.followups],
+  const workHero = useMemo(
+    () => (scope === 'work'
+      ? buildWorkHeroModel({
+          scopeData,
+          workNeedsYou,
+          workLater,
+          checkedIds,
+          nowMs: effectiveNowMs,
+        })
+      : null),
+    [checkedIds, effectiveNowMs, scope, scopeData, workLater, workNeedsYou],
   );
-  const slackActionsCount = useMemo(
-    () => (scopeData?.slackActions ?? []).filter(item => !dismissedIds.has(item.id)).length,
-    [dismissedIds, scopeData?.slackActions],
+  const workFlatActions = useMemo(
+    () => (scope === 'work' && workHero ? buildWorkFlatActions({ slackCount: workHero.slackTodoCount }) : []),
+    [scope, workHero],
   );
-  const slackMeta = scopeData?.slackMeta;
 
   // --- Personal scope ---
   const personalActiveProject = scope === 'personal' ? (scopeData?.activeProject ?? null) : null;
   const personalToday = useMemo(
-    () => (scope === 'personal' ? buildPersonalToday(scopeData, sessions, dismissedIds, nowMs) : []),
-    [dismissedIds, nowMs, scope, scopeData, sessions],
+    () => (scope === 'personal'
+      ? buildPersonalToday(scopeData, effectiveSessions, liveDismissedIds, effectiveNowMs, liveDismissedSessions)
+      : []),
+    [effectiveNowMs, effectiveSessions, liveDismissedIds, liveDismissedSessions, scope, scopeData],
   );
-  const visiblePersonalToday = showAllPersonalToday ? personalToday : personalToday.slice(0, 5);
-
   const personalComingUp = useMemo(() => {
     if (scope !== 'personal') return [];
     const projectTitle = personalActiveProject?.title ?? null;
-    return (scopeData?.comingUp ?? [])
-      .filter(item => !dismissedIds.has(item.id))
-      .map(item => ({
-        ...item,
-        displayTitle: cleanDisplayText(item.displayTitle || item.title, projectTitle),
-        displayMeta: (item.displayMeta || item.age || '').replace(/\s*·\s*/g, ' ').replace(/\s*[—–]\s*/g, ', '),
-      }));
-  }, [dismissedIds, personalActiveProject?.title, scope, scopeData?.comingUp]);
-  const visibleComingUp = showAllComingUp ? personalComingUp : personalComingUp.slice(0, 4);
-
+    return (scopeData?.comingUp ?? []).map(item => ({
+      ...item,
+      displayTitle: cleanDisplayText(item.displayTitle || item.title, projectTitle),
+      displayMeta: (item.displayMeta || item.age || '').replace(/\s*·\s*/g, ' ').replace(/\s*[—–]\s*/g, ', '),
+    }));
+  }, [personalActiveProject?.title, scope, scopeData?.comingUp]);
   const personalRoutines = useMemo(() => {
     if (scope !== 'personal') return [];
-    return (scopeData?.routines ?? [])
-      .filter(item => !dismissedIds.has(item.id))
-      .map(item => ({
-        ...item,
-        displayTitle: cleanDisplayText(item.displayTitle || item.title),
-        displayMeta: (item.displayMeta || item.age || '').replace(/\s*[—–]\s*/g, ', '),
-      }));
-  }, [dismissedIds, scope, scopeData?.routines]);
+    return (scopeData?.routines ?? []).map(item => ({
+      ...item,
+      displayTitle: cleanDisplayText(item.displayTitle || item.title),
+      displayMeta: (item.displayMeta || item.age || '').replace(/\s*[—–]\s*/g, ', '),
+    }));
+  }, [scope, scopeData?.routines]);
+  const personalLater = useMemo(
+    () => (scope === 'personal' ? (scopeData?.later ?? []) : ([] as HomeLaterItem[])),
+    [scope, scopeData?.later],
+  );
 
-  const personalLater = useMemo(() => {
-    if (scope !== 'personal') return [] as HomeLaterItem[];
-    return (scopeData?.later ?? []).filter(item => !dismissedIds.has(item.id));
-  }, [dismissedIds, scope, scopeData?.later]);
+  const personalHero = useMemo(
+    () => (scope === 'personal'
+      ? buildPersonalHeroModel({
+          todayItems: personalToday,
+          comingUp: personalComingUp,
+          later: personalLater,
+          mailWatch: scopeData?.mailWatch,
+          activeProject: personalActiveProject,
+          briefingLine: scopeData?.briefingLine,
+          quote: todayQuote,
+          nowMs: effectiveNowMs,
+        })
+      : null),
+    [
+      effectiveNowMs,
+      personalActiveProject,
+      personalComingUp,
+      personalLater,
+      personalToday,
+      scope,
+      scopeData?.briefingLine,
+      scopeData?.mailWatch,
+      todayQuote,
+    ],
+  );
 
-  const personalOverdueCount = useMemo(
-    () => personalToday.filter(item => item.overdue).length,
-    [personalToday],
+  // Non-zero flat action counts for Personal
+  const personalUncheckedDueCount = useMemo(
+    () => personalToday.filter(item => !checkedIds.has(item.id) && (item.kind === 'due' || Boolean(item.overdue))).length,
+    [checkedIds, personalToday],
+  );
+  const personalUncheckedOverdueCount = useMemo(
+    () => personalToday.filter(item => !checkedIds.has(item.id) && Boolean(item.overdue)).length,
+    [checkedIds, personalToday],
   );
   const personalDeliveryCount = useMemo(
-    () => personalToday.filter(item => item.kind === 'delivery' || item.source === 'Delivery').length,
-    [personalToday],
+    () => personalToday.filter(item => !checkedIds.has(item.id) && (item.kind === 'delivery' || item.source === 'Delivery')).length,
+    [checkedIds, personalToday],
   );
-  const personalMailActiveCount = personalLater.length + personalDeliveryCount;
-  const personalChildDetail = useMemo(
-    () => nextChildDetail([...personalToday, ...personalComingUp]),
-    [personalComingUp, personalToday],
-  );
+  const personalUncheckedLaterCount = useMemo(() => {
+    const laterList = personalHero?.later ?? personalLater;
+    return laterList.filter(item => !checkedIds.has(item.id)).length;
+  }, [checkedIds, personalHero?.later, personalLater]);
 
-  // Editorial 1-sentence daily lead
-  const briefingLine = useMemo(() => {
-    const serverLead = (scopeData?.briefingLine ?? '').trim();
-    if (serverLead) return serverLead;
-    return fallbackBriefingLine(scope, {
-      openCount: scope === 'work' ? workNeedsYou.length : personalToday.length,
-      comingUpCount: personalComingUp.length,
-      activeProjectBadge: personalActiveProject?.badge ?? null,
-    });
-  }, [
-    personalActiveProject?.badge,
-    personalComingUp.length,
-    personalToday.length,
-    scope,
-    scopeData?.briefingLine,
-    workNeedsYou.length,
-  ]);
-
-  const workflows = useMemo(
-    () => v5Workflows(scope, {
-      followupsCount: activeFollowupCount,
-      slackCount: slackActionsCount,
-      slackCached: slackMeta?.cached,
-      slackLastSweep: slackMeta?.lastSweep,
-      overdueCount: personalOverdueCount,
-      todayCount: personalToday.length,
-      mailActiveCount: personalMailActiveCount,
-      childDetail: personalChildDetail,
-    }),
+  const personalFlatActions = useMemo(
+    () => (scope === 'personal'
+      ? buildPersonalFlatActions({
+          dueCount: personalUncheckedDueCount,
+          overdueCount: personalUncheckedOverdueCount,
+          mailActiveCount: personalUncheckedLaterCount + personalDeliveryCount,
+        })
+      : []),
     [
+      personalDeliveryCount,
+      personalUncheckedDueCount,
+      personalUncheckedLaterCount,
+      personalUncheckedOverdueCount,
       scope,
-      activeFollowupCount,
-      slackActionsCount,
-      slackMeta?.cached,
-      slackMeta?.lastSweep,
-      personalOverdueCount,
-      personalToday.length,
-      personalMailActiveCount,
-      personalChildDetail,
     ],
   );
 
@@ -471,452 +773,761 @@ export function V5Home({
     onChoose({ title: item.displayTitle || item.title, detail: item.source, text: item.prefill });
   }
 
-  const refreshLabel = isRefreshing
-    ? 'Updating…'
-    : meta.generatedAtEpoch > 0
-      ? `Updated ${updatedAge}`
-      : 'Update';
-
   if (scope === 'work' && workAway?.state === 'away') {
     // Away: only the away screen. No Work items, counts, brief, pills or tiles.
-    return <div className="v5-home v6-home v6-away-home" data-scope="work" data-away="">
-      <section className="v6-away" aria-labelledby="work-away-title">
-        <h1 className="v6-away-title" id="work-away-title">{workAway.headline}</h1>
-        {workAway.line && <p className="v6-away-line">{workAway.line}</p>}
-        <div className="v6-away-actions">
-          {workAway.actions.map(action => (
+    return (
+      <div className="v5-home v6-home v6-away-home hr-home" data-scope="work" data-away="">
+        <p className="sr-only" role="status" aria-live="polite" aria-atomic="true">{announcement}</p>
+        {canFetch && (
+          <div className="hr-away-bar">
             <button
-              key={action.label}
               type="button"
-              className="v6-away-action"
-              onClick={() => onChoose({ title: action.label, detail: 'Work', text: action.prompt })}
+              className="hr-refresh-btn hr-away-refresh-btn"
+              data-refreshing={isRefreshing || undefined}
+              aria-busy={isRefreshing}
+              aria-label={isRefreshing ? 'Updating home' : 'Refresh home'}
+              title="Refresh"
+              disabled={isRefreshing}
+              onClick={() => { void handleRefresh(); }}
             >
-              {action.label}
+              <RefreshCw
+                size={15}
+                strokeWidth={2}
+                className={isRefreshing ? 'hr-refresh-icon is-spinning' : 'hr-refresh-icon'}
+                aria-hidden="true"
+              />
             </button>
-          ))}
-        </div>
-      </section>
-    </div>;
+          </div>
+        )}
+        {canFetch && errorNotice && (
+          <div className="hr-error" role="alert">
+            <span className="hr-error-text">{errorNotice}</span>
+            <button
+              type="button"
+              className="hr-error-dismiss"
+              aria-label="Dismiss error"
+              onClick={() => setErrorNotice(null)}
+            >
+              ×
+            </button>
+          </div>
+        )}
+        <section className="v6-away" aria-labelledby="work-away-title">
+          <h1 className="v6-away-title" id="work-away-title">{workAway.headline}</h1>
+          {workAway.line && <p className="v6-away-line">{workAway.line}</p>}
+          <div className="v6-away-actions">
+            {workAway.actions.map(action => (
+              <button
+                key={action.label}
+                type="button"
+                className="v6-away-action"
+                onClick={() => onChoose({ title: action.label, detail: 'Work', text: action.prompt })}
+              >
+                {action.label}
+              </button>
+            ))}
+          </div>
+        </section>
+      </div>
+    );
   }
 
   const welcomeBack = scope === 'work' && workAway?.state === 'welcomeBack' && !welcomeDismissed
     && !isWelcomeBackDismissed(workAway) ? workAway : null;
 
-  return <div className="v5-home v6-home" data-scope={scope}>
-    <p className="sr-only" role="status" aria-live="polite" aria-atomic="true">{announcement}</p>
+  // Compute header right-hand status + accent
+  let headerStatus = 'All clear';
+  let statusAccent: 'green' | 'muted' = 'green';
 
-    <header className="v6-header">
-      <div className="v6-header-row">
-        <h1 className="home-greeting v6-date">
-          <time dateTime={isoDate}>{dateLabel}</time>
+  if (scope === 'personal' && personalHero) {
+    if (personalHero.mode === 'quiet') {
+      headerStatus = 'Open day';
+      statusAccent = 'green';
+    } else if (personalHero.mode === 'ordinary') {
+      const total = personalHero.todayItems.length;
+      const done = personalHero.todayItems.filter(item => checkedIds.has(item.id) || clearedLegIds.has(item.id)).length;
+      headerStatus = `${done} of ${total} done`;
+      statusAccent = done > 0 ? 'green' : 'muted';
+    } else {
+      const total = personalHero.actions.length;
+      const done = personalHero.actions.filter(item => checkedIds.has(item.id) || clearedLegIds.has(item.id)).length;
+      if (total === 0 || personalToday.length === 0) {
+        headerStatus = 'Today clear';
+        statusAccent = 'green';
+      } else if (done === total) {
+        headerStatus = 'All clear';
+        statusAccent = 'green';
+      } else {
+        headerStatus = `${done} of ${total} done`;
+        statusAccent = done > 0 ? 'green' : 'muted';
+      }
+    }
+  } else if (scope === 'work' && workHero) {
+    if (workHero.meetingCount > 0) {
+      headerStatus = `${workHero.meetingCount} ${workHero.meetingCount === 1 ? 'meeting' : 'meetings'}`;
+      statusAccent = 'muted';
+    } else if (workHero.heroActions.length > 0) {
+      const total = workHero.heroActions.length;
+      const done = workHero.heroActions.filter(item => checkedIds.has(item.id)).length;
+      headerStatus = `${done} of ${total} done`;
+      statusAccent = done > 0 ? 'green' : 'muted';
+    } else {
+      headerStatus = 'All clear';
+      statusAccent = 'green';
+    }
+  }
+
+  const refreshAriaLabel = isRefreshing
+    ? 'Updating home'
+    : meta.generatedAtEpoch > 0
+      ? `Refresh home, ${headerStatus}, updated ${updatedAge}`
+      : `Refresh home, ${headerStatus}`;
+
+  const personalHeroMode = personalHero?.mode ?? 'quiet';
+  const heroModeAttr = scope === 'work' ? 'work' : personalHeroMode;
+
+  // Derived visible slices for Personal
+  const personalTravelVisibleActions = personalHero?.mode === 'travel'
+    ? (showAllHero ? personalHero.actions : personalHero.actions.slice(0, 4))
+    : [];
+  const personalOrdinaryVisibleToday = personalHero?.mode === 'ordinary'
+    ? (showAllHero ? personalHero.todayItems : personalHero.todayItems.slice(0, 5))
+    : [];
+  const personalOrdinaryDone = personalHero?.mode === 'ordinary'
+    ? personalHero.todayItems.filter(item => checkedIds.has(item.id) || clearedLegIds.has(item.id)).length
+    : 0;
+  const personalOrdinaryPct = personalHero?.mode === 'ordinary' && personalHero.todayItems.length > 0
+    ? Math.round((personalOrdinaryDone / personalHero.todayItems.length) * 100)
+    : 0;
+
+  const personalRailComingUp = personalHero
+    ? (personalHero.mode === 'travel' ? personalHero.nonTripComingUp : personalHero.comingUp)
+    : [];
+  const visiblePersonalComingUp = showAllComingUp ? personalRailComingUp : personalRailComingUp.slice(0, 4);
+  const personalRailLater = personalHero?.later ?? personalLater;
+
+  // Derived visible slices for Work
+  const workHeroActions = workHero?.heroActions ?? [];
+  const visibleWorkHeroActions = showAllHero ? workHeroActions : workHeroActions.slice(0, 5);
+  const workHeroDone = workHeroActions.filter(item => checkedIds.has(item.id)).length;
+  const workHeroPct = workHeroActions.length > 0 ? Math.round((workHeroDone / workHeroActions.length) * 100) : 0;
+
+  return (
+    <div className="v5-home hr-home" data-scope={scope} data-hero-mode={heroModeAttr}>
+      <p className="sr-only" role="status" aria-live="polite" aria-atomic="true">{announcement}</p>
+
+      <header className="hr-header">
+        <h1 className="home-greeting hr-date">
+          <time dateTime={isoDate}>{compactDate}</time>
         </h1>
-        <button
-          type="button"
-          className="v6-refresh"
-          aria-busy={isRefreshing}
-          aria-label={isRefreshing ? 'Updating home' : meta.generatedAtEpoch > 0 ? `Refresh home, updated ${updatedAge}` : 'Refresh home'}
-          disabled={!canFetch || isRefreshing}
-          onClick={() => { void handleRefresh(); }}
-        >
-          <span>{refreshLabel}</span>
-          <RefreshCw size={12} strokeWidth={1.8} aria-hidden="true" />
-        </button>
-      </div>
-      {briefingLine && <p className="v6-lead">{briefingLine}</p>}
-    </header>
-
-    {welcomeBack && (
-      <div className="v6-welcome" role="status">
-        <span className="v6-welcome-copy">{welcomeBack.headline}</span>
-        {welcomeBack.actions.map(action => (
+        <div className="hr-header-right">
           <button
-            key={action.label}
             type="button"
-            className="v6-welcome-action"
-            onClick={() => onChoose({ title: action.label, detail: 'Work', text: action.prompt })}
+            className="hr-status-btn"
+            data-accent={statusAccent}
+            aria-busy={isRefreshing}
+            aria-label={isRefreshing ? 'Updating home' : `${headerStatus}. Tap to refresh.`}
+            disabled={!canFetch || isRefreshing}
+            onClick={() => { void handleRefresh(); }}
           >
-            {action.label}
+            {isRefreshing ? 'Updating…' : headerStatus}
           </button>
-        ))}
-        <button
-          type="button"
-          className="v6-welcome-dismiss"
-          aria-label="Dismiss welcome back"
-          onClick={() => { dismissWelcomeBack(welcomeBack); setWelcomeDismissed(true); }}
-        >
-          <X size={14} strokeWidth={1.8} aria-hidden="true" />
-        </button>
-      </div>
-    )}
+          <button
+            type="button"
+            className="hr-refresh-btn"
+            data-refreshing={isRefreshing || undefined}
+            aria-busy={isRefreshing}
+            aria-label={refreshAriaLabel}
+            title={meta.generatedAtEpoch > 0 ? `Refresh (updated ${updatedAge})` : 'Refresh'}
+            disabled={!canFetch || isRefreshing}
+            onClick={() => { void handleRefresh(); }}
+          >
+            {compactAge && !isRefreshing && (
+              <span className="hr-refresh-age" aria-hidden="true">{compactAge}</span>
+            )}
+            <RefreshCw
+              size={14}
+              strokeWidth={2}
+              className={isRefreshing ? 'hr-refresh-icon is-spinning' : 'hr-refresh-icon'}
+              aria-hidden="true"
+            />
+          </button>
+        </div>
+      </header>
 
-    {undoState && (
-      <div className="v5-undo-bar v6-undo-bar" role="status">
-        <span className="v5-undo-copy">Handled · {undoState.label}</span>
-        <button
-          type="button"
-          className="v5-undo-btn"
-          onClick={() => { void handleUndoDismiss(); }}
-        >
-          Undo
-        </button>
-      </div>
-    )}
+      {errorNotice && (
+        <div className="hr-error" role="alert">
+          <span className="hr-error-text">{errorNotice}</span>
+          <button
+            type="button"
+            className="hr-error-dismiss"
+            aria-label="Dismiss error"
+            onClick={() => setErrorNotice(null)}
+          >
+            <X size={13} strokeWidth={2} aria-hidden="true" />
+          </button>
+        </div>
+      )}
 
-    <article className="v5-today v6-sections" aria-label={scope === 'work' ? 'Work overview' : 'Personal overview'}>
-      {scope === 'work' ? <>
-        {/* Section 1: Needs you */}
-        <section className="v6-section" aria-labelledby="needs-you-heading">
-          <div className="v6-section-head">
-            <h2 className="v6-section-title" id="needs-you-heading">
-              Needs you{workNeedsYou.length > 0 && <span className="v5-count"> · {workNeedsYou.length}</span>}
-            </h2>
-          </div>
-          {workNeedsYou.length === 0 ? (
-            <div className="v5-empty" role="status">
-              <Check size={14} strokeWidth={2} aria-hidden="true" />
-              <span>All clear for today</span>
-            </div>
-          ) : (
+      {welcomeBack && (
+        <div className="v6-welcome" role="status">
+          <span className="v6-welcome-copy">{welcomeBack.headline}</span>
+          {welcomeBack.actions.map(action => (
+            <button
+              key={action.label}
+              type="button"
+              className="v6-welcome-action"
+              onClick={() => onChoose({ title: action.label, detail: 'Work', text: action.prompt })}
+            >
+              {action.label}
+            </button>
+          ))}
+          <button
+            type="button"
+            className="v6-welcome-dismiss"
+            aria-label="Dismiss welcome back"
+            onClick={() => { dismissWelcomeBack(welcomeBack); setWelcomeDismissed(true); }}
+          >
+            <X size={14} strokeWidth={1.8} aria-hidden="true" />
+          </button>
+        </div>
+      )}
+
+      {/* THE SINGLE HERO CARD */}
+      {scope === 'personal' && personalHero ? (
+        <section className="hr-hero" data-hero-mode={personalHero.mode} aria-label="Personal focus">
+          {personalHero.mode === 'travel' && (
             <>
-              <ul className="v6-list">
-                {visibleWorkNeeds.map(item => (
-                  <li key={item.id} className={item.canDismiss ? 'v5-row-item' : undefined}>
-                    <button
-                      type="button"
-                      className="v6-row v6-work-row"
-                      onClick={() => handleWorkItemTap(item)}
-                    >
-                      <span className="v6-row-title">
-                        {item.dot && <span className="v6-dot" data-overdue={item.overdue || undefined} aria-hidden="true" />}
-                        <span>{item.displayTitle}</span>
-                      </span>
-                      {item.displayMeta && (
-                        <span className="v6-row-meta" data-overdue={item.overdue || undefined}>
-                          {item.displayMeta}
-                        </span>
-                      )}
-                    </button>
-                    {item.canDismiss && (
+              <div className="hr-hero-head">
+                <h2 className="hr-hero-label">
+                  {personalHero.dayPrefix} · {personalHero.tripTitle}
+                </h2>
+                <span className="hr-hero-sky">{personalHero.countdown}</span>
+              </div>
+
+              <div className="hr-legs" role="group" aria-label="Travel itinerary">
+                {personalHero.legs.map((leg, index) => {
+                  const cleared = clearedLegIds.has(leg.id);
+                  return (
+                    <Fragment key={leg.id}>
+                      {index > 0 && <span className="hr-leg-arrow" aria-hidden="true">→</span>}
                       <button
                         type="button"
-                        className="v5-dismiss-btn"
-                        aria-label={`Mark handled: ${item.displayTitle}`}
-                        title="Mark handled"
-                        onClick={event => {
-                          event.stopPropagation();
-                          void handleDismiss(item.id, item.displayTitle);
-                        }}
+                        className="hr-leg"
+                        aria-pressed={cleared}
+                        data-cleared={cleared || undefined}
+                        aria-label={`${leg.time} ${leg.label}${cleared ? ', cleared' : ''}`}
+                        onClick={() => handleToggleLeg(leg)}
                       >
-                        <span className="v5-dismiss-ring" aria-hidden="true">
-                          <Check size={13} strokeWidth={2} />
+                        <span className="hr-leg-time">
+                          {cleared && <Check size={10} strokeWidth={2.6} className="hr-leg-check" aria-hidden="true" />}
+                          <span>{leg.time}</span>
                         </span>
+                        <span className="hr-leg-label">{leg.label}</span>
                       </button>
-                    )}
-                  </li>
-                ))}
-              </ul>
-              {workNeedsYou.length > 5 && (
-                <button
-                  type="button"
-                  className="v5-more"
-                  aria-expanded={showAllWork}
-                  onClick={() => setShowAllWork(open => !open)}
-                >
-                  <span>{showAllWork ? 'Show less' : `+${workNeedsYou.length - 5} more`}</span>
-                  <ChevronDown size={13} strokeWidth={1.8} aria-hidden="true" />
-                </button>
+                    </Fragment>
+                  );
+                })}
+              </div>
+
+              {personalHero.actions.length > 0 && (
+                <>
+                  <div className="hr-hero-divider" aria-hidden="true" />
+                  <ul className="hr-list">
+                    {personalTravelVisibleActions.map(item => {
+                      const isClearedLeg = clearedLegIds.has(item.id);
+                      return (
+                        <HeroCheckRow
+                          key={item.id}
+                          id={item.id}
+                          title={item.displayTitle}
+                          meta={item.displayMeta}
+                          overdue={item.overdue}
+                          checked={checkedIds.has(item.id) || isClearedLeg}
+                          dismissMeta={{
+                            title: item.title,
+                            sessionId: item.sessionId,
+                            sourceKey: item.sourceKey,
+                            bucket: item.kind === 'mail' ? 'mailWatch' : (item.overdue ? 'overdue' : 'todo'),
+                            ts: item.ts,
+                          }}
+                          onToggleCheck={(id, title, dm) => {
+                            if (isClearedLeg) {
+                              handleToggleLeg({
+                                id: item.id,
+                                time: item.displayMeta,
+                                label: item.displayTitle,
+                                title: item.title,
+                                ts: item.ts,
+                                sourceKey: item.sourceKey,
+                                item,
+                              });
+                              return;
+                            }
+                            void handleToggleCheck(id, title, dm);
+                          }}
+                          onTap={() => handlePersonalTodoTap(item)}
+                        />
+                      );
+                    })}
+                  </ul>
+                  {personalHero.actions.length > 4 && (
+                    <button
+                      type="button"
+                      className="hr-more"
+                      aria-expanded={showAllHero}
+                      onClick={() => setShowAllHero(open => !open)}
+                    >
+                      <span>{showAllHero ? 'Show less' : `+${personalHero.actions.length - 4} more`}</span>
+                      <ChevronDown size={13} strokeWidth={1.8} aria-hidden="true" />
+                    </button>
+                  )}
+                </>
               )}
             </>
           )}
-        </section>
 
-        {/* Quiet collapsed fold for >7-day Work items */}
-        {workLater.length > 0 && (
-          <section className="v6-folds" aria-label="Later work items">
-            <div className="v6-fold-bar">
-              <button
-                type="button"
-                className="v6-fold-pill"
-                aria-expanded={showWorkLater}
-                onClick={() => setShowWorkLater(open => !open)}
-              >
-                <span>Later <span className="v5-count">· {workLater.length}</span></span>
-                <ChevronDown size={13} strokeWidth={1.8} aria-hidden="true" />
-              </button>
-            </div>
-            {showWorkLater && (
-              <ul className="v6-list v6-fold-list">
-                {workLater.map(item => (
-                  <li key={item.id} className="v5-row-item">
-                    <button
-                      type="button"
-                      className="v6-row v6-later-row"
-                      onClick={() => handleLaterItemTap(item)}
-                    >
-                      <span className="v6-row-title"><span>{item.displayTitle}</span></span>
-                      {item.displayMeta && <span className="v6-row-meta">{item.displayMeta}</span>}
-                    </button>
-                    <button
-                      type="button"
-                      className="v5-dismiss-btn"
-                      aria-label={`Mark handled: ${item.displayTitle}`}
-                      title="Mark handled"
-                      onClick={event => {
-                        event.stopPropagation();
-                        void handleDismiss(item.id, item.displayTitle);
-                      }}
-                    >
-                      <span className="v5-dismiss-ring" aria-hidden="true">
-                        <Check size={13} strokeWidth={2} />
-                      </span>
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </section>
-        )}
-      </> : <>
-        {/* Personal Section 1: Today (unified Overdue + Needs me + deliveries + open decisions) */}
-        <section className="v6-section" aria-labelledby="personal-today-heading">
-          <div className="v6-section-head">
-            <h2 className="v6-section-title" id="personal-today-heading">
-              Today{personalToday.length > 0 && <span className="v5-count"> · {personalToday.length}</span>}
-            </h2>
-          </div>
-          {personalToday.length === 0 ? (
-            <div className="v5-empty" role="status">
-              <Check size={14} strokeWidth={2} aria-hidden="true" />
-              <span>All clear for today</span>
-            </div>
-          ) : (
+          {personalHero.mode === 'ordinary' && (
             <>
-              <ul className="v6-list">
-                {visiblePersonalToday.map(item => {
-                  const canDismiss = !item.sessionId || item.kind === 'decision';
-                  const hasDot = Boolean(item.overdue) || item.kind === 'decision' || Boolean(item.sessionId);
+              <div className="hr-hero-head">
+                <h2 className="hr-hero-label">Today</h2>
+                <span className="hr-hero-green">{personalOrdinaryPct}%</span>
+              </div>
+              <div
+                className="hr-progress-track"
+                role="progressbar"
+                aria-label="Today's progress"
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={personalOrdinaryPct}
+              >
+                <div className="hr-progress-fill" style={{ width: `${personalOrdinaryPct}%` }} />
+              </div>
+              <ul className="hr-list">
+                {personalOrdinaryVisibleToday.map(item => {
+                  const isClearedLeg = clearedLegIds.has(item.id);
                   return (
-                    <li key={item.id} className={canDismiss ? 'v5-row-item' : undefined}>
-                      <button
-                        type="button"
-                        className="v6-row v6-personal-row"
-                        onClick={() => handlePersonalTodoTap(item)}
-                      >
-                        <span className="v6-row-title">
-                          {hasDot && <span className="v6-dot" data-overdue={item.overdue || undefined} aria-hidden="true" />}
-                          <span>{item.displayTitle}</span>
-                        </span>
-                        {item.displayMeta && (
-                          <span className="v6-row-meta" data-overdue={item.overdue || undefined}>
-                            {item.displayMeta}
-                          </span>
-                        )}
-                      </button>
-                      {canDismiss && (
-                        <button
-                          type="button"
-                          className="v5-dismiss-btn"
-                          aria-label={`Mark handled: ${item.displayTitle}`}
-                          title="Mark handled"
-                          onClick={event => {
-                            event.stopPropagation();
-                            void handleDismiss(item.id, item.displayTitle);
-                          }}
-                        >
-                          <span className="v5-dismiss-ring" aria-hidden="true">
-                            <Check size={13} strokeWidth={2} />
-                          </span>
-                        </button>
-                      )}
-                    </li>
+                    <HeroCheckRow
+                      key={item.id}
+                      id={item.id}
+                      title={item.displayTitle}
+                      meta={item.displayMeta}
+                      overdue={item.overdue}
+                      checked={checkedIds.has(item.id) || isClearedLeg}
+                      dismissMeta={{
+                        title: item.title,
+                        sessionId: item.sessionId,
+                        sourceKey: item.sourceKey,
+                        bucket: item.overdue ? 'overdue' : 'todo',
+                        ts: item.ts,
+                      }}
+                      onToggleCheck={(id, title, dm) => {
+                        if (isClearedLeg) {
+                          handleToggleLeg({
+                            id: item.id,
+                            time: item.displayMeta,
+                            label: item.displayTitle,
+                            title: item.title,
+                            ts: item.ts,
+                            sourceKey: item.sourceKey,
+                            item,
+                          });
+                          return;
+                        }
+                        void handleToggleCheck(id, title, dm);
+                      }}
+                      onTap={() => handlePersonalTodoTap(item)}
+                    />
                   );
                 })}
               </ul>
-              {personalToday.length > 5 && (
+              {personalHero.todayItems.length > 5 && (
                 <button
                   type="button"
-                  className="v5-more"
-                  aria-expanded={showAllPersonalToday}
-                  onClick={() => setShowAllPersonalToday(open => !open)}
+                  className="hr-more"
+                  aria-expanded={showAllHero}
+                  onClick={() => setShowAllHero(open => !open)}
                 >
-                  <span>{showAllPersonalToday ? 'Show less' : `+${personalToday.length - 5} more`}</span>
+                  <span>{showAllHero ? 'Show less' : `+${personalHero.todayItems.length - 5} more`}</span>
                   <ChevronDown size={13} strokeWidth={1.8} aria-hidden="true" />
                 </button>
               )}
             </>
           )}
-        </section>
 
-        {/* Personal Section 2: Next 48 hours (top 4 + "+N more") */}
-        {personalComingUp.length > 0 && (
-          <section className="v6-section v6-section-divided" aria-labelledby="coming-up-heading">
-            <div className="v6-section-head">
-              <h2 className="v6-section-title" id="coming-up-heading">
-                Next 48 hours <span className="v5-count">· {personalComingUp.length}</span>
-              </h2>
-              {personalActiveProject?.badge && (
-                <span className="v5-section-hint">{personalActiveProject.badge}</span>
-              )}
-            </div>
-            <ul className="v6-list">
-              {visibleComingUp.map(item => (
-                <li key={item.id} className="v5-row-item">
-                  <button
-                    type="button"
-                    className="v6-row v5-coming-up-row"
-                    onClick={() => handlePersonalTodoTap(item)}
-                  >
-                    <span className="v6-row-title"><span>{item.displayTitle}</span></span>
-                    {item.displayMeta && <span className="v6-row-meta">{item.displayMeta}</span>}
-                  </button>
-                  <button
-                    type="button"
-                    className="v5-dismiss-btn"
-                    aria-label={`Mark handled: ${item.displayTitle}`}
-                    title="Mark handled"
-                    onClick={event => {
-                      event.stopPropagation();
-                      void handleDismiss(item.id, item.displayTitle);
-                    }}
-                  >
-                    <span className="v5-dismiss-ring" aria-hidden="true">
-                      <Check size={13} strokeWidth={2} />
-                    </span>
-                  </button>
-                </li>
-              ))}
-            </ul>
-            {personalComingUp.length > 4 && (
+          {personalHero.mode === 'quiet' && (
+            <>
+              <div className="hr-hero-head">
+                <h2 className="hr-hero-label">Today's line</h2>
+                <span className="hr-hero-green">All clear</span>
+              </div>
+              <blockquote className="hr-hero-quote">
+                <p className="hr-quote-text hr-quote-hero-text">“{personalHero.quote.text}”</p>
+                <footer className="hr-quote-attr">{quoteAttribution}</footer>
+              </blockquote>
+            </>
+          )}
+        </section>
+      ) : scope === 'work' && workHero ? (
+        <section className="hr-hero" data-hero-mode="work" aria-label="Work focus">
+          {workHero.nextMeeting ? (
+            <>
+              <div className="hr-hero-head">
+                <h2 className="hr-hero-label">Next up</h2>
+                {workHero.nextMeeting.countdown && (
+                  <span className="hr-hero-sky">{workHero.nextMeeting.countdown}</span>
+                )}
+              </div>
               <button
                 type="button"
-                className="v5-more"
-                aria-expanded={showAllComingUp}
-                onClick={() => setShowAllComingUp(open => !open)}
+                className="hr-meeting-row"
+                onClick={() => {
+                  const meeting = workHero.nextMeeting!;
+                  if (meeting.sessionId) openSession(meeting.sessionId);
+                  else onChoose({ title: meeting.title, detail: meeting.source, text: meeting.prefill });
+                }}
               >
-                <span>{showAllComingUp ? 'Show less' : `+${personalComingUp.length - 4} more`}</span>
-                <ChevronDown size={13} strokeWidth={1.8} aria-hidden="true" />
+                <span className="hr-meeting-title">{workHero.nextMeeting.title}</span>
+                <span className="hr-meeting-time">{workHero.nextMeeting.timeLabel}</span>
               </button>
-            )}
-          </section>
-        )}
-
-        {/* Quiet collapsed footer bar: Routines · N and Later & admin · N */}
-        {(personalRoutines.length > 0 || personalLater.length > 0) && (
-          <section className="v6-folds" aria-label="Routines and later items">
-            <div className="v6-fold-bar">
-              {personalRoutines.length > 0 && (
+              {workHeroActions.length > 0 && (
+                <>
+                  <div className="hr-hero-divider" aria-hidden="true" />
+                  <ul className="hr-list">
+                    {visibleWorkHeroActions.map(item => (
+                      <HeroCheckRow
+                        key={item.id}
+                        id={item.id}
+                        title={item.displayTitle}
+                        meta={item.displayMeta}
+                        overdue={item.overdue}
+                        checked={checkedIds.has(item.id)}
+                        dismissMeta={{
+                          title: item.title,
+                          sessionId: item.sessionId,
+                          sourceKey: item.sourceKey,
+                          bucket: item.kind === 'slack' ? 'slackActions' : item.kind === 'followup' ? 'followups' : 'commitments',
+                          ts: item.ts,
+                        }}
+                        onToggleCheck={(id, title, dm) => { void handleToggleCheck(id, title, dm); }}
+                        onTap={() => handleWorkItemTap(item)}
+                      />
+                    ))}
+                  </ul>
+                  {workHeroActions.length > 5 && (
+                    <button
+                      type="button"
+                      className="hr-more"
+                      aria-expanded={showAllHero}
+                      onClick={() => setShowAllHero(open => !open)}
+                    >
+                      <span>{showAllHero ? 'Show less' : `+${workHeroActions.length - 5} more`}</span>
+                      <ChevronDown size={13} strokeWidth={1.8} aria-hidden="true" />
+                    </button>
+                  )}
+                </>
+              )}
+            </>
+          ) : workHeroActions.length > 0 ? (
+            <>
+              <div className="hr-hero-head">
+                <h2 className="hr-hero-label">Next up</h2>
+                <span className={workHeroDone > 0 ? 'hr-hero-green' : 'hr-hero-muted'}>
+                  {workHeroPct}%
+                </span>
+              </div>
+              <div
+                className="hr-progress-track"
+                role="progressbar"
+                aria-label="Work actions progress"
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={workHeroPct}
+              >
+                <div className="hr-progress-fill" style={{ width: `${workHeroPct}%` }} />
+              </div>
+              <ul className="hr-list">
+                {visibleWorkHeroActions.map(item => (
+                  <HeroCheckRow
+                    key={item.id}
+                    id={item.id}
+                    title={item.displayTitle}
+                    meta={item.displayMeta}
+                    overdue={item.overdue}
+                    checked={checkedIds.has(item.id)}
+                    dismissMeta={{
+                      title: item.title,
+                      sessionId: item.sessionId,
+                      sourceKey: item.sourceKey,
+                      bucket: item.kind === 'slack' ? 'slackActions' : item.kind === 'followup' ? 'followups' : 'commitments',
+                      ts: item.ts,
+                    }}
+                    onToggleCheck={(id, title, dm) => { void handleToggleCheck(id, title, dm); }}
+                    onTap={() => handleWorkItemTap(item)}
+                  />
+                ))}
+              </ul>
+              {workHeroActions.length > 5 && (
                 <button
                   type="button"
-                  className="v6-fold-pill"
-                  aria-expanded={activePersonalFold === 'routines'}
-                  onClick={() => setActivePersonalFold(cur => cur === 'routines' ? null : 'routines')}
+                  className="hr-more"
+                  aria-expanded={showAllHero}
+                  onClick={() => setShowAllHero(open => !open)}
                 >
-                  <span>Routines <span className="v5-count">· {personalRoutines.length}</span></span>
+                  <span>{showAllHero ? 'Show less' : `+${workHeroActions.length - 5} more`}</span>
                   <ChevronDown size={13} strokeWidth={1.8} aria-hidden="true" />
                 </button>
               )}
-              {personalLater.length > 0 && (
+            </>
+          ) : (
+            <>
+              <div className="hr-hero-head">
+                <h2 className="hr-hero-label">Work</h2>
+                <span className="hr-hero-green">All clear</span>
+              </div>
+              <p className="hr-hero-empty">Nothing waiting on you right now.</p>
+            </>
+          )}
+        </section>
+      ) : null}
+
+      {/* FLAT LIST RAIL BELOW HERO CARD (PURE #050507, HAIRLINE DIVIDERS ONLY) */}
+      <div className="hr-rail">
+        {scope === 'personal' ? (
+          <>
+            {personalRailComingUp.length > 0 && (
+              <section className="hr-rail-group" aria-label="Next 48 hours">
+                <ul className="hr-list hr-rail-list">
+                  {visiblePersonalComingUp.map(item => {
+                    const isClearedTravelLeg = clearedLegIds.has(item.id);
+                    return (
+                      <HeroCheckRow
+                        key={item.id}
+                        id={item.id}
+                        title={item.displayTitle}
+                        meta={item.displayMeta}
+                        checked={checkedIds.has(item.id) || isClearedTravelLeg}
+                        dismissMeta={{
+                          title: item.title,
+                          sessionId: item.sessionId,
+                          sourceKey: item.sourceKey,
+                          bucket: 'comingUp',
+                          ts: item.ts,
+                        }}
+                        onToggleCheck={(id, title, dm) => {
+                          if (isClearedTravelLeg) {
+                            handleToggleLeg({
+                              id: item.id,
+                              time: item.displayMeta,
+                              label: item.displayTitle,
+                              title: item.title,
+                              ts: item.ts,
+                              sourceKey: item.sourceKey,
+                              item,
+                            });
+                            return;
+                          }
+                          void handleToggleCheck(id, title, dm);
+                        }}
+                        onTap={() => handlePersonalTodoTap(item)}
+                      />
+                    );
+                  })}
+                </ul>
+                {personalRailComingUp.length > 4 && (
+                  <button
+                    type="button"
+                    className="hr-more hr-rail-more"
+                    aria-expanded={showAllComingUp}
+                    onClick={() => setShowAllComingUp(open => !open)}
+                  >
+                    <span>{showAllComingUp ? 'Show less' : `+${personalRailComingUp.length - 4} more`}</span>
+                    <ChevronDown size={13} strokeWidth={1.8} aria-hidden="true" />
+                  </button>
+                )}
+              </section>
+            )}
+
+            {personalRoutines.length > 0 && (
+              <section className="hr-disclosure" aria-label="Routines">
                 <button
                   type="button"
-                  className="v6-fold-pill"
-                  aria-expanded={activePersonalFold === 'later'}
-                  onClick={() => setActivePersonalFold(cur => cur === 'later' ? null : 'later')}
+                  className="hr-disclosure-btn"
+                  aria-expanded={showPersonalRoutines}
+                  onClick={() => setShowPersonalRoutines(open => !open)}
                 >
-                  <span>Later &amp; admin <span className="v5-count">· {personalLater.length}</span></span>
-                  <ChevronDown size={13} strokeWidth={1.8} aria-hidden="true" />
+                  <span>
+                    Routines <span className="hr-count">· {personalRoutines.length}</span>
+                  </span>
+                  <ChevronDown size={14} strokeWidth={1.8} className="hr-chevron" aria-hidden="true" />
                 </button>
-              )}
-            </div>
-            {activePersonalFold === 'routines' && personalRoutines.length > 0 && (
-              <ul className="v6-list v6-fold-list">
-                {personalRoutines.map(item => (
-                  <li key={item.id} className="v5-row-item">
-                    <button
-                      type="button"
-                      className="v6-row v5-routine-row"
-                      onClick={() => handlePersonalTodoTap(item)}
-                    >
-                      <span className="v6-row-title"><span>{item.displayTitle}</span></span>
-                      {item.displayMeta && <span className="v6-row-meta">{item.displayMeta}</span>}
-                    </button>
-                    <button
-                      type="button"
-                      className="v5-dismiss-btn"
-                      aria-label={`Mark handled: ${item.displayTitle}`}
-                      title="Mark handled"
-                      onClick={event => {
-                        event.stopPropagation();
-                        void handleDismiss(item.id, item.displayTitle);
-                      }}
-                    >
-                      <span className="v5-dismiss-ring" aria-hidden="true">
-                        <Check size={13} strokeWidth={2} />
-                      </span>
-                    </button>
-                  </li>
-                ))}
-              </ul>
+                {showPersonalRoutines && (
+                  <ul className="hr-list hr-disclosure-list">
+                    {personalRoutines.map(item => (
+                      <HeroCheckRow
+                        key={item.id}
+                        id={item.id}
+                        title={item.displayTitle}
+                        meta={item.displayMeta}
+                        checked={checkedIds.has(item.id)}
+                        dismissMeta={{
+                          title: item.title,
+                          sourceKey: item.sourceKey,
+                          bucket: 'routines',
+                          ts: item.ts,
+                        }}
+                        onToggleCheck={(id, title, dm) => { void handleToggleCheck(id, title, dm); }}
+                        onTap={() => handlePersonalTodoTap(item)}
+                      />
+                    ))}
+                  </ul>
+                )}
+              </section>
             )}
-            {activePersonalFold === 'later' && personalLater.length > 0 && (
-              <ul className="v6-list v6-fold-list">
-                {personalLater.map(item => (
-                  <li key={item.id} className="v5-row-item">
-                    <button
-                      type="button"
-                      className="v6-row v6-later-row"
-                      onClick={() => handleLaterItemTap(item)}
-                    >
-                      <span className="v6-row-title"><span>{item.displayTitle}</span></span>
-                      {item.displayMeta && <span className="v6-row-meta">{item.displayMeta}</span>}
-                    </button>
-                    <button
-                      type="button"
-                      className="v5-dismiss-btn"
-                      aria-label={`Mark handled: ${item.displayTitle}`}
-                      title="Mark handled"
-                      onClick={event => {
-                        event.stopPropagation();
-                        void handleDismiss(item.id, item.displayTitle);
-                      }}
-                    >
-                      <span className="v5-dismiss-ring" aria-hidden="true">
-                        <Check size={13} strokeWidth={2} />
-                      </span>
-                    </button>
-                  </li>
-                ))}
-              </ul>
+
+            {personalRailLater.length > 0 && (
+              <section className="hr-disclosure" aria-label="Later and admin">
+                <button
+                  type="button"
+                  className="hr-disclosure-btn"
+                  aria-expanded={showPersonalLater}
+                  onClick={() => setShowPersonalLater(open => !open)}
+                >
+                  <span>
+                    Later &amp; admin <span className="hr-count">· {personalRailLater.length}</span>
+                  </span>
+                  <ChevronDown size={14} strokeWidth={1.8} className="hr-chevron" aria-hidden="true" />
+                </button>
+                {showPersonalLater && (
+                  <ul className="hr-list hr-disclosure-list">
+                    {personalRailLater.map(item => (
+                      <HeroCheckRow
+                        key={item.id}
+                        id={item.id}
+                        title={item.displayTitle}
+                        meta={item.displayMeta}
+                        checked={checkedIds.has(item.id)}
+                        dismissMeta={{
+                          title: item.title,
+                          sessionId: item.sessionId,
+                          sourceKey: item.sourceKey,
+                          bucket: 'mailWatch',
+                          ts: item.ts,
+                        }}
+                        onToggleCheck={(id, title, dm) => { void handleToggleCheck(id, title, dm); }}
+                        onTap={() => handleLaterItemTap(item)}
+                      />
+                    ))}
+                  </ul>
+                )}
+              </section>
             )}
-          </section>
-        )}
-      </>}
-    </article>
 
-    {scope === 'personal' && scopeData?.compass && (
-      <CompassCard
-        compass={scopeData.compass}
-        onCheckIn={(prompt, skill) => onChoose({ title: 'How was today?', detail: 'Evening check-in', text: prompt, skill })}
-      />
-    )}
+            <FlatActionList actions={personalFlatActions} onChoose={onChoose} />
+          </>
+        ) : workHero ? (
+          <>
+            {workFlatActions.filter(a => a.id === 'slack-sweep').length > 0 && (
+              <FlatActionList
+                actions={workFlatActions.filter(a => a.id === 'slack-sweep')}
+                onChoose={onChoose}
+              />
+            )}
 
-    <section className="v6-actions-section" aria-label="Quick actions">
-      <div className="v5-workflow-list" role="group" aria-label="Starter prompts">
-        {workflows.map(tile => (
-          <button
-            key={tile.id}
-            type="button"
-            className="v5-workflow playbook-tile"
-            aria-label={`${tile.title} ${tile.detail}`}
-            onClick={() => onChoose({ title: tile.title, detail: tile.detail, text: tile.text, skill: tile.skill })}
-          >
-            <WorkflowGlyph kind={tile.icon} />
-            <span className="v5-workflow-copy">
-              <strong>{tile.title}</strong>
-              <small>{tile.detail}</small>
-            </span>
-          </button>
-        ))}
+            {workHero.waitingOnTeam.length > 0 && (
+              <section className="hr-disclosure" aria-label="Waiting on team">
+                <button
+                  type="button"
+                  className="hr-disclosure-btn"
+                  aria-expanded={showWorkWaiting}
+                  onClick={() => setShowWorkWaiting(open => !open)}
+                >
+                  <span>
+                    Waiting on team <span className="hr-count">· {workHero.waitingOnTeam.length}</span>
+                  </span>
+                  <ChevronDown size={14} strokeWidth={1.8} className="hr-chevron" aria-hidden="true" />
+                </button>
+                {showWorkWaiting && (
+                  <ul className="hr-list hr-disclosure-list">
+                    {workHero.waitingOnTeam.map(item => (
+                      <HeroCheckRow
+                        key={item.id}
+                        id={item.id}
+                        title={item.displayTitle}
+                        meta={item.displayMeta}
+                        overdue={item.overdue}
+                        checked={checkedIds.has(item.id)}
+                        dismissMeta={{
+                          title: item.title,
+                          sessionId: item.sessionId,
+                          sourceKey: item.sourceKey,
+                          bucket: 'followups',
+                          ts: item.ts,
+                        }}
+                        onToggleCheck={(id, title, dm) => { void handleToggleCheck(id, title, dm); }}
+                        onTap={() => handleWorkItemTap(item)}
+                      />
+                    ))}
+                  </ul>
+                )}
+              </section>
+            )}
+
+            {workHero.later.length > 0 && (
+              <section className="hr-disclosure" aria-label="Later work items">
+                <button
+                  type="button"
+                  className="hr-disclosure-btn"
+                  aria-expanded={showWorkLater}
+                  onClick={() => setShowWorkLater(open => !open)}
+                >
+                  <span>
+                    Later <span className="hr-count">· {workHero.later.length}</span>
+                  </span>
+                  <ChevronDown size={14} strokeWidth={1.8} className="hr-chevron" aria-hidden="true" />
+                </button>
+                {showWorkLater && (
+                  <ul className="hr-list hr-disclosure-list">
+                    {workHero.later.map(item => (
+                      <HeroCheckRow
+                        key={item.id}
+                        id={item.id}
+                        title={item.displayTitle}
+                        meta={item.displayMeta}
+                        checked={checkedIds.has(item.id)}
+                        dismissMeta={{
+                          title: item.title,
+                          sessionId: item.sessionId,
+                          sourceKey: item.sourceKey,
+                          bucket: 'later',
+                          ts: item.ts,
+                        }}
+                        onToggleCheck={(id, title, dm) => { void handleToggleCheck(id, title, dm); }}
+                        onTap={() => handleLaterItemTap(item)}
+                      />
+                    ))}
+                  </ul>
+                )}
+              </section>
+            )}
+
+            <FlatActionList
+              actions={workFlatActions.filter(a => a.id !== 'slack-sweep')}
+              onChoose={onChoose}
+            />
+          </>
+        ) : null}
       </div>
-    </section>
-  </div>;
+
+      {/* BOTTOM DAILY PRESENT-MOMENT QUOTE (Personal Travel & Ordinary only — never duplicated on Quiet, never on Work) */}
+      {scope === 'personal' && personalHero && personalHero.mode !== 'quiet' && (
+        <aside className="hr-quote-footer" aria-label="Daily quote">
+          <blockquote className="hr-quote-block">
+            <p className="hr-quote-text hr-quote-footer-text">“{todayQuote.text}”</p>
+            <footer className="hr-quote-attr">{quoteAttribution}</footer>
+          </blockquote>
+        </aside>
+      )}
+    </div>
+  );
 }

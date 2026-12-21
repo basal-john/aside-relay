@@ -413,6 +413,21 @@
         "detail": "School & Homework",
         "text": "Check [Leo] school digest, upcoming tests, and the learn.example.com study plan"
       }
+    },
+    "travel": {
+      "prepTerms": [
+        "singtel",
+        "insure24"
+      ],
+      "briefingStopwords": [
+        "summer"
+      ],
+      "mailDedupeTerms": [
+        "insure24"
+      ],
+      "placeCodes": {
+        "springfield": "SPR"
+      }
     }
   }
 }

@@ -4,6 +4,7 @@ for (const [width, height] of [[320, 844], [375, 667], [390, 844], [430, 932]]) 
   test(`mobile Home and drawer fit ${width}x${height}`, async ({ page, mockAside }, testInfo) => {
     test.skip(testInfo.project.name !== 'mobile-webkit', 'Mobile WebKit layout');
     await page.setViewportSize({ width, height });
+    mockAside.sessions[1].lastPrompt = 'Prep 1:1 with Morgan';
     mockAside.sessions[0].status = 'running';
     Object.assign(mockAside.sessions[2], { status: 'errored', statusLabel: 'Task failed', unread: true });
     await page.route('**/api/usage?*', route => route.fulfill({ json: {
@@ -28,12 +29,12 @@ for (const [width, height] of [[320, 844], [375, 667], [390, 844], [430, 932]]) 
       await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
       await expect(page.locator('#composer').getByRole('button', { name: 'Usage, 42% 5h' })).toBeVisible();
       await expect(dock).toHaveCount(0);
-      const greeting = page.getByRole('heading', { name: 'Tuesday, Dec 15', level: 1 });
+      const greeting = page.getByRole('heading', { name: 'Tue, Dec 15', level: 1 });
       await expect(greeting).toBeInViewport();
-      expect(await greeting.evaluate(el => getComputedStyle(el).fontFamily)).toContain(theme === 'light' ? 'Newsreader' : 'Instrument Serif');
-      expect(await page.locator('.v5-home').innerText()).not.toMatch(/PR queue|PR review|pr-review-sweep|core-lib#|REVIEW_REQUIRED|Done today|Today's log|Day progress|\bSweep\b|Gmail watch|Live skills/i);
-      await expect(page.locator('.v5-today').getByRole('heading', { name: /1:1 prep/i })).toHaveCount(0);
-      await expect(page.getByRole('progressbar')).toHaveCount(0);
+      expect(await greeting.evaluate(el => getComputedStyle(el).fontFamily)).toContain('-apple-system');
+      expect(await page.locator('.hr-home').innerText()).not.toMatch(/PR queue|PR review|pr-review-sweep|core-lib#|REVIEW_REQUIRED|Done today|Today's log|Day progress|\bSweep\b|Gmail watch|Live skills/i);
+      await expect(page.getByRole('region', { name: 'Work focus' }).getByRole('heading', { name: /1:1 prep/i })).toHaveCount(0);
+      await expect(page.getByRole('heading', { name: 'Next up' })).toBeVisible();
       const headerBox = (await page.locator('#header').boundingBox())!;
       expect(headerBox.height).toBeLessThanOrEqual(56);
       const draftFontSize = await page.locator('#draft').evaluate(el => parseFloat(getComputedStyle(el).fontSize));

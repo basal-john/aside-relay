@@ -11,6 +11,7 @@ test.beforeEach(async ({ page, mockAside }) => {
 
 test('a new chat draft survives a background round trip and Browser reload', async ({ page, mockAside }, testInfo) => {
   test.skip(testInfo.project.name !== 'mobile-webkit', 'The iPhone places Browser in the chat header.');
+  await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.clock.install();
   await page.goto('/');
   const composer = page.getByRole('textbox', { name: 'Message' });
@@ -18,13 +19,15 @@ test('a new chat draft survives a background round trip and Browser reload', asy
   await composer.blur();
   await page.getByRole('button', { name: 'Open conversations' }).click();
   await page.getByRole('navigation', { name: 'App' }).getByRole('button', { name: 'Tabs 0' }).click();
+  const browser = page.getByRole('dialog', { name: 'Browser', exact: true });
+  await expect(browser).toBeVisible();
+  await expect(page).toHaveURL(/\/tabs$/);
   await page.evaluate(() => {
     Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
     document.dispatchEvent(new Event('visibilitychange'));
   });
   await page.clock.fastForward(62_000);
   await page.reload();
-  const browser = page.getByRole('dialog', { name: 'Browser', exact: true });
   await browser.getByRole('button', { name: 'Close browser', exact: true }).click();
   await expect(composer).toHaveValue(draft);
   expect(mockAside.socketMessages.filter(message => message.op === 'run')).toHaveLength(0);

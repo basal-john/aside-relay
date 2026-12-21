@@ -189,3 +189,45 @@ test.describe('Editorial phone drawer', () => {
     await expect(sidebar.locator(`[data-session-id="${SESSION_A}"]`).getByRole('img', { name: 'Pinned' })).toHaveCount(0);
   });
 });
+
+for (const [schedule, date, visibleScope] of [
+  ['weekday', '2026-11-23T12:00:00', 'work'],
+  ['evening', '2026-11-23T20:00:00', 'personal'],
+  ['weekend', '2026-11-22T12:00:00', 'personal'],
+  ['work-away weekday', '2026-12-21T12:00:00', 'personal'],
+] as const) {
+  test(`the phone drawer shows ${visibleScope} chats (${schedule})`, async ({ page, mockAside }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.clock.setFixedTime(date);
+    const [neutral, work, personal] = mockAside.sessions;
+    work.lastPrompt = 'Prep 1:1 with Morgan';
+    personal.lastPrompt = 'Check Leo school schedule';
+    if (schedule === 'work-away weekday') {
+      const awayWindow = { from: '2026-12-18', until: '2027-01-12' };
+      mockAside.homeSnapshot.workAwayWindow = awayWindow;
+      mockAside.homeSnapshot.workAway = { state: 'away', date: date.slice(0, 10), until: awayWindow.until, headline: 'Away from work', line: '', actions: [] };
+      Object.assign(work, { isPinned: true, pinned: true });
+      await page.addInitScript(awayWindow => {
+        localStorage.setItem('asideRelayPlaybookSet', 'Work');
+        localStorage.setItem('asideRelayWorkAwayWindow', JSON.stringify(awayWindow));
+      }, awayWindow);
+    }
+    await page.goto('/');
+    await expect(page.getByRole('region', { name: visibleScope === 'work' ? 'Work focus' : 'Personal focus' })).toBeVisible();
+    if (schedule === 'work-away weekday') {
+      await page.getByRole('button', { name: 'Work', exact: true }).click();
+      await expect(page.getByRole('heading', { name: 'Away from work', level: 1 })).toBeVisible();
+      await page.getByRole('button', { name: 'Personal', exact: true }).click();
+    }
+    await page.getByRole('button', { name: 'Open conversations' }).click();
+    const drawer = page.getByRole('complementary', { name: 'Conversations' });
+    const row = (title: string) => drawer.getByRole('button', { name: title, exact: true });
+    const [visible, hidden] = visibleScope === 'work' ? [work, personal] : [personal, work];
+    await expect(row(neutral.title)).toBeVisible();
+    await expect(row(visible.title)).toBeVisible();
+    await expect(row(hidden.title)).toHaveCount(0);
+    await expect(drawer.getByText(visibleScope === 'work' ? '1 personal chat hidden' : '1 work chat hidden', { exact: true })).toBeVisible();
+    await drawer.getByRole('textbox', { name: 'Search conversations' }).fill(hidden.title);
+    await expect(row(hidden.title)).toBeVisible();
+  });
+}

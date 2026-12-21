@@ -174,6 +174,7 @@ def counterparty_update(
     tickets: set[str],
     tokenize: Callable[[str], set[str]],
     normalize_person: Callable[[str], str],
+    tz: dt.tzinfo | None = None,
     self_names: frozenset[str] | None = None,
 ) -> dict[str, str] | None:
     """Rule a: return an expiry reason when the live source moved past the ledger entry."""
@@ -193,7 +194,7 @@ def counterparty_update(
         }
     if baseline_epoch is None:
         return None
-    baseline_day = dt.datetime.fromtimestamp(baseline_epoch).date()
+    baseline_day = dt.datetime.fromtimestamp(baseline_epoch, tz=tz).date()
 
     # A Jira comment by anyone but the user after the ledger entry answers "no comments yet".
     for ticket in sorted(tickets):
@@ -241,7 +242,7 @@ def counterparty_update(
         shared_topic = item_topic & _topic_tokens(text, tokenize)
         if not (same_thread or shared_tickets or shared_topic):
             continue
-        when = dt.datetime.fromtimestamp(epoch)
+        when = dt.datetime.fromtimestamp(epoch, tz=tz)
         where = "the thread" if same_thread else (str(msg.get("channel") or "Slack"))
         snippet = re.sub(r"\s+", " ", text).strip()
         if len(snippet) > 90:

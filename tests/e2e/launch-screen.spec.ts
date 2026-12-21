@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { test as relayTest } from './fixture';
+import { test as relayTest, isPhoneLayout } from './fixture';
 
 relayTest.use({ serviceWorkers: 'block' });
 
@@ -73,7 +73,7 @@ test('the dot ripple plays while the app scripts are still loading', async ({ pa
 });
 
 relayTest('Home ranks local starters, focuses a fresh draft and fits a 320px phone', async ({ page, mockAside }) => {
-  await page.setViewportSize({ width: 320, height: 640 });
+  await page.setViewportSize({ width: 1280, height: 900 });
   await page.clock.setFixedTime('2026-11-23T08:00:00');
   mockAside.sessions[0].title = 'ABC-4978 release notes';
   mockAside.skills = [{ name: 'one-on-one-prep', path: 'user/one-on-one-prep' }];
@@ -81,8 +81,19 @@ relayTest('Home ranks local starters, focuses a fresh draft and fits a 320px pho
   const group = page.getByRole('group', { name: 'Starter prompts' });
   const pills = group.getByRole('button');
   await expect(pills).toHaveCount(4);
-  for (const [index, title] of ['ABC-4978', 'Slack', 'Daily brief', '1:1'].entries()) await expect(pills.nth(index)).toHaveAccessibleName(title);
-  expect(await pills.evaluateAll(items => new Set(items.map(item => item.getBoundingClientRect().top)).size)).toBe(2);
+  for (const [index, title] of ['ABC-4978', 'Check Slack', 'Team follow-ups', '1:1 prep'].entries()) await expect(pills.nth(index)).toHaveAccessibleName(title);
+  const draft = page.getByRole('textbox', { name: 'Message' });
+  await pills.first().click();
+  await pills.first().click();
+  await expect(draft).toHaveValue('Continue on ABC-4978: ');
+  await expect(draft).toBeFocused();
+  expect(await draft.evaluate(node => (node as HTMLTextAreaElement).selectionStart)).toBe('Continue on ABC-4978: '.length);
+  await group.getByRole('button', { name: '1:1 prep' }).click();
+  await expect(page.getByRole('button', { name: 'Remove one-on-one-prep' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Model, Claude Opus 5.5 · High', exact: true })).toBeVisible();
+  await page.setViewportSize({ width: 320, height: 640 });
+  await expect(page.getByRole('region', { name: 'Work focus' })).toBeVisible();
+  await expect(page.getByRole('button', { name: /^Slack to-dos/ })).toBeVisible();
   await expect(page.locator('.saul-portrait')).toHaveCount(0);
   for (const control of await page.locator('main :is(button, textarea):visible').all()) {
     const box = await control.boundingBox();
@@ -92,15 +103,6 @@ relayTest('Home ranks local starters, focuses a fresh draft and fits a 320px pho
     expect(box!.height).toBeGreaterThanOrEqual(44);
   }
   expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBe(0);
-  const draft = page.getByRole('textbox', { name: 'Message' });
-  await pills.first().click();
-  await pills.first().click();
-  await expect(draft).toHaveValue('Continue on ABC-4978: ');
-  await expect(draft).toBeFocused();
-  expect(await draft.evaluate(node => (node as HTMLTextAreaElement).selectionStart)).toBe('Continue on ABC-4978: '.length);
-  await group.getByRole('button', { name: '1:1' }).click();
-  await expect(page.getByRole('button', { name: 'Remove one-on-one-prep' })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Model, Claude Opus 5.5 · High', exact: true })).toBeVisible();
   expect(mockAside.socketMessages.filter(message => message.op === 'run')).toHaveLength(0);
 });
 
@@ -108,7 +110,12 @@ relayTest('evenings and weekends surface personal starters without session conte
   for (const time of ['2026-11-23T17:00:00', '2026-11-22T12:00:00']) {
     await page.clock.setFixedTime(time);
     await page.goto('/');
-    const tiles = page.getByRole('group', { name: 'Starter prompts' }).getByRole('button');
-    for (const [index, title] of ['Discord', 'Trakt', 'Review link', 'Device code'].entries()) await expect(tiles.nth(index)).toHaveAccessibleName(title);
+    if (await isPhoneLayout(page)) {
+      await expect(page.getByRole('button', { name: 'Personal', exact: true })).toHaveAttribute('aria-pressed', 'true');
+      await expect(page.getByRole('group', { name: 'Quick actions' }).getByRole('button')).toHaveText([/^Run due items/, /^Check mail/]);
+    } else {
+      const tiles = page.getByRole('group', { name: 'Starter prompts' }).getByRole('button');
+      await expect(tiles).toHaveText(['Run due items', 'Check mail', "Leo's week", 'Discord news']);
+    }
   }
 });
