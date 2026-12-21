@@ -117,7 +117,7 @@ class HomeProactiveTests(support.IsolatedBackendTest):
             same = await home_proactive.generate_home_proactive(now_dt=NOW)
         builder.assert_not_called()
         self.assertEqual(first["scopes"], ["work", "personal"])
-        self.assertEqual(same["skipped"], "same day and inputs")
+        self.assertEqual(same["skipped"], "current daily cards")
         self.posts.assert_called_once()
         self.assertEqual(stat.S_IMODE(self.output.stat().st_mode), 0o600)
         work, personal = (json.dumps(self.requests[0][scope]) for scope in ("work", "personal"))
@@ -142,27 +142,115 @@ class HomeProactiveTests(support.IsolatedBackendTest):
             self.assertNotIn(forbidden, saved)
         self.assertIn("Choose something that suits the day. [REDACTED]", saved)
 
-        original_content = self.conversations["p"]
+        prior = self.output.read_bytes()
+        attempts = self.attempts.read_bytes()
+        self.native_call.reset_mock()
         self.conversations["p"] = [{"role": "user", "content": "Family reading project."}]
         changed = await home_proactive.generate_home_proactive(now_dt=NOW)
-        self.assertEqual(changed["scopes"], ["personal"])
-        self.conversations["p"] = original_content
-        reverted = await home_proactive.generate_home_proactive(now_dt=NOW)
-        self.assertEqual(reverted["skipped"], "same day and inputs")
-        self.assertEqual(self.posts.call_count, 2)
+        self.assertEqual(changed["skipped"], "current daily cards")
+        self.native_call.assert_not_called()
+        self.posts.assert_called_once()
+        self.assertEqual(self.output.read_bytes(), prior)
+        self.assertEqual(self.attempts.read_bytes(), attempts)
 
         next_day = NOW + dt.timedelta(days=1)
-        prior = self.output.read_bytes()
         repeat = await home_proactive.generate_home_proactive(now_dt=next_day)
         self.assertFalse(repeat["ok"])
         self.assertEqual(self.output.read_bytes(), prior)
         self.modality, self.title_suffix = "watch", "new perspective"
         skipped = await home_proactive.generate_home_proactive(now_dt=next_day)
         self.assertEqual(skipped["skipped"], "same day and inputs")
-        self.assertEqual(self.posts.call_count, 3)
+        self.assertEqual(self.posts.call_count, 2)
         refreshed = await home_proactive.generate_home_proactive(now_dt=next_day, force=True)
         self.assertEqual(refreshed["scopes"], ["work", "personal"])
         self.assertEqual(self.requests[-1]["work"]["rotation"][0]["modality"], "read")
+
+        self.title_suffix = "forced perspective"
+        forced = await home_proactive.generate_home_proactive(now_dt=next_day, force=True)
+        self.assertEqual(forced["scopes"], ["work", "personal"])
+        self.assertEqual(self.posts.call_count, 4)
+        cards = home_proactive.read_proactive_sync(self.output, now_dt=next_day)
+        self.assertEqual(cards["work"]["inspiration"]["title"], "work forced perspective")
+
+    async def test_current_complete_scope_skips_while_invalid_scope_regenerates(self):
+        now = NOW.astimezone(dt.timezone(dt.timedelta(hours=5, minutes=30)))
+        self.write_snapshot(now)
+        stamp = dt.datetime(2026, 12, 20, 21, tzinfo=dt.timezone.utc).isoformat()
+        work = {"inspiration": {**card("Cached work"), "generatedAt": stamp}}
+        personal = {
+            "inspiration": {**card("Cached personal"), "generatedAt": stamp},
+            "todayLine": {
+                "text": "Small steps count.", "author": "Original",
+                "bridge": "Choose one small step.", "prompt": "How can I start?",
+            },
+        }
+        invalid_work = {"inspiration": {**work["inspiration"], "generatedAt": "invalid"}}
+        incomplete_personal = {"inspiration": personal["inspiration"]}
+        for due_scope, retained_scope, scopes in (
+            ("work", "personal", {"work": invalid_work, "personal": personal}),
+            ("personal", "work", {"work": work, "personal": incomplete_personal}),
+        ):
+            with self.subTest(due=due_scope):
+                self.output.write_text(json.dumps({"version": 1, "scopes": scopes}), encoding="utf-8")
+                result = await home_proactive.generate_home_proactive(now_dt=now)
+                self.assertEqual(result["scopes"], [due_scope])
+                self.assertEqual(set(self.requests[-1]), {due_scope})
+                saved = json.loads(self.output.read_text(encoding="utf-8"))["scopes"]
+                self.assertEqual(saved[retained_scope], scopes[retained_scope])
+        self.assertEqual(self.posts.call_count, 2)
+
+    async def test_newer_work_sessions_leave_room_for_an_older_personal_session(self):
+        self.write_snapshot()
+        work_previews = [
+            {"id": f"w-{i}", "scope": "work", "updatedAt": (NOW - dt.timedelta(minutes=i)).isoformat()}
+            for i in range(12)
+        ]
+        personal_preview = {"id": "p", "scope": "personal", "updatedAt": (NOW - dt.timedelta(hours=1)).isoformat()}
+        self.conversations.update({item["id"]: self.conversations["w"] for item in work_previews})
+
+        def crowded_daemon(method, params):
+            if method == "sessions.listPreviewItems":
+                self.assertEqual(params["limit"], 24)
+                return [*work_previews, personal_preview]
+            return self.daemon(method, params)
+
+        self.native_call.side_effect = crowded_daemon
+        result = await home_proactive.generate_home_proactive(now_dt=NOW)
+        self.assertEqual(result["scopes"], ["work", "personal"])
+        self.posts.assert_called_once()
+        self.assertEqual(len(self.requests[0]["work"]["conversations"]), 4)
+        self.assertIn("personal-only theme", self.requests[0]["personal"]["conversations"][0][0]["text"])
+        message_reads = [params["sessionId"] for (method, params), _ in self.native_call.await_args_list
+                         if method == "sessions.messages"]
+        self.assertCountEqual(message_reads, [f"w-{i}" for i in range(10)] + ["p"])
+
+    async def test_vertex_schema_rotates_each_scope_independently(self):
+        self.write_snapshot()
+
+        def assert_modalities(expected):
+            schema = self.posts.call_args.kwargs["json"]["generationConfig"]["responseSchema"]
+            for scope, allowed in expected.items():
+                with self.subTest(scope=scope):
+                    inspiration = schema["properties"][scope]["properties"]["inspiration"]["properties"]
+                    self.assertEqual(inspiration["modality"]["enum"], allowed)
+                    self.assertEqual(inspiration["nextModality"]["enum"], ["read", "watch", "do"])
+
+        initial = await home_proactive.generate_home_proactive(now_dt=NOW, dry_run=True)
+        self.assertTrue(initial["ok"])
+        all_modalities = ["read", "watch", "do"]
+        assert_modalities({"work": all_modalities, "personal": all_modalities})
+
+        def history(days_ago, modality):
+            return {"day": (NOW.date() - dt.timedelta(days=days_ago)).isoformat(),
+                    "title": "Earlier recommendation", "domain": "Life & Focus", "modality": modality}
+
+        self.output.write_text(json.dumps({"version": 1, "scopes": {
+            "work": {"history": [history(2, "read"), history(1, "watch")]},
+            "personal": {"history": [history(1, "do")]},
+        }}), encoding="utf-8")
+        rotated = await home_proactive.generate_home_proactive(now_dt=NOW, dry_run=True)
+        self.assertTrue(rotated["ok"])
+        assert_modalities({"work": ["read", "do"], "personal": ["read", "watch"]})
 
     async def test_invalid_first_batch_spends_its_scope_hashes_until_forced_or_changed(self):
         self.write_snapshot()

@@ -102,32 +102,35 @@ def _load_cache(path: Path) -> dict:
     return {}
 
 
+def _current_cards(scope: str, record: Any, now: dt.datetime) -> dict[str, dict | None]:
+    projection: dict[str, dict | None] = {"inspiration": None}
+    if scope == "personal":
+        projection["todayLine"] = None
+    if not isinstance(record, dict):
+        return projection
+    try:
+        card = _inspiration(record.get("inspiration"))
+        generated = dt.datetime.fromisoformat(card["generatedAt"]).astimezone(now.tzinfo)
+    except (home_vetting.VettingError, ValueError, OverflowError):
+        return projection
+    if generated.date() != now.date():
+        return projection
+    projection["inspiration"] = card
+    if scope == "personal":
+        try:
+            projection["todayLine"] = _today_line(record.get("todayLine"))
+        except home_vetting.VettingError:
+            pass
+    return projection
+
+
 def read_proactive_sync(path: Path | None = None, *, now_dt: dt.datetime | None = None) -> dict:
     """Project cards generated on the current local date, with nullable slots."""
     now = now_dt or home_vetting._local_now()
     if now.tzinfo is None:
         now = now.astimezone()
     scopes = _load_cache((path or config.HOME_PROACTIVE_FILE).expanduser())
-    result: dict[str, dict] = {scope: {"inspiration": None} for scope in SCOPES}
-    result["personal"]["todayLine"] = None
-    for scope, projection in result.items():
-        record = scopes.get(scope)
-        if not isinstance(record, dict):
-            continue
-        try:
-            card = _inspiration(record.get("inspiration"))
-            generated = dt.datetime.fromisoformat(card["generatedAt"]).astimezone(now.tzinfo)
-        except (home_vetting.VettingError, ValueError, OverflowError):
-            continue
-        if generated.date() != now.date():
-            continue
-        projection["inspiration"] = card
-        if scope == "personal":
-            try:
-                projection["todayLine"] = _today_line(record.get("todayLine"))
-            except home_vetting.VettingError:
-                pass
-    return result
+    return {scope: _current_cards(scope, scopes.get(scope), now) for scope in SCOPES}
 
 
 def _write_cache(path: Path, scopes: dict) -> None:
@@ -166,6 +169,7 @@ async def _session_excerpts(wanted: tuple[str, ...], now: dt.datetime) -> dict[s
     previews = await sessions.native_session_previews(limit=24)
     cutoff = (now - dt.timedelta(days=7)).timestamp()
     selected: list[tuple[str, str]] = []
+    selected_per_scope = dict.fromkeys((*wanted, ""), 0)
     for item in previews["items"][:24]:
         if not isinstance(item, dict):
             continue
@@ -178,11 +182,10 @@ async def _session_excerpts(wanted: tuple[str, ...], now: dt.datetime) -> dict[s
         if item.get("kind") in ("routine", "coder", "ephemeral") or sessions.session_activity_ns(item) / 1e9 < cutoff:
             continue
         scope = _evidence_scope(str(item.get("title") or "")[:4096], explicit=item.get("scope"))
-        if scope and scope not in results:
+        if scope not in selected_per_scope or selected_per_scope[scope] >= 10:
             continue
         selected.append((scope, sid))
-        if len(selected) >= 10:
-            break
+        selected_per_scope[scope] += 1
 
     transcripts = await asyncio.gather(*(sessions._daemon_transcript(sid) for _, sid in selected))
     for (scope, _), transcript in zip(selected, transcripts):
@@ -280,14 +283,17 @@ def _schema(text: dict, optional: dict, **extra: dict) -> dict:
 
 
 def _request(inputs: dict, model: str) -> dict:
-    modality = {"type": "STRING", "enum": list(MODALITIES)}
-    inspiration = _schema(
-        _INSPIRATION_TEXT, _INSPIRATION_OPTIONAL, modality=modality,
-        nextModality=modality, fit={"type": "INTEGER", "minimum": 1, "maximum": 4},
-    )
-    inspiration["required"].extend(("modality", "fit"))
     scopes = {}
-    for scope in inputs:
+    for scope, data in inputs.items():
+        history = data["rotation"]
+        previous = history[-1]["modality"] if history else None
+        inspiration = _schema(
+            _INSPIRATION_TEXT, _INSPIRATION_OPTIONAL,
+            modality={"type": "STRING", "enum": [value for value in MODALITIES if value != previous]},
+            nextModality={"type": "STRING", "enum": list(MODALITIES)},
+            fit={"type": "INTEGER", "minimum": 1, "maximum": 4},
+        )
+        inspiration["required"].extend(("modality", "fit"))
         properties = {"inspiration": inspiration}
         if scope == "personal":
             properties["todayLine"] = _schema(_LINE_TEXT, _LINE_OPTIONAL)
@@ -388,16 +394,24 @@ async def generate_home_proactive(
     if not config.VET_PROJECT:
         return {"ok": True, "skipped": "vertex project not configured"}
     now = now_dt or home_vetting._local_now()
+    if now.tzinfo is None:
+        now = now.astimezone()
     day = now.date().isoformat()
     path = (output or config.HOME_PROACTIVE_FILE).expanduser()
     attempt_path = path.with_name(path.name + ".attempts.json")
     away = work_away.work_away(now)
-    wanted = ("personal",) if away and away["state"] == "away" else SCOPES
+    wanted: tuple[str, ...] = ("personal",) if away and away["state"] == "away" else SCOPES
     try:
         with (nullcontext(True) if dry_run else _cache_lock(path)) as locked:
             if not locked:
                 return {"ok": True, "skipped": "another run holds the cache lock"}
             scopes = _load_cache(path)
+            if not force:
+                wanted = tuple(
+                    scope for scope in wanted if not all(_current_cards(scope, scopes.get(scope), now).values())
+                )
+                if not wanted:
+                    return {"ok": True, "skipped": "current daily cards"}
             attempts = {
                 scope: row for scope, row in _load_cache(attempt_path).items()
                 if scope in SCOPES and isinstance(row, dict) and row.get("day") == day
@@ -423,7 +437,7 @@ async def generate_home_proactive(
                 return {"ok": True, "skipped": "same day and inputs"}
             if not dry_run:
                 _write_cache(attempt_path, attempts)
-            stamp = (now if now.tzinfo is not None else now.astimezone()).isoformat(timespec="seconds")
+            stamp = now.isoformat(timespec="seconds")
             selected, generated = await asyncio.to_thread(
                 home_vetting.call_vertex_json,
                 lambda selected_model: _request(due, selected_model),

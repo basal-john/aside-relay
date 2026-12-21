@@ -1962,7 +1962,7 @@ def main(argv: list[str] | None = None) -> int:
                 return 1
 
     # 7. Immediate home-snapshot refresh
-    if not args.no_snapshot and not args.dry_run:
+    if not args.no_snapshot:
         try:
             _refresh_home_snapshot(
                 args.output,

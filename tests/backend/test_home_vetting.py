@@ -1411,6 +1411,17 @@ class HomeVettingTests(support.IsolatedBackendTest):
         self.assertEqual(hm_item["fingerprint"], raw_hm_fp)
         self.assertEqual(home_vetting.item_fingerprint("personal", "mailWatch", hm_item), raw_hm_fp)
 
+    def test_mail_action_label_strips_trailing_hyphen_after_truncation(self):
+        item = {"_mailCategory": "returnsAndClaims"}
+        verdict = {
+            "decision": "keep",
+            "confidence": "high",
+            "evidence": "Seller requests the order number.",
+            "vettedOpen": True,
+            "actionLabel": "Check order-status",
+        }
+        self.assertEqual(home_vetting.mail_action_label(item, verdict), "Check order")
+
     async def test_personal_claim_vetting_promotes_only_supported_action_in_get(self):
         self.personal_cache_file.parent.mkdir(parents=True)
         self.personal_cache_file.write_text(json.dumps({

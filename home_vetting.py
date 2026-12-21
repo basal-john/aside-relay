@@ -427,7 +427,7 @@ def mail_action_label(item: dict[str, Any], verdict: dict[str, Any]) -> str:
     ):
         return ""
     label = sanitize_text(verdict.get("actionLabel"), limit=40)
-    return label[:12].rstrip() if re.fullmatch(r"[A-Za-z][A-Za-z -]*", label) else ""
+    return label[:12].rstrip(" -") if re.fullmatch(r"[A-Za-z][A-Za-z -]*", label) else ""
 
 
 def _is_active_upcoming_or_today_reminder(
