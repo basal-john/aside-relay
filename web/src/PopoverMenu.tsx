@@ -29,12 +29,13 @@ export function PopoverMenu({ anchor, point, label, children, onClose }: {
     menu.style.maxHeight = Math.max(0, bottom - top) + 'px';
     menu.style.left = left + 'px'; menu.style.top = top + 'px';
     menu.showPopover();
-    const box = menu.getBoundingClientRect(); const origin = anchor.getBoundingClientRect();
+    const { offsetWidth: width, offsetHeight: height } = menu;
+    const origin = anchor.getBoundingClientRect();
     const x = point?.x ?? origin.right;
-    const above = (point?.y ?? origin.top) - box.height - MENU_MARGIN;
+    const above = (point?.y ?? origin.top) - height - MENU_MARGIN;
     const below = (point?.y ?? origin.bottom) + MENU_MARGIN;
-    menu.style.left = Math.max(left, Math.min(x - box.width, right - box.width)) + 'px';
-    menu.style.top = Math.max(top, Math.min(above < top ? below : above, bottom - box.height)) + 'px';
+    menu.style.left = Math.max(left, Math.min(x - width, right - width)) + 'px';
+    menu.style.top = Math.max(top, Math.min(above < top ? below : above, bottom - height)) + 'px';
     (menu.querySelector<HTMLButtonElement>('button:not(:disabled)') ?? menu).focus({ preventScroll: true });
     return () => {
       if (menu.matches(':popover-open')) menu.hidePopover();

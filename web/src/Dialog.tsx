@@ -15,7 +15,7 @@ export function Dialog({ title, description, back, headerMeta, children, onClose
   const viewportRef = useRef<HTMLDivElement>(null);
   const headerRef = useRef<HTMLDivElement>(null);
   const previousTitleRef = useRef(title);
-  const popupRef = useRef<HTMLDivElement>(null);
+  const [popup, setPopup] = useState<HTMLDivElement | null>(null);
   const tabs = useContext(TabContext);
   const isPhone = useIsPhone();
   const isPage = !!tabs && isPhone;
@@ -45,7 +45,6 @@ export function Dialog({ title, description, back, headerMeta, children, onClose
   }, [portalContainer]);
 
   useLayoutEffect(() => {
-    const popup = popupRef.current;
     if (!isPresent || !isSheet || !popup) return;
     const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
     let gesture: { id: number; y: number; time: number; velocity: number } | undefined;
@@ -72,7 +71,7 @@ export function Dialog({ title, description, back, headerMeta, children, onClose
     const finish = (event: PointerEvent) => {
       if (!gesture || event.pointerId !== gesture.id) return;
       const released = event.type === 'pointerup';
-      const velocity = released && event.timeStamp - gesture.time < 80 ? gesture.velocity : 0;
+      const releaseVelocity = released && event.timeStamp - gesture.time < 80 ? gesture.velocity : 0;
       gesture = undefined;
       if (released && offset > 96) {
         setOffset(0);
@@ -80,6 +79,8 @@ export function Dialog({ title, description, back, headerMeta, children, onClose
       } else if (reducedMotion.matches || offset === 0) {
         setOffset(0);
       } else {
+        const velocityLimit = offset * 12;
+        const velocity = Math.max(-velocityLimit, Math.min(velocityLimit, releaseVelocity));
         returnAnimation = animate(offset, 0, {
           type: 'spring', stiffness: 480, damping: 44, velocity, restDelta: .5, restSpeed: 10,
           onUpdate: setOffset,
@@ -99,14 +100,14 @@ export function Dialog({ title, description, back, headerMeta, children, onClose
       returnAnimation?.stop();
       setOffset(0);
     };
-  }, [isPresent, isSheet, portalContainer]);
+  }, [isPresent, isSheet, popup]);
 
   if (!portalContainer) return undefined;
   return <BaseDialog.Root open={isPresent} onOpenChange={isOpen => { if (!isOpen && isPresent) onClose(); }} onOpenChangeComplete={isOpen => { if (!isOpen) safeToRemove?.(); }}>
     <BaseDialog.Portal container={portalContainer}>
       <BaseDialog.Backdrop data-app-dialog-backdrop="" {...stylex.props(styles.backdrop)} />
       <BaseDialog.Viewport ref={viewportRef} {...stylex.props(styles.viewport, isSheet && styles.sheetViewport, isPage && styles.pageViewport)}>
-        <BaseDialog.Popup ref={popupRef} data-app-dialog="" data-dialog-variant={isPage ? 'page' : isSheet ? 'sheet' : 'card'} {...stylex.props(styles.popup, isSheet && styles.sheetPopup, isPage && styles.pagePopup)} initialFocus={initialFocus} onKeyDown={event => { if (event.key === 'Tab') event.stopPropagation(); }} finalFocus={() => {
+        <BaseDialog.Popup ref={setPopup} data-app-dialog="" data-dialog-variant={isPage ? 'page' : isSheet ? 'sheet' : 'card'} {...stylex.props(styles.popup, isSheet && styles.sheetPopup, isPage && styles.pagePopup)} initialFocus={initialFocus} onKeyDown={event => { if (event.key === 'Tab') event.stopPropagation(); }} finalFocus={() => {
           if (portalContainer instanceof HTMLDialogElement && portalContainer.open) return returnFocus?.isConnected && portalContainer.contains(returnFocus) ? returnFocus : portalContainer.querySelector<HTMLElement>('button:not([data-overlay-backdrop]):not(:disabled)');
           return resolveDialogReturnFocus(returnFocus, title);
         }}>

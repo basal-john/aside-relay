@@ -87,9 +87,10 @@ export function useMessageMenu({ textForMessage, notify, ...options }: MessageMe
     menu.style.left = left + 'px'; menu.style.top = top + 'px';
     menu.style.maxHeight = Math.max(0, bottom - top) + 'px';
     menu.showPopover();
-    const box = menu.getBoundingClientRect();
-    menu.style.left = Math.max(left, Math.min(x - box.width / 2, right - box.width)) + 'px';
-    menu.style.top = Math.max(top, Math.min(y - box.height - MENU_MARGIN < top ? y + MENU_MARGIN : y - box.height - MENU_MARGIN, bottom - box.height)) + 'px';
+    const { offsetWidth: width, offsetHeight: height } = menu;
+    menu.style.left = Math.max(left, Math.min(x - width / 2, right - width)) + 'px';
+    const above = y - height - MENU_MARGIN;
+    menu.style.top = Math.max(top, Math.min(above < top ? y + MENU_MARGIN : above, bottom - height)) + 'px';
     menu.querySelector<HTMLButtonElement>('button')?.focus({ preventScroll: true });
   }
 

@@ -47,10 +47,10 @@ export function QueuedBubble({ message, index, chat, isEditing, isAnotherEditing
     menu.style.top = viewportTop + 'px';
     menu.style.maxHeight = Math.max(0, viewportBottom - viewportTop) + 'px';
     menu.showPopover();
-    const box = menu.getBoundingClientRect();
-    menu.style.left = Math.max(MENU_MARGIN, Math.min(anchor.right - box.width, viewportWidth - box.width - MENU_MARGIN)) + 'px';
-    const preferredTop = anchor.top - box.height - MENU_MARGIN;
-    menu.style.top = Math.max(viewportTop, Math.min(preferredTop < viewportTop ? anchor.bottom + MENU_MARGIN : preferredTop, viewportBottom - box.height)) + 'px';
+    const { offsetWidth: width, offsetHeight: height } = menu;
+    menu.style.left = Math.max(MENU_MARGIN, Math.min(anchor.right - width, viewportWidth - width - MENU_MARGIN)) + 'px';
+    const preferredTop = anchor.top - height - MENU_MARGIN;
+    menu.style.top = Math.max(viewportTop, Math.min(preferredTop < viewportTop ? anchor.bottom + MENU_MARGIN : preferredTop, viewportBottom - height)) + 'px';
     menu.querySelector<HTMLButtonElement>('button')?.focus({ preventScroll: true });
   }
 
