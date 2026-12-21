@@ -1,6 +1,6 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { PlaneArt, PassArt } from './TrailArt';
-import { needsAttention, readAdded, updateAdded, taskPrompt, trailIdea, rememberIdea, availableInspiration, rememberInspiration, commitInspiration, subscribeInspiration, type AddedTask, type PlanItem } from './trailPlan';
+import { needsAttention, readAdded, updateAdded, taskPrompt, trailIdea, rememberIdea, availableInspiration, rememberInspiration, advanceInspiration, subscribeInspiration, type AddedTask, type PlanItem } from './trailPlan';
 import './trailDialog.css';
 import { ArrowUpRight, Check, ChevronDown, ChevronRight, RefreshCw, X } from 'lucide-react';
 import {
@@ -637,6 +637,12 @@ export function V5Home({
   const inspiration = useSyncExternalStore(subscribeInspiration,
     () => availableInspiration(scope, isoDate, scopeData?.inspiration),
     () => scopeData?.inspiration ?? null);
+  const head = rawScopeData?.inspiration;
+  useEffect(() => {
+    if (canFetch && head && !availableInspiration(scope, isoDate, head)) {
+      void advanceInspiration(request, scope, isoDate, head);
+    }
+  }, [canFetch, head, isoDate, request, scope]);
   const compactAge = formatCompactSweepAge(meta.generatedAtEpoch, effectiveNowMs);
   const updatedAge = formatSweepAge(meta.generatedAtEpoch, effectiveNowMs);
 
@@ -1357,19 +1363,12 @@ export function V5Home({
             title: ideaTitle, source: 'A little inspiration',
             prefill: inspiration?.prompt ?? (ideaDetail + ' Suggest one concrete way to try this today.'),
           }), () => {
-            rememberIdea(scope, ideaTitle);
-            if (!inspiration) return;
+            if (!inspiration) {
+              rememberIdea(scope, ideaTitle);
+              return;
+            }
             rememberInspiration(scope, isoDate, inspiration);
-            void request(`/api/home-snapshot/inspiration/advance?scope=${scope}`, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ id: inspiration.id, title: inspiration.title }),
-            }).then(async response => {
-              if (!response.ok) return;
-              const snapshot = parseHomeSnapshot(await response.json());
-              const updated = snapshot?.scopes[scope];
-              if (updated) commitInspiration(scope, isoDate, updated.inspiration ?? null);
-            }).catch(() => {});
+            void advanceInspiration(request, scope, isoDate, inspiration);
           })}>
           <span>
             <small>A little inspiration{modalityLabel && ` · ${modalityLabel}`} <ArrowUpRight size={16} aria-hidden="true" /></small>

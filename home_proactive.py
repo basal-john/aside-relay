@@ -342,7 +342,7 @@ def _request(inputs: dict, model: str) -> dict:
             "private names, messages, identifiers, addresses, paths or links. Infer themes without inventing "
             "personal events. Recommend a concrete named work or a specific doable activity, with a concise "
             "description, fit 1–4, fitLabel, reason, and a first-person chat prompt. Rotate read, watch and do, "
-            "start with a different modality from the previous daily head, avoid every rotation and consumed title, "
+            "start with a different modality from the last rotation entry, avoid every rotation and consumed title, "
             "and vary technical subjects, nontechnical subjects or politics, and philosophy within the deck. When todayLine is requested, also give an accurately attributed short quotation "
             "or clearly label an original line as Original, with a bridge to the compass if present and a "
             "first-person reflection prompt. Return only the schema fields."
@@ -425,6 +425,8 @@ def advance_inspiration(scope: str, *, card_id: str | None = None, title: str | 
         raise ValueError("Unknown inspiration scope")
     path = (output or config.HOME_PROACTIVE_FILE).expanduser()
     now = now_dt or home_vetting._local_now()
+    if now.tzinfo is None:
+        now = now.astimezone()
     target = _concept(title or "")
     with _cache_lock(path):
         scopes = _load_cache(path)
@@ -471,16 +473,28 @@ def _generate_batch(due: dict, now: dt.datetime, model: str | None = None):
     stamp = now.isoformat(timespec="seconds")
     return home_vetting.call_vertex_json(
         lambda selected: _request(due, selected), lambda body: _parse_response(body, due, stamp),
-        model=model, fallback_model="",
+        model=model,
     )
 
 
 async def refill_inspiration(scope: str, now: dt.datetime, path: Path) -> None:
     """Generate a reserved refill outside the lock, keeping the original daily line."""
     inputs = await _gather_inputs((scope,), now, config.HOME_SNAPSHOT_FILE.expanduser())
+    await asyncio.to_thread(_refill_inspiration_sync, scope, now, path, inputs)
+
+
+def _refill_inspiration_sync(scope: str, now: dt.datetime, path: Path, inputs: dict) -> None:
     record = _load_cache(path).get(scope, {})
-    inputs[scope].update(rotation=_prior_history(record, now.date().isoformat()), consumed=_consumed(record), refill=True)
-    _, batch = await asyncio.to_thread(_generate_batch, inputs, now)
+    consumed = _consumed(record)
+    rotation = _prior_history(record, now.date().isoformat())
+    today = {card["id"]: card["title"] for card in _deck(record, now)}
+    recent = [{**row, "title": today[row["id"]]} for row in consumed if row["id"] in today]
+    inputs[scope].update(
+        rotation=rotation + recent[-1:],
+        consumed=[row for row in consumed if row["id"] not in today] + recent,
+        refill=True,
+    )
+    _, batch = _generate_batch(inputs, now)
     with _cache_lock(path):
         scopes = _load_cache(path)
         record = scopes.get(scope, {})
@@ -488,7 +502,8 @@ async def refill_inspiration(scope: str, now: dt.datetime, path: Path) -> None:
         if cards and not _unread(cards, record):
             queue = batch[scope]["queue"]
             record["queue"] = queue
-            record["history"] = _history_with_deck(record.get("history", []), queue, now)
+            raw_history = record.get("history")
+            record["history"] = _history_with_deck(raw_history if isinstance(raw_history, list) else [], queue, now)
             _write_cache(path, scopes)
 
 

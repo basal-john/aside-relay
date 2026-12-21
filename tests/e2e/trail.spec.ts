@@ -89,8 +89,8 @@ test('inspiration launches the displayed idea only on demand', async ({ page, mo
   expect(runs()).toHaveLength(1);
 });
 
-for (const offline of [false, true]) {
-  test(`accepted inspiration stays advanced after reload with ${offline ? 'a failed' : 'a successful'} receipt`, async ({ page, mockAside }) => {
+for (const scenario of ['successful', 'offline', 'recovered'] as const) {
+  test(`accepted inspiration stays advanced after reload with a ${scenario} receipt`, async ({ page, mockAside }) => {
     const first = { id: 'first', title: 'Read a brief essay', detail: 'Read a page.', modality: 'read',
       domain: 'Ideas', duration: '5 min', fit: 3, fitLabel: 'Good fit', reason: 'Fits a short break.',
       prompt: 'Find a brief essay.', generatedAt: new Date().toISOString() };
@@ -100,11 +100,13 @@ for (const offline of [false, true]) {
     const card = page.locator('.trail-pass');
     await expect(card.locator('strong')).toHaveText(first.title);
     const receipts: unknown[] = [];
-    if (offline) mockAside.allowConsoleError(/net::ERR_FAILED|Failed to load resource|Load failed/);
+    let healthy = scenario === 'successful';
+    const receipt = { id: first.id, title: first.title };
+    if (!healthy) mockAside.allowConsoleError(/net::ERR_FAILED|Failed to load resource|Load failed/);
     await page.route('**/api/home-snapshot/inspiration/advance?scope=personal', async route => {
       expect(route.request().method()).toBe('POST');
       receipts.push(route.request().postDataJSON());
-      if (offline) await route.abort();
+      if (!healthy) await route.abort();
       else await route.fulfill({ json: { scopes: { personal: { inspiration: second } } } });
     });
     await page.locator('#draft').fill('Unsent draft');
@@ -113,16 +115,23 @@ for (const offline of [false, true]) {
     expect(receipts).toEqual([]);
     await page.locator('#draft').clear();
     await card.click();
-    await expect.poll(() => receipts).toEqual([{ id: first.id, title: first.title }]);
+    await expect.poll(() => receipts).toEqual([receipt]);
     await expect(card).toBeHidden();
     await page.locator('#header').getByRole('button', { name: 'New chat' }).click();
     await expect(card).toBeVisible();
-    if (offline) await expect(card.locator('strong')).not.toHaveText(first.title);
+    if (!healthy) await expect(card.locator('strong')).not.toHaveText(first.title);
     else await expect(card.locator('strong')).toHaveText(second.title);
     const next = await card.locator('strong').innerText();
+    expect(await page.evaluate(() => localStorage.getItem('relay.ideas.personal'))).toBeNull();
+    const previousAttempts = receipts.length;
+    if (scenario === 'recovered') healthy = true;
     await page.reload();
-    await expect(card.locator('strong')).toHaveText(next);
-    expect(receipts).toHaveLength(1);
+    await expect(card.locator('strong')).toHaveText(healthy ? second.title : next);
+    if (scenario === 'successful') expect(receipts).toEqual([receipt]);
+    else {
+      await expect.poll(() => receipts.length).toBe(previousAttempts + 1);
+      expect(receipts).toEqual(Array(receipts.length).fill(receipt));
+    }
     expect(mockAside.socketMessages.filter(message => message.op === 'run')).toHaveLength(1);
   });
 }

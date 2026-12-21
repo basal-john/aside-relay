@@ -2,6 +2,7 @@ import asyncio
 import datetime as dt
 import json
 import stat
+import threading
 from unittest.mock import AsyncMock, patch
 
 from tests.backend import support
@@ -358,7 +359,8 @@ class HomeProactiveTests(support.IsolatedBackendTest):
         legacy = {**card("Legacy book"), "generatedAt": NOW.isoformat()}
         self.output.write_text(json.dumps({"version": 1, "scopes": {"personal": {"inspiration": legacy}}}))
         first = home_proactive.read_proactive_sync(self.output, now_dt=NOW)["personal"]["inspiration"]
-        result = home_proactive.advance_inspiration("personal", now_dt=NOW, title="LEGACY-BOOK")
+        local_now = NOW.astimezone().replace(tzinfo=None)
+        result = home_proactive.advance_inspiration("personal", now_dt=local_now, title="LEGACY-BOOK")
         self.assertEqual(result, {"advanced": True, "remaining": 0})
         self.assertIsNone(home_proactive.read_proactive_sync(self.output, now_dt=NOW)["personal"]["inspiration"])
         saved = json.loads(self.output.read_text())["scopes"]["personal"]
@@ -414,11 +416,53 @@ class HomeProactiveTests(support.IsolatedBackendTest):
                     self.assertEqual(head["todayLine"], line)
             self.assertEqual(self.posts.call_count, 2)
             refill.assert_awaited_once()
+        self.assertEqual(self.requests[-1]["personal"]["rotation"][-1]["modality"], "do")
         consumed = self.requests[-1]["personal"]["consumed"]
         self.assertEqual({row["modality"] for row in consumed}, {"read", "watch", "do"})
-        self.assertEqual({row["title"] for row in consumed}, {"personalexamples", "personalexampleswatch", "personalexamplesdo"})
+        self.assertEqual({row["title"] for row in consumed}, {"personal examples", "personal examples watch", "personal examples do"})
         self.assertEqual(json.loads(self.attempts.read_text())["scopes"]["personal"]["refillsUsed"], 1)
         self.assertEqual(stat.S_IMODE(self.attempts.stat().st_mode), 0o600)
+
+    def test_generate_batch_uses_configured_fallback_after_primary_failure(self):
+        def fail_primary(url, **kwargs):
+            if url.endswith("/primary:generateContent"):
+                return httpx.Response(503)
+            return self.vertex(url, **kwargs)
+
+        self.posts.side_effect = fail_primary
+        with patch.multiple(config, VET_MODEL="primary", VET_FALLBACK_MODEL="backup"):
+            model, batch = home_proactive._generate_batch({"work": {"rotation": [], "consumed": []}}, NOW)
+        self.assertEqual([call.args[0].rsplit("/", 1)[1] for call in self.posts.call_args_list],
+                         ["primary:generateContent", "backup:generateContent"])
+        self.assertEqual(model, "backup")
+        self.assertEqual(len(batch["work"]["queue"]), 3)
+
+    async def test_refill_repairs_non_list_history_with_cache_io_off_loop(self):
+        self.write_snapshot()
+        await home_proactive.generate_home_proactive(now_dt=NOW)
+        cache = json.loads(self.output.read_text())
+        record = cache["scopes"]["personal"]
+        record["history"] = 42
+        self.output.write_text(json.dumps(cache))
+        for ticket in record["queue"]:
+            home_proactive.advance_inspiration("personal", now_dt=NOW, card_id=ticket["id"])
+
+        loop_thread = threading.get_ident()
+
+        def check_worker(operation):
+            def checked(*args, **kwargs):
+                self.assertNotEqual(threading.get_ident(), loop_thread, operation.__name__)
+                return operation(*args, **kwargs)
+            return checked
+
+        for name in ("_load_cache", "_cache_lock", "_write_cache"):
+            self.enterContext(patch.object(home_proactive, name, check_worker(getattr(home_proactive, name))))
+        self.title_suffix = "refill ideas"
+        await home_proactive.refill_inspiration("personal", NOW, self.output)
+        saved = json.loads(self.output.read_text())["scopes"]["personal"]
+        self.assertEqual({row["title"] for row in saved["history"]}, {card["title"] for card in saved["queue"]})
+        self.assertEqual(saved["queue"][0]["title"], "personal refill ideas")
+        self.assertEqual(saved["todayLine"], record["todayLine"])
 
     async def test_work_refill_requires_enabled_project_and_active_work(self):
         self.write_snapshot()

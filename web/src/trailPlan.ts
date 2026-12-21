@@ -1,5 +1,5 @@
 import type { HomeInspiration, HomeLaterItem, HomeScope, HomeTodoItem, WorkNeedsYouItem } from './homeState.ts';
-import { isPromoted, parseInspiration } from './homeState.ts';
+import { isPromoted, parseHomeSnapshot, parseInspiration } from './homeState.ts';
 
 export type PlanItem = HomeTodoItem | WorkNeedsYouItem | HomeLaterItem;
 export type AddedTask = { id: string; title: string; done: boolean };
@@ -187,4 +187,32 @@ export function availableInspiration(scope: HomeScope, date: string, head?: Home
   }
   if (next?.date === date && next.card && !cardKeys(next.card).some(key => used.has(key))) return next.card;
   return null;
+}
+
+const advancesInFlight = new Set<string>();
+
+/** Send an accepted ticket once per in-flight request, including across Home remounts. */
+export async function advanceInspiration(
+  request: (path: string, init?: RequestInit) => Promise<Response>,
+  scope: HomeScope,
+  date: string,
+  card: HomeInspiration,
+) {
+  const key = JSON.stringify([scope, date, cardKeys(card)[0]]);
+  if (advancesInFlight.has(key)) return;
+  advancesInFlight.add(key);
+  try {
+    const response = await request(`/api/home-snapshot/inspiration/advance?scope=${scope}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: card.id, title: card.title }),
+    });
+    if (!response.ok) return;
+    const updated = parseHomeSnapshot(await response.json())?.scopes[scope];
+    if (updated) commitInspiration(scope, date, updated.inspiration ?? null);
+  } catch {
+    // Home retries when it receives a snapshot still showing the consumed ticket.
+  } finally {
+    advancesInFlight.delete(key);
+  }
 }
