@@ -179,6 +179,8 @@ export type HomeScopeData = {
   activeProject?: HomeActiveProject | null;
   compass?: HomeCompass | null;
   inspiration?: HomeInspiration | null;
+  /** Titles of every card already started, on any device. Absent when the server could not read them. */
+  usedInspirations?: string[];
   todayLine?: HomeTodayLine | null;
   todo: HomeTodoItem[];
   counts: HomeScopeCounts;
@@ -674,6 +676,7 @@ function parseScopeData(raw: unknown): HomeScopeData | undefined {
     ? data.todo.flatMap((item, index) => { const parsed = parseTodoItem(item, index); return parsed ? [parsed] : []; })
     : [];
   const compass = parseCompass(data.compass);
+  const usedInspirations = parseStringList(data.usedInspirations);
 
   const activeFollowups = followups.filter(item => !item.away).length;
   const activeOneOnOnes = oneOnOnes.filter(item => !item.away && (item.openItems > 0 || item.lastDate)).length;
@@ -714,6 +717,7 @@ function parseScopeData(raw: unknown): HomeScopeData | undefined {
     activeProject,
     ...(compass ? { compass } : {}),
     inspiration: parseInspiration(data.inspiration),
+    ...(usedInspirations ? { usedInspirations } : {}),
     todayLine: parseTodayLine(data.todayLine),
     todo,
     counts,

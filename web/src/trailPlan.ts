@@ -1,4 +1,5 @@
 import type { HomeInspiration, HomeLaterItem, HomeScope, HomeTodoItem, WorkNeedsYouItem } from './homeState.ts';
+import type { InspirationRef } from './types.ts';
 import { isPromoted, parseHomeSnapshot, parseInspiration } from './homeState.ts';
 
 export type PlanItem = HomeTodoItem | WorkNeedsYouItem | HomeLaterItem;
@@ -53,11 +54,11 @@ export function trailIdea(scope: HomeScope, date: string) {
     ['Test the interruption', 'Pause midway. What survives a restart?'],
     ['Question a default', 'Try the first run with notifications off.'],
   ];
-  const used = usedIdeas(scope);
+  const used = usedKeys(scope);
   const day = Math.floor(Date.parse(date + 'T00:00:00Z') / 86400000) || 0;
   for (let i = 0; i < ideas.length; i++) {
     const idea = ideas[Math.abs(day + i) % ideas.length];
-    if (!used.has(idea[0])) return idea;
+    if (!used.has(titleKey(idea[0]))) return idea;
   }
 
   const subjects = scope === 'personal'
@@ -80,7 +81,7 @@ export function trailIdea(scope: HomeScope, date: string) {
     const n = Math.abs(day + i);
     const [verb, detail] = challenges[n % challenges.length];
     const title = verb + ' ' + subjects[n % subjects.length];
-    if (!used.has(title)) return [title, detail];
+    if (!used.has(titleKey(title))) return [title, detail];
   }
 
   const prompts = scope === 'personal' ? [
@@ -97,7 +98,7 @@ export function trailIdea(scope: HomeScope, date: string) {
   for (let days = 1; ; days++) {
     const ago = days === 1 ? 'yesterday' : days + ' days ago';
     const title = (scope === 'personal' ? 'A memory from ' : 'A change from ') + ago;
-    if (!used.has(title)) return [title, prompts[(days - 1) % prompts.length]];
+    if (!used.has(titleKey(title))) return [title, prompts[(days - 1) % prompts.length]];
   }
 }
 
@@ -107,16 +108,73 @@ export function splitTitle(title: string): [title: string, credit?: string] {
   return match ? [match[1], match[2].trim()] : [title];
 }
 
+/** The bridge keeps this many started cards per scope. */
+const USED_LIMIT = 200;
+const inspirationChanges = new EventTarget();
 const sessionIdeas = new Map<HomeScope, Set<string>>();
+
+function readTitles(key: string): string[] {
+  try {
+    const stored = JSON.parse(localStorage.getItem(key) ?? '[]');
+    return Array.isArray(stored) ? stored.filter(title => typeof title === 'string') : [];
+  } catch { return []; }
+}
 
 /** Merge other tabs’ launches with any that could only be saved in memory. */
 function usedIdeas(scope: HomeScope) {
-  const used = new Set(sessionIdeas.get(scope));
+  return new Set([...readTitles('relay.ideas.' + scope), ...sessionIdeas.get(scope) ?? []]);
+}
+
+const serverUsed = new Map<HomeScope, string[]>();
+
+/** Compare titles the way the bridge does, ignoring case, spacing and punctuation. */
+function titleKey(title: string) {
+  return title.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}_]+/gu, '');
+}
+
+/** Every started card: marked on this device, or by the server for any device. */
+function usedKeys(scope: HomeScope) {
+  const used = serverUsed.get(scope) ?? readTitles('relay.used.' + scope);
+  return new Set([...usedIdeas(scope), ...used].map(titleKey));
+}
+
+/** Replace the server's list. It decides whether a start this page never saw settle was real. */
+export function applyUsed(scope: HomeScope, titles: string[]) {
+  serverUsed.set(scope, titles);
+  try { localStorage.setItem('relay.used.' + scope, JSON.stringify(titles)); }
+  catch { /* The in-memory list lasts for this page. */ }
+  inspirationChanges.dispatchEvent(new Event('change'));
+}
+
+/** Hide a card as its start is sent. The next server list keeps it hidden or offers it again. */
+export function assumeUsed({ scope, title }: InspirationRef) {
+  applyUsed(scope, [...serverUsed.get(scope) ?? readTitles('relay.used.' + scope), title]);
+}
+
+/** Whether the server's list has arrived since this page loaded. */
+export function knowsUsed(scope: HomeScope) {
+  return serverUsed.has(scope);
+}
+
+const sharedUsed = new Set<HomeScope>();
+
+/** Send marks only this device holds, such as those saved before the server kept a list. */
+export async function shareUsed(
+  request: (path: string, init?: RequestInit) => Promise<Response>, scope: HomeScope, known: string[],
+) {
+  const keys = new Set(known.map(titleKey));
+  const titles = [...usedIdeas(scope)].slice(-USED_LIMIT).filter(title => !keys.has(titleKey(title)));
+  if (!titles.length || sharedUsed.has(scope)) return;
+  sharedUsed.add(scope);
   try {
-    const stored = JSON.parse(localStorage.getItem('relay.ideas.' + scope) ?? '[]');
-    if (Array.isArray(stored)) for (const title of stored) if (typeof title === 'string') used.add(title);
-  } catch { return used; }
-  return used;
+    await request(`/api/home-snapshot/inspiration/used?scope=${scope}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ titles }),
+    });
+  } catch {
+    // This device still hides them. The next load tries again.
+  }
 }
 
 /** Record only ideas accepted by chat, keeping drafts and offline attempts retryable. */
@@ -128,7 +186,6 @@ export function rememberIdea(scope: HomeScope, title: string) {
   catch { return; }
 }
 
-const inspirationChanges = new EventTarget();
 const sessionCards = new Map<HomeScope, { date: string; keys: Set<string> }>();
 const advancedCards = new Map<HomeScope, { date: string; card: HomeInspiration | null }>();
 
@@ -143,8 +200,8 @@ export function subscribeInspiration(listener: () => void) {
 }
 
 function cardKeys(card: HomeInspiration) {
-  const title = card.title.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}_]+/gu, '');
-  return card.id ? ['id:' + card.id, 'title:' + title] : ['title:' + title];
+  const title = 'title:' + titleKey(card.title);
+  return card.id ? ['id:' + card.id, title] : [title];
 }
 
 function consumedKeys(scope: HomeScope, date: string) {
@@ -180,6 +237,7 @@ export function commitInspiration(scope: HomeScope, date: string, card: HomeInsp
 export function availableInspiration(scope: HomeScope, date: string, head?: HomeInspiration | null) {
   if (!head) return null;
   const used = consumedKeys(scope, date);
+  for (const key of usedKeys(scope)) used.add('title:' + key);
   if (!cardKeys(head).some(key => used.has(key))) return head;
   let next = advancedCards.get(scope);
   if (!next) {

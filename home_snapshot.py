@@ -6632,7 +6632,14 @@ def format_response(
             baseline = scopes.get(name)
             if not isinstance(baseline, dict):
                 baseline = _empty_snapshot(now_dt)["scopes"][name]
-            fields = {"inspiration": None} if name == "work" and redact_work else proactive[name]
+            fields = proactive[name]
+            used = fields.get("usedInspirations")
+            if name == "work" and redact_work:
+                # Generated cards carry an id and can name work topics. The built-in ones are public.
+                fields = {"inspiration": None}
+                used = [row for row in used if "id" not in row] if used is not None else None
+            if used is not None:
+                fields = {**fields, "usedInspirations": [row["title"] for row in used]}
             scopes = {**scopes, name: {**baseline, **fields}}
     if scope in VALID_SCOPES:
         empty = _empty_snapshot(now_dt)["scopes"][scope]
@@ -7244,6 +7251,17 @@ def attach(
             except OSError as exc:
                 log.warning("Home inspiration refill reservation failed (%s)", type(exc).__name__)
         return snapshot
+
+    @router.post("/api/home-snapshot/inspiration/used", dependencies=[Depends(auth_dependency)])
+    async def api_used_inspirations(request: Request, response: Response, scope: str = Query(...)):
+        response.headers["Cache-Control"] = "private, no-store"
+        normalized = _validate_scope(scope)
+        titles = (await _parse_json_body(request)).get("titles")
+        if not normalized or not isinstance(titles, list) or not 0 < len(titles) <= home_proactive.USED_LIMIT \
+                or not all(isinstance(title, str) for title in titles):
+            raise HTTPException(status_code=400, detail="A scope and a list of card titles are required")
+        return {"usedInspirations": await asyncio.to_thread(
+            home_proactive.merge_used, normalized, titles, output=config.HOME_PROACTIVE_FILE)}
 
     @router.post("/api/home-snapshot/refresh", dependencies=[Depends(auth_dependency)])
     async def api_home_snapshot_refresh(response: Response, scope: str | None = Query(default=None)):

@@ -51,6 +51,7 @@ import daemondb
 import devices
 import fonts
 import followups
+import home_proactive
 import home_snapshot
 import user_profile
 import uploads
@@ -876,6 +877,33 @@ async def api_run(payload: dict):
 
 
 async def _start_run(prompt: str, payload: dict) -> runner.Run:
+    """Start a chat. An inspiration card it carries is used from here on, unless the start fails."""
+    card = home_proactive.run_card(payload)
+    if card is None:
+        return await _launch_run(prompt, payload)
+    claim = await _record_card(home_proactive.claim_card, card)
+    try:
+        run = await _launch_run(prompt, payload)
+    except Exception:  # A cancelled start may still have created the chat, so its card stays used.
+        await _record_card(home_proactive.release_card, card, claim)
+        raise
+    if run.session_id:
+        await _record_card(home_proactive.confirm_card, card)
+    else:
+        await _record_card(home_proactive.release_card, card, claim)
+    return run
+
+
+async def _record_card(record, *args):
+    """A card that cannot be saved must never stop or fail the chat."""
+    try:
+        return await asyncio.to_thread(record, *args)
+    except Exception:
+        log.exception("inspiration card could not be saved")
+        return None
+
+
+async def _launch_run(prompt: str, payload: dict) -> runner.Run:
     return await runner.start_run(
         prompt,
         model=payload.get("model"),

@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import re
 import sys
+import uuid
 from typing import Any
 
 import httpx
@@ -25,6 +26,8 @@ SCOPES = ("work", "personal")
 MODALITIES = ("read", "watch", "do")
 MAX_CACHE_BYTES = 64 * 1024
 HISTORY_LIMIT = 14
+USED_LIMIT = 200
+USED_FILE = "home-inspiration-used.json"
 _INSPIRATION_TEXT = {"title": 90, "detail": 240, "domain": 45, "fitLabel": 32, "reason": 190, "prompt": 320}
 _INSPIRATION_OPTIONAL = {"duration": 32, "nextDomain": 45}
 _LINE_TEXT = {"text": 160, "author": 90, "bridge": 160, "prompt": 280}
@@ -136,20 +139,21 @@ def _consumed(record: dict) -> list[dict]:
     return consumed
 
 
-def _unread(cards: list[dict], record: dict) -> list[dict]:
+def _unread(cards: list[dict], record: dict, started: list[dict] | None = None) -> list[dict]:
     used = _consumed(record)
     ids = {row["id"] for row in used}
-    titles = {row["title"] for row in used}
+    titles = {row["title"] for row in used} | {_concept(row["title"]) for row in started or []}
     return [card for card in cards if card["id"] not in ids and _concept(card["title"]) not in titles]
 
 
-def _current_cards(scope: str, record: Any, now: dt.datetime) -> dict[str, dict | None]:
+def _current_cards(scope: str, record: Any, now: dt.datetime,
+                   started: list[dict] | None = None) -> dict[str, dict | None]:
     projection = {"inspiration": None}
     if scope == "personal":
         projection["todayLine"] = None
     if not isinstance(record, dict) or not (cards := _deck(record, now)):
         return projection
-    remaining = _unread(cards, record)
+    remaining = _unread(cards, record, started)
     if remaining:
         projection["inspiration"] = remaining[0]
         if len(remaining) > 1:
@@ -163,12 +167,20 @@ def _current_cards(scope: str, record: Any, now: dt.datetime) -> dict[str, dict 
 
 
 def read_proactive_sync(path: Path | None = None, *, now_dt: dt.datetime | None = None) -> dict:
-    """Project cards generated on the current local date, with nullable slots."""
+    """Project cards generated on the current local date, with nullable slots, and every started card."""
     now = now_dt or home_vetting._local_now()
     if now.tzinfo is None:
         now = now.astimezone()
-    scopes = _load_cache((path or config.HOME_PROACTIVE_FILE).expanduser())
-    return {scope: _current_cards(scope, scopes.get(scope), now) for scope in SCOPES}
+    path = (path or config.HOME_PROACTIVE_FILE).expanduser()
+    scopes = _load_cache(path)
+    try:
+        used = _read_used(path.with_name(USED_FILE))
+    except (OSError, ValueError):
+        used = {}  # Unknown, not empty: the client then keeps the last list it saw.
+    return {scope: {
+        **_current_cards(scope, scopes.get(scope), now, used.get(scope)),
+        **({"usedInspirations": used[scope]} if scope in used else {}),
+    } for scope in SCOPES}
 
 
 def _write_cache(path: Path, scopes: dict) -> None:
@@ -445,6 +457,132 @@ def advance_inspiration(scope: str, *, card_id: str | None = None, title: str | 
                 _write_cache(path, scopes)
                 return {"advanced": True, "remaining": len(_unread(cards, record))}
         return {"advanced": False, "remaining": len(unread)}
+
+
+def run_card(payload: dict) -> dict | None:
+    """The inspiration card a run request starts, or None. A bad card never blocks the chat."""
+    card = payload.get("inspiration")
+    if card is None:
+        # Bundles cached before runs carried their card still name it in the prompt.
+        prompt = payload.get("prompt")
+        match = re.match(r"Start this (work|personal) task for ", prompt) if isinstance(prompt, str) else None
+        if not match:
+            return None
+        try:
+            task = json.loads(prompt.rstrip().rsplit("\n", 1)[-1])
+        except (ValueError, RecursionError):
+            return None
+        if not isinstance(task, dict) or task.get("source") != "A little inspiration":
+            return None
+        card = {"scope": match[1], "title": task.get("title")}
+    if not isinstance(card, dict) or card.get("scope") not in SCOPES:
+        return None
+    title, card_id = card.get("title"), card.get("id")
+    title = _card_title(title)
+    if not title:
+        return None
+    has_id = isinstance(card_id, str) and re.fullmatch(r"[\w-]{1,64}", card_id)
+    return {"scope": card["scope"], "title": title, **({"id": card_id} if has_id else {})}
+
+
+def _card_title(value: Any) -> str:
+    limit = _INSPIRATION_TEXT["title"]
+    if not isinstance(value, str) or len(value) > limit:
+        return ""
+    title = _safe_text(value, limit)
+    return title if _concept(title) else ""
+
+
+def _read_used(path: Path) -> dict[str, list[dict]]:
+    """Started cards per scope, oldest first. Raises ValueError when the file is damaged."""
+    try:
+        record = json.loads(path.read_bytes())
+    except FileNotFoundError:
+        return {scope: [] for scope in SCOPES}
+    except RecursionError as exc:
+        raise ValueError("Used card file is damaged") from exc
+    scopes = record.get("scopes") if isinstance(record, dict) and record.get("version") == VERSION else None
+    if not isinstance(scopes, dict):
+        raise ValueError("Used card file is damaged")
+    used = {}
+    for scope in SCOPES:
+        rows = scopes.get(scope)
+        used[scope] = [
+            {**{key: row[key] for key in ("at", "id", "claim") if isinstance(row.get(key), str)}, "title": title}
+            for row in (rows if isinstance(rows, list) else [])
+            if isinstance(row, dict) and (title := _card_title(row.get("title")))
+        ]
+    return used
+
+
+@contextmanager
+def _edit_used(output: Path | None):
+    path = (output or config.HOME_PROACTIVE_FILE).expanduser().with_name(USED_FILE)
+    with _cache_lock(path):
+        try:
+            used = _read_used(path)
+        except ValueError:
+            os.replace(path, path.with_name(path.name + ".corrupt"))
+            used = {scope: [] for scope in SCOPES}
+        before = json.dumps(used)
+        yield used
+        if json.dumps(used) != before:
+            home_vetting.write_vetting_atomic(path, {
+                "version": VERSION, "scopes": {scope: rows[-USED_LIMIT:] for scope, rows in used.items()},
+            })
+
+
+def _find_used(rows: list[dict], title: str) -> dict | None:
+    return next((row for row in rows if _concept(row["title"]) == _concept(title)), None)
+
+
+def _used_row(card: dict) -> dict:
+    return {**{key: card[key] for key in ("title", "id") if key in card},
+            "at": dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")}
+
+
+def claim_card(card: dict, *, output: Path | None = None) -> str:
+    """Hide a card durably before its slow start, so a crash or reload midway cannot bring it back."""
+    claim = uuid.uuid4().hex
+    with _edit_used(output) as used:
+        rows = used[card["scope"]]
+        if not _find_used(rows, card["title"]):
+            rows.append({**_used_row(card), "claim": claim})
+    return claim
+
+
+def confirm_card(card: dict, *, output: Path | None = None, now_dt: dt.datetime | None = None) -> None:
+    """Keep a card used for good once its chat exists, whoever claimed it first."""
+    with _edit_used(output) as used:
+        rows = used[card["scope"]]
+        row = _find_used(rows, card["title"])
+        if row:
+            row.pop("claim", None)
+        else:
+            rows.append(_used_row(card))
+    advance_inspiration(card["scope"], card_id=card.get("id"), title=card["title"], output=output, now_dt=now_dt)
+
+
+def release_card(card: dict, claim: str | None, *, output: Path | None = None) -> None:
+    """Offer the card again after a failed start, unless another start already used it."""
+    if not claim:
+        return
+    with _edit_used(output) as used:
+        rows = used[card["scope"]]
+        rows[:] = [row for row in rows if row.get("claim") != claim]
+
+
+def merge_used(scope: str, titles: list[str], *, output: Path | None = None) -> list[str]:
+    """Add cards a device marked before the bridge kept this list. They count as the oldest."""
+    with _edit_used(output) as used:
+        rows = used[scope]
+        added: list[dict] = []
+        for title in titles:
+            title = _card_title(title)
+            if title and not _find_used(rows, title) and not _find_used(added, title):
+                added.append(_used_row({"title": title}))
+        used[scope] = [*added, *rows][-USED_LIMIT:]
+        return [row["title"] for row in used[scope]]
 
 
 def reserve_refill(scope: str, now: dt.datetime, path: Path) -> bool:

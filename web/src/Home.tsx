@@ -1,7 +1,7 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { PlaneArt } from './TrailArt';
 import { InspirationTicket, TodayLine } from './TrailCards';
-import { needsAttention, readAdded, updateAdded, taskPrompt, trailIdea, rememberIdea, availableInspiration, rememberInspiration, advanceInspiration, subscribeInspiration, type AddedTask, type PlanItem } from './trailPlan';
+import { needsAttention, readAdded, updateAdded, taskPrompt, trailIdea, rememberIdea, applyUsed, knowsUsed, shareUsed, availableInspiration, rememberInspiration, advanceInspiration, subscribeInspiration, type AddedTask, type PlanItem } from './trailPlan';
 import './trailDialog.css';
 import { ArrowUpRight, Check, ChevronDown, ChevronRight, RefreshCw, X } from 'lucide-react';
 import {
@@ -51,7 +51,7 @@ import {
   type HeroActionRow,
   type TravelLeg,
 } from './heroRail';
-import type { ChatSession } from './types';
+import type { ChatSession, InspirationRef } from './types';
 import { clientProfile } from './profile';
 import { dismissWelcomeBack, isWelcomeBackDismissed, rememberWorkAwayWindow, type WorkAway } from './workAway';
 
@@ -188,7 +188,7 @@ export type V5HomeProps = {
   sessions: ChatSession[];
   canFetch: boolean;
   request: (path: string, init?: RequestInit) => Promise<Response>;
-  onStart: (prompt: string, onStarted?: () => void) => void;
+  onStart: (prompt: string, onStarted?: () => void, inspiration?: InspirationRef) => void;
   openSession: (id: string) => void;
   onChoose: (card: StarterCard) => void;
   initialSnapshot?: HomeSnapshot;
@@ -306,6 +306,12 @@ export function V5Home({
   const applyParsedSnapshot = useCallback((parsed: HomeSnapshot) => {
     if (!mountedRef.current) return;
     setSnapshots(current => ({ ...current, ...parsed.scopes }));
+    for (const name of ['work', 'personal'] as const) {
+      const used = parsed.scopes[name]?.usedInspirations;
+      if (!used) continue;
+      applyUsed(name, used);
+      void shareUsed(request, name, used);
+    }
     setWorkAway(parsed.workAway);
     rememberWorkAwayWindow(parsed.workAwayWindow);
     onWorkAwayRef.current?.(parsed.workAway);
@@ -322,7 +328,7 @@ export function V5Home({
       saveClearedLegs(isoDateRef.current, serverSet, effectiveNowMsRef.current);
     }
     if (nowMsProp === undefined) setNowMs(Date.now());
-  }, [nowMsProp]);
+  }, [nowMsProp, request]);
 
   const fetchLatestSnapshot = useCallback(async (
     targetScope: HomeScope,
@@ -635,6 +641,10 @@ export function V5Home({
   const inspiration = useSyncExternalStore(subscribeInspiration,
     () => availableInspiration(scope, isoDate, scopeData?.inspiration),
     () => scopeData?.inspiration ?? null);
+  const nextIdea = () => trailIdea(scope, isoDate).join('\n');
+  const idea = useSyncExternalStore(subscribeInspiration, nextIdea, nextIdea);
+  // On a fresh load only the server knows which cards were started, so never flash a used one first.
+  const awaitingUsed = canFetch && !rawScopeData && failedScope !== scope && !knowsUsed(scope);
   const head = rawScopeData?.inspiration;
   useEffect(() => {
     if (canFetch && head && !availableInspiration(scope, isoDate, head)) {
@@ -943,7 +953,7 @@ export function V5Home({
   const completed = (item: PlanItem) => checkedIds.has(item.id) || clearedLegIds.has(item.id);
   const totalTasks = items.length + added.length;
   const progress = totalTasks ? Math.round(100 * (items.filter(completed).length + added.filter(task => task.done).length) / totalTasks) : 0;
-  const [ideaTitle, ideaDetail] = inspiration ? [inspiration.title, inspiration.detail] : trailIdea(scope, isoDate);
+  const [ideaTitle, ideaDetail] = inspiration ? [inspiration.title, inspiration.detail] : idea.split('\n');
   const dateLabel = new Date(isoDate + 'T12:00:00').toLocaleDateString('en-GB', {
     weekday: 'long', day: 'numeric', month: 'long',
   });
@@ -1353,7 +1363,7 @@ export function V5Home({
       <div className="trail-plan" role="region" aria-label={set + ' focus'}>
         {renderPanel(0)}
         {renderPanel(1)}
-        <InspirationTicket key={JSON.stringify([scope, inspiration?.id, ideaTitle])} title={ideaTitle} detail={ideaDetail} inspiration={inspiration}
+        <InspirationTicket key={JSON.stringify([scope, inspiration?.id, ideaTitle])} title={ideaTitle} detail={ideaDetail} inspiration={inspiration} pending={awaitingUsed}
           onStart={() => onStart(taskPrompt(scope, isoDate, {
             title: ideaTitle, source: 'A little inspiration',
             prefill: inspiration?.prompt ?? (ideaDetail + ' Suggest one concrete way to try this today.'),
@@ -1364,7 +1374,7 @@ export function V5Home({
             }
             rememberInspiration(scope, isoDate, inspiration);
             void advanceInspiration(request, scope, isoDate, inspiration);
-          })} />
+          }, { scope, title: ideaTitle, ...(inspiration?.id ? { id: inspiration.id } : {}) })} />
         {scope === 'personal' && (
           <TodayLine key={quote.text} quote={quote} bridge={todayLine?.bridge}
             onReflect={() => onStart(taskPrompt(scope, isoDate, {

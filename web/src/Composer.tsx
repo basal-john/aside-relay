@@ -4,7 +4,8 @@ import { ArrowUp, ChevronDown, FileText, Folder, Globe2, Plus, Sparkles, Square,
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { tokens } from './tokens.stylex';
 import { ICON_STROKE, OPEN_DIALOG_SELECTOR, BrowserIcon, IconButton, observeLayout, styles as ui } from './ui';
-import type { BrowserTab, RunOptions, UploadAttachment, UseChat } from './types';
+import { assumeUsed } from './trailPlan';
+import type { BrowserTab, InspirationRef, RunOptions, UploadAttachment, UseChat } from './types';
 import { modelLabel, modelName, type useModelSelection } from './ModelPicker';
 import { UsageBadge } from './UsageBadge';
 import { useIsPhone } from './TabBar';
@@ -36,7 +37,7 @@ const MAX_DRAFT_HEIGHT = 160;
 export type ComposerHandle = {
   attachTab: (tab: BrowserTab) => void;
   canLeaveDraft: () => boolean;
-  startTask: (prompt: string, onStarted?: () => void) => Promise<void>;
+  startTask: (prompt: string, onStarted?: () => void, inspiration?: InspirationRef) => Promise<void>;
 };
 
 export function Composer({ ref, chat, modelSelection, starter, onChooseModel, onBrowser, draft, setDraft, revision, notify, textSize, uiFont, isKeyboardOpen, runOptions, projectName, onNewChat, onConfirmClear, trailHome }: {
@@ -342,7 +343,7 @@ export function Composer({ ref, chat, modelSelection, starter, onChooseModel, on
   }
 
   /** Launch through the regular chat transport, without importing draft text or attachments. */
-  async function startTask(prompt: string, onStarted?: () => void) {
+  async function startTask(prompt: string, onStarted?: () => void, inspiration?: InspirationRef) {
     if (!prompt.trim() || startingTaskRef.current || chat.sessionId || chat.isSending || shouldQueue) return;
     if (!canLeaveDraft()) return;
     if (!chat.isReady || !chat.isConnected || chat.authError || chat.isOpening || !navigator.onLine) {
@@ -356,7 +357,9 @@ export function Composer({ ref, chat, modelSelection, starter, onChooseModel, on
     startingTaskRef.current = true;
     input.current?.blur();
     try {
-      if (await chat.send(prompt, [], modelSelection.current, runOptions)) onStarted?.();
+      if (inspiration) assumeUsed(inspiration);
+      const options = inspiration ? { ...runOptions, inspiration } : runOptions;
+      if (await chat.send(prompt, [], modelSelection.current, options)) onStarted?.();
     } finally {
       startingTaskRef.current = false;
     }

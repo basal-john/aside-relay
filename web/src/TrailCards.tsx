@@ -13,8 +13,10 @@ function Details({ id, open, children }: { id: string; open: boolean; children: 
 }
 
 /** Inspiration ticket: the left side only discloses details, the stub starts the chat. */
-export function InspirationTicket({ title, detail, inspiration, onStart }: {
+export function InspirationTicket({ title, detail, inspiration, pending, onStart }: {
   title: string; detail: string; inspiration: HomeInspiration | null; onStart: () => void;
+  /** Keep the space but show nothing until the used cards are known. */
+  pending: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const id = useId();
@@ -22,7 +24,7 @@ export function InspirationTicket({ title, detail, inspiration, onStart }: {
   const meta = [inspiration && MODALITY_LABELS[inspiration.modality], inspiration?.duration].filter(Boolean).join(' · ');
   const facts = [credit, inspiration?.domain].filter(Boolean).join(' · ');
   return (
-    <section className="trail-pass" aria-label="A little inspiration">
+    <section className="trail-pass" aria-label="A little inspiration" style={pending ? { visibility: 'hidden' } : undefined}>
       <div className="trail-pass-main">
         <button type="button" className="trail-pass-toggle" aria-expanded={open} aria-controls={id} onClick={() => setOpen(value => !value)}>
           <small>{meta || 'A little inspiration'}<ChevronDown size={14} strokeWidth={1.8} aria-hidden="true" /></small>

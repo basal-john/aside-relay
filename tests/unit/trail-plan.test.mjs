@@ -85,6 +85,51 @@ test('used ideas stay retired across new days, reloads and unavailable storage',
   }
 });
 
+test('cards the server lists are skipped, freed and shared without losing local marks', async () => {
+  const store = new Map([['relay.ideas.personal', JSON.stringify(['Take the scenic route'])]]);
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
+    getItem: key => store.get(key) ?? null, setItem: (key, value) => store.set(key, value),
+  } });
+  try {
+    const plan = await import('../../web/src/trailPlan.ts?server');
+    const date = '2026-12-23';
+    const idea = () => plan.trailIdea('personal', date)[0];
+    assert.equal(idea(), 'Revisit a favourite');
+    assert.equal(plan.knowsUsed('personal'), false);
+
+    plan.assumeUsed({ scope: 'personal', title: 'Revisit a favourite' });
+    assert.equal(idea(), 'Change the view');
+    plan.applyUsed('personal', []);
+    assert.equal(idea(), 'Revisit a favourite', 'a start the server never took frees its card');
+    assert.equal(plan.knowsUsed('personal'), true);
+
+    // The server compares loosely, so its stored spelling can differ from the card.
+    plan.applyUsed('personal', ['revisit a  FAVOURITE!']);
+    assert.equal(idea(), 'Change the view');
+    const reloaded = await import('../../web/src/trailPlan.ts?server-reload');
+    assert.equal(reloaded.trailIdea('personal', date)[0], 'Change the view', 'the last list survives an offline reload');
+
+    const sent = [];
+    const request = async (path, init) => { sent.push([path, JSON.parse(init.body)]); return new Response('{}'); };
+    await plan.shareUsed(request, 'personal', ['Revisit a favourite']);
+    await plan.shareUsed(request, 'personal', []);
+    assert.deepEqual(sent, [['/api/home-snapshot/inspiration/used?scope=personal', { titles: ['Take the scenic route'] }]]);
+
+    // Far more used cards than the bridge keeps still leave something to offer.
+    const seen = [];
+    for (let step = 0; step < 450; step++) {
+      const title = idea();
+      assert.ok(!seen.slice(-200).includes(title), title);
+      seen.push(title);
+      plan.applyUsed('personal', seen.slice(-200));
+    }
+  } finally {
+    if (previous) Object.defineProperty(globalThis, 'localStorage', previous);
+    else delete globalThis.localStorage;
+  }
+});
+
 test('splitTitle moves only a trailing credit and never empties the title', () => {
   assert.deepEqual(splitTitle('Terms and Conditions May Apply (2013, dir. Cullen Hoback)'),
     ['Terms and Conditions May Apply', '2013, dir. Cullen Hoback']);
