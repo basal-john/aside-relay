@@ -330,13 +330,13 @@ test('a live reply uses the selected provider while history keeps its own', asyn
   });
   await page.goto(`/c/${SESSION_A}`);
   await page.getByRole('button', { name: 'Model, GPT-6.1 Sol · High', exact: true }).click();
-  await page.getByRole('button', { name: 'Claude Opus 5.5, claude-code' }).click();
+  await page.getByRole('button', { name: 'Claude Opus 5.6, claude-code' }).click();
   await expect(page.getByRole('button', { name: /Model, Claude Opus/ })).toBeVisible();
   stream!();
   const history = page.getByRole('region', { name: 'Conversation', exact: true });
   await expect(history.getByText('Still writing')).toBeVisible();
   const phone = await page.evaluate(() => matchMedia('(max-width: 820px)').matches);
-  await expect(history.getByText(phone ? 'Claude Opus 5.5' : 'Claude', { exact: true })).toBeVisible();
+  await expect(history.getByText(phone ? 'Claude Opus 5.6' : 'Claude', { exact: true })).toBeVisible();
   await expect(history.getByText(phone ? 'GPT-6.1 Sol' : 'ChatGPT', { exact: true })).toBeVisible();
   await expect(history.getByText('Aside', { exact: true })).toHaveCount(1);
 });

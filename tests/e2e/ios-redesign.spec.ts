@@ -73,7 +73,7 @@ test.describe('smoke', () => {
     await expect(page.getByRole('alert')).toHaveCount(0);
   });
 
-  test('personal and work cards select Opus 5.5 High over a saved Low preference', async ({ page }) => {
+  test('personal and work cards select Opus 5.6 High over a saved Low preference', async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 900 });
     await page.addInitScript(() => localStorage.setItem('asideThinkingLevel', 'low'));
     await page.clock.setFixedTime('2026-11-22T12:00:00');
@@ -81,11 +81,11 @@ test.describe('smoke', () => {
     const cards = page.getByRole('group', { name: 'Starter prompts' });
     await expect(cards.getByRole('button')).toHaveCount(4);
     await cards.getByRole('button', { name: 'Run due items', exact: true }).click();
-    await expect(page.getByRole('button', { name: 'Model, Claude Opus 5.5 · High', exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Model, Claude Opus 5.6 · High', exact: true })).toBeVisible();
     await expect(page.getByRole('button', { name: /^(Work|Personal)$/ })).toHaveCount(0);
     await openWorkHome(page);
     await cards.getByRole('button', { name: 'Check Slack', exact: true }).click();
-    await expect(page.getByRole('button', { name: 'Model, Claude Opus 5.5 · High', exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Model, Claude Opus 5.6 · High', exact: true })).toBeVisible();
   });
 
   test('a shared URL opens an editable unsent draft in a new chat', async ({ page, mockAside }) => {

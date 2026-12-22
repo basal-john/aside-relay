@@ -220,7 +220,7 @@ test('phone Chats keeps Mac status and Home, Tabs and Settings in the header', a
 });
 
 test('model picker prioritizes everyday models, preserves the current choice and supports arrow keys', async ({ page, mockAside }) => {
-  const names = ['Preview', 'Claude Opus 5.5', 'Other selected', 'Gemini 3.8 Flash', 'Gemini 4 Neon'];
+  const names = ['Preview', 'Claude Opus 5.6', 'Other selected', 'Gemini 3.8 Flash', 'Gemini 4 Neon'];
   const items = [
     ...names.map((name, index) => ({
       id: 'catalog-' + index, provider: 'aside', name, thinkingLevels: ['low', 'high'], supportsFastMode: false,
@@ -236,7 +236,7 @@ test('model picker prioritizes everyday models, preserves the current choice and
   const models = page.getByRole('dialog', { name: 'Models' });
   const pinned = models.getByRole('region', { name: 'Pinned / Everyday' });
   await expect(pinned.getByRole('button')).toHaveText([
-    'Gemini 4 NeonDaily default', 'Claude Opus 5.5Deep reasoning & judgment',
+    'Gemini 4 NeonDaily default', 'Claude Opus 5.6Deep reasoning & judgment',
     'Gemini 3.8 FlashFast lightweight tasks', 'AutoCursor Auto', 'Other selectedCurrent selection',
   ]);
   await expect(pinned.getByRole('button', { name: /Other selected/ })).toHaveAttribute('aria-pressed', 'true');

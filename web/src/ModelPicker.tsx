@@ -25,7 +25,7 @@ export function useModelSelection(chat: UseChat, notify: (text: string, kind?: '
 
   const [manuallyChanged, setManuallyChanged] = useState<Starter>();
   const preset = !sessionId && starter && starter !== manuallyChanged
-    ? loaded?.items.find(model => model.provider === 'claude-code' && model.id === 'claude-opus-5-5') : undefined;
+    ? loaded?.items.find(model => model.provider === 'claude-code' && model.id === 'claude-opus-5-6') : undefined;
   const current = preset && loaded ? configureModel(preset, { ...loaded.current, thinkingLevel: 'high' }) : loaded?.current;
 
   useEffect(() => {
@@ -127,7 +127,7 @@ export function ModelSheet({ selection, disabled, isRunning, onClose }: {
   const current = selection.items.find(model => model.id === selection.current?.modelId && model.provider === selection.current.provider);
   const priorities = [
     { id: 'gemini-4-neon', name: 'Gemini 4 Neon', role: 'Daily default' },
-    { id: 'claude-opus-5-5', name: 'Claude Opus 5.5', role: 'Deep reasoning & judgment' },
+    { id: 'claude-opus-5-6', name: 'Claude Opus 5.6', role: 'Deep reasoning & judgment' },
     { id: 'gemini-3.8-flash', name: 'Gemini 3.8 Flash', role: 'Fast lightweight tasks' },
     { id: 'auto', name: 'Auto', provider: 'cursor', role: 'Cursor Auto' },
   ];

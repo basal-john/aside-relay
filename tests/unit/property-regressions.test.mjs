@@ -916,7 +916,7 @@ property('phone starters select high Opus until the current starter is manually 
   function Probe({ chat, starter, notify }) { selection = useModelSelection(chat, notify, starter); return null }
   return async (name, effort, catalogHasOpus) => {
     window.localStorage.clear()
-    const opus = { id: 'claude-opus-5-5', name: 'Opus', provider: 'claude-code', thinkingLevels: ['low', 'high'], supportsFastMode: false }
+    const opus = { id: 'claude-opus-5-6', name: 'Opus', provider: 'claude-code', thinkingLevels: ['low', 'high'], supportsFastMode: false }
     const saved = { id: 'm-' + name, name, provider: 'test', thinkingLevels: ['low', 'high'], supportsFastMode: true }
     const defaultConfig = { modelId: saved.id, provider: saved.provider, thinkingLevel: effort, fastMode: true }
     const opusConfig = { modelId: opus.id, provider: opus.provider, thinkingLevel: 'high', fastMode: false }

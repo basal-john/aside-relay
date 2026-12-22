@@ -90,7 +90,7 @@ relayTest('Home ranks local starters, focuses a fresh draft and fits a 320px pho
   expect(await draft.evaluate(node => (node as HTMLTextAreaElement).selectionStart)).toBe('Continue on ABC-4978: '.length);
   await group.getByRole('button', { name: '1:1 prep' }).click();
   await expect(page.getByRole('button', { name: 'Remove one-on-one-prep' })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Model, Claude Opus 5.5 · High', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Model, Claude Opus 5.6 · High', exact: true })).toBeVisible();
   await page.setViewportSize({ width: 320, height: 640 });
   await expect(page.getByRole('region', { name: 'Work focus' })).toBeVisible();
   await page.getByRole('button', { name: /^Action items/ }).click();
