@@ -599,13 +599,7 @@ export function App() {
             }}
             onStart={(prompt, onStarted) => { void composerRef.current?.startTask(prompt, onStarted); }}
             onWorkAway={onWorkAway}
-            onChoose={card => {
-              if (card.skill) {
-                setStarter({ ...card, id: Date.now() });
-              } else {
-                prefill(card.text);
-              }
-            }}
+            onChoose={card => setStarter({ ...card, id: Date.now() })}
           />
         </div> : <div {...stylex.props(styles.empty)}><div {...stylex.props(styles.emptyCopy)}><img className="saul-portrait" src={portraitUrl} alt="" width={448} height={448} /><h1 {...stylex.props(styles.emptyTitle)}>What can I help with?</h1><p {...stylex.props(styles.emptySubtitle)}>Tell me what you want me to get done.</p></div>{!chat.authError && <DesktopStarterCards sessions={chat.sessions} onChoose={card => setStarter({ ...card, id: Date.now() })} />}</div>}
         <AnimatePresence>{canJump && !chat.isOpening && <motion.button key="jump" aria-label="Scroll to latest message" {...stylex.props(styles.jump, ui.glass)} initial={{ opacity: 0, scale: .86, y: 8 }} animate={{ opacity: 1, scale: 1, y: 0 }} exit={{ opacity: 0, scale: .9, y: 6 }} transition={{ duration: .16 }} whileTap={{ scale: .9 }} onClick={() => listRef.current?.scrollToIndex(latestMessage)}><ArrowDown size={19} strokeWidth={ICON_STROKE} /></motion.button>}</AnimatePresence>

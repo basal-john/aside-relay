@@ -129,9 +129,9 @@
   button:disabled { cursor: default; opacity: .4; }
   button, input:not([switch]), textarea { -webkit-appearance: none; }
   button { touch-action: manipulation; }
-  #composer:focus-within { --composer-tools-display: flex; }
+  #composer:is(:focus-within, [data-hold-layout]) { --composer-tools-display: flex; }
   @media (pointer: coarse) {
-    #composer:focus-within { --composer-tools-display: var(--keyboard-tools-display, none); }
+    #composer:is(:focus-within, [data-hold-layout]) { --composer-tools-display: var(--keyboard-tools-display, none); }
     body:has([data-app-dialog][data-open]) #composer { --composer-tools-display: flex; }
   }
   [data-dialog-title] { text-wrap: balance; }

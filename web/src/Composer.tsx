@@ -123,6 +123,27 @@ export function Composer({ ref, chat, modelSelection, starter, onChooseModel, on
   }, []);
   function resizeInput() { if (input.current) { input.current.style.height = 'auto'; input.current.style.height = Math.min(input.current.scrollHeight, MAX_DRAFT_HEIGHT) + 'px'; } }
   useLayoutEffect(resizeInput, [draft, textSize, uiFont, isExpanded]);
+  // Pressing a control blurs the composer. Shrinking it mid-press would slide that control away and lose the click, so wait for the release.
+  useEffect(() => {
+    const footer = footerRef.current;
+    if (!footer) return;
+    let timer = 0;
+    const hold = () => { window.clearTimeout(timer); if (footer.contains(document.activeElement)) footer.dataset.holdLayout = ''; };
+    // The click fires right after pointerup, so let it land first.
+    const release = () => {
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => { delete footer.dataset.holdLayout; setFocus(footer.contains(document.activeElement)); });
+    };
+    document.addEventListener('pointerdown', hold, true);
+    document.addEventListener('pointerup', release, true);
+    document.addEventListener('pointercancel', release, true);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener('pointerdown', hold, true);
+      document.removeEventListener('pointerup', release, true);
+      document.removeEventListener('pointercancel', release, true);
+    };
+  }, []);
   useLayoutEffect(() => {
     const footer = footerRef.current;
     if (!footer) return;
@@ -381,7 +402,7 @@ export function Composer({ ref, chat, modelSelection, starter, onChooseModel, on
     setAttachments(attachmentRef.current);
   }
 
-  return <footer ref={footerRef} id="composer" {...stylex.props(styles.footer, slashOpen && styles.slashOpenFooter, isExpanded && styles.expandedFooter)} onFocusCapture={() => setFocus(true)} onBlurCapture={event => { if (!event.currentTarget.contains(event.relatedTarget)) setFocus(false); }}>
+  return <footer ref={footerRef} id="composer" {...stylex.props(styles.footer, slashOpen && styles.slashOpenFooter, isExpanded && styles.expandedFooter)} onFocusCapture={() => setFocus(true)} onBlurCapture={event => { if (!event.currentTarget.contains(event.relatedTarget) && event.currentTarget.dataset.holdLayout === undefined) setFocus(false); }}>
     {!isPhone && <div {...stylex.props(styles.tools)}>
       <motion.button type="button" aria-haspopup="dialog" aria-label="Open browser" {...stylex.props(styles.browser, ui.glass)} whileTap={shouldReduceMotion ? undefined : { scale: .96 }} onPointerDown={event => { if (event.pointerType === 'touch') { event.preventDefault(); onBrowser(); } }} onClick={onBrowser}><BrowserIcon size={17} /><span>Browser</span></motion.button>
     </div>}
