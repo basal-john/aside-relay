@@ -402,7 +402,7 @@ export function Composer({ ref, chat, modelSelection, starter, onChooseModel, on
       </AnimatePresence>
       <div {...stylex.props(styles.inputActions)}><IconButton label="Add to message" aria-haspopup="dialog" disabled={!chat.isReady || chat.isOpening || !!chat.authError} onClick={() => setAddSheet('attach')}><Plus size={22} strokeWidth={ICON_STROKE} /></IconButton>
         {isPhone && <><button type="button" className="composer-model" aria-label={'Model, ' + modelLabel(modelSelection)} aria-haspopup="dialog" disabled={!!chat.authError} onClick={onChooseModel}>
-          <span>{modelLabel(modelSelection)}</span><ChevronDown size={13} />
+          <span>{modelLabel(modelSelection)}</span><ChevronDown size={13} strokeWidth={ICON_STROKE} />
         </button>
         <UsageBadge chat={chat} provider={modelSelection.current?.provider} modelId={modelSelection.current?.modelId} modelName={modelName(modelSelection)} /></>}
       </div>

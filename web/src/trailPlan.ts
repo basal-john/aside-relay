@@ -101,6 +101,12 @@ export function trailIdea(scope: HomeScope, date: string) {
   }
 }
 
+/** Split a trailing credit such as "(2013, dir. Name)" from a title, for display only. */
+export function splitTitle(title: string): [title: string, credit?: string] {
+  const match = /^(.*\S)\s*\(([^()]+)\)$/s.exec(title.trim());
+  return match ? [match[1], match[2].trim()] : [title];
+}
+
 const sessionIdeas = new Map<HomeScope, Set<string>>();
 
 /** Merge other tabs’ launches with any that could only be saved in memory. */

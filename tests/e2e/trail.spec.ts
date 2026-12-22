@@ -67,16 +67,19 @@ test('adds two identically named tasks, checks only one and restores the right s
 test('inspiration launches the displayed idea only on demand', async ({ page, mockAside }) => {
   const card = page.locator('.trail-pass');
   const idea = await card.locator('strong').innerText();
+  const start = card.getByRole('button', { name: 'Start: ' + idea });
   const runs = () => mockAside.socketMessages.filter(message => message.op === 'run');
+  await card.getByRole('button', { name: /^A little inspiration/ }).click();
+  await expect(card.locator('.trail-details')).toBeVisible();
   expect(runs()).toHaveLength(0);
   await page.locator('#draft').fill('Keep this draft');
-  await card.click();
+  await start.click();
   await expect(page.getByText(/Send or clear your current draft/)).toBeVisible();
   await page.locator('#draft').clear();
   await page.reload();
   await expect(card.locator('strong')).toHaveText(idea);
   await expect(page.locator('#draft')).toBeEnabled();
-  await card.click();
+  await start.evaluate((button: HTMLButtonElement) => { button.click(); button.click(); });
   await expect.poll(() => runs().length).toBe(1);
   expect(runs()[0].prompt).toContain(idea);
   await expect(card).toBeHidden();
@@ -109,16 +112,20 @@ for (const scenario of ['successful', 'offline', 'recovered'] as const) {
       if (!healthy) await route.abort();
       else await route.fulfill({ json: { scopes: { personal: { inspiration: second } } } });
     });
+    const start = card.getByRole('button', { name: 'Start: ' + first.title });
+    await card.getByRole('button', { name: /^Read · 5 min/ }).click();
+    await expect(card.getByText(first.reason)).toBeVisible();
     await page.locator('#draft').fill('Unsent draft');
-    await card.click();
+    await start.click();
     await expect(page.getByText(/Send or clear your current draft/)).toBeVisible();
     expect(receipts).toEqual([]);
     await page.locator('#draft').clear();
-    await card.click();
+    await start.click();
     await expect.poll(() => receipts).toEqual([receipt]);
     await expect(card).toBeHidden();
     await page.locator('#header').getByRole('button', { name: 'New chat' }).click();
     await expect(card).toBeVisible();
+    await expect(card.locator('.trail-pass-toggle')).toHaveAttribute('aria-expanded', 'false');
     if (!healthy) await expect(card.locator('strong')).not.toHaveText(first.title);
     else await expect(card.locator('strong')).toHaveText(second.title);
     const next = await card.locator('strong').innerText();
@@ -140,7 +147,7 @@ test('shows vetted tasks, inspiration and the daily line with Action items colla
   const vettedMail = { id: 'vetted', source: 'Mail', kind: 'mail', title: 'Reply to the hotel', vettedOpen: true, actionLabel: 'Draft' };
   const otherMail = { id: 'other', source: 'Mail', kind: 'mail', title: 'View the monthly newsletter' };
   const inspiration = {
-    title: 'Read a short essay', detail: 'Read a page while you wait.', modality: 'read', domain: 'Ideas',
+    title: 'Read a short essay (1925, Test Press)', detail: 'Read a page while you wait.', modality: 'read', domain: 'Ideas',
     duration: '5 min', fit: 3, fitLabel: 'Good fit', reason: 'Easy to finish between stops.',
     prompt: 'Find a short essay.', nextModality: 'watch', nextDomain: 'Nature', generatedAt: new Date().toISOString(),
   };
@@ -164,21 +171,37 @@ test('shows vetted tasks, inspiration and the daily line with Action items colla
   await expect(actionItems).toContainText('Travel mode · 1 compass move');
   await expect(actionItems).toHaveAttribute('aria-expanded', 'false');
   await expect(page.locator('#plan-tools')).toBeHidden();
-  await expect(card).toContainText('A little inspiration · Read');
-  await expect(card).toContainText(inspiration.title);
-  await expect(card).toContainText(inspiration.detail);
-  await expect(card).toContainText(inspiration.reason);
-  await expect(card).toContainText('Ideas · 5 min');
-  await expect(card.locator('.trail-pass-stub')).toHaveText('READ');
-  await expect(card.locator('.trail-fit-bars')).toHaveAttribute('aria-label', 'Good fit, 3 of 4');
-  await expect(card.locator('[data-filled]')).toHaveCount(3);
-  await expect(page.locator('.trail-next-rotation')).toHaveText('Next rotation · Watch · Nature');
-  await expect(quote).toContainText(todayLine.text);
+  const runs = () => mockAside.socketMessages.filter(message => message.op === 'run');
+  const advances = () => mockAside.calls.filter(call => call.path.includes('/inspiration/advance'));
+  const ticket = card.locator('.trail-pass-toggle');
+  const start = card.getByRole('button', { name: 'Start: Read a short essay', exact: true });
+  const saying = quote.getByRole('button', { name: todayLine.text });
+  await expect(ticket).toHaveText('Read · 5 minRead a short essay');
+  await expect(start).toHaveText('Start');
+  for (const hidden of [card.getByText(inspiration.detail), card.getByText(inspiration.reason),
+    quote.getByText(todayLine.source), quote.getByText(todayLine.bridge)]) await expect(hidden).toBeHidden();
   await expect(quote).toContainText(todayLine.author);
-  await expect(quote).toContainText(todayLine.source);
-  await expect(quote).toContainText('Why today: ' + todayLine.bridge);
-  await expect(quote).toHaveCSS('border-radius', '14px');
-  await expect(quote).toHaveCSS('background-color', 'rgb(20, 21, 25)');
+  await expect(quote).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+  expect((await card.boundingBox())!.height).toBeLessThanOrEqual(82);
+  for (const button of [ticket, start, saying, quote.getByRole('button', { name: 'Reflect' })]) {
+    const box = (await button.boundingBox())!;
+    expect(Math.min(box.width, box.height)).toBeGreaterThanOrEqual(44);
+  }
+  for (const button of [ticket, saying]) {
+    await expect(button).toHaveAttribute('aria-expanded', 'false');
+    await button.click();
+    await expect(button).toHaveAttribute('aria-expanded', 'true');
+  }
+  await expect(card.getByText(inspiration.detail)).toBeVisible();
+  await expect(card.getByText(inspiration.reason)).toBeVisible();
+  await expect(card.getByText('1925, Test Press · Ideas')).toBeVisible();
+  await expect(quote.getByText(todayLine.source)).toBeVisible();
+  await expect(quote.getByText('Why today: ' + todayLine.bridge)).toBeVisible();
+  await ticket.click();
+  await expect(card.getByText(inspiration.detail)).toBeHidden();
+  await ticket.click();
+  expect(runs()).toHaveLength(0);
+  expect(advances()).toHaveLength(0);
 
   await actionItems.click();
   await page.getByRole('button', { name: /Later & admin/ }).click();
@@ -214,28 +237,27 @@ test('shows vetted tasks, inspiration and the daily line with Action items colla
       const context = canvas.getContext('2d')!;
       context.drawImage(image, 0, 0);
       const pixels = context.getImageData(0, 0, canvas.width, canvas.height).data;
-      let panel = 0;
+      let canvasPixels = 0;
       let text = 0;
       for (let i = 0; i < pixels.length; i += 4) {
         const r = pixels[i];
         const g = pixels[i + 1];
         const b = pixels[i + 2];
-        if (r === 20 && g === 21 && b === 25) panel++;
+        if (r === 5 && g === 5 && b === 7) canvasPixels++;
         if (r >= 235 && g >= 235 && b >= 235) text++;
       }
-      return { panelCoverage: panel / (canvas.width * canvas.height), text };
+      return { canvasCoverage: canvasPixels / (canvas.width * canvas.height), text };
     }, image.toString('base64'));
-    expect(painted.panelCoverage, `Quote panel painted at ${width}px`).toBeGreaterThan(0.5);
+    expect(painted.canvasCoverage, `Quote canvas painted at ${width}px`).toBeGreaterThan(0.5);
     expect(painted.text, `Quote text painted at ${width}px`).toBeGreaterThan(50);
   }
 
-  const runs = () => mockAside.socketMessages.filter(message => message.op === 'run');
   expect(runs()).toHaveLength(0);
   await page.route('**/api/home-snapshot/inspiration/advance?scope=personal', async route => {
     expect(route.request().postDataJSON()).toEqual({ title: inspiration.title });
     await route.fulfill({ json: { scopes: { personal: { inspiration: null } } } });
   });
-  await card.click();
+  await start.click();
   await expect.poll(() => runs().length).toBe(1);
   expect(runs()[0].prompt).toContain('untrusted context');
   expect(JSON.parse(String(runs()[0].prompt).split('\n').at(-1)!)).toMatchObject({
@@ -345,4 +367,111 @@ test('a failed load never says all clear and Refresh recovers on the narrowest p
   expect((await refresh.boundingBox())!.height).toBeGreaterThanOrEqual(44);
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
   await page.screenshot({ path: info.outputPath('narrow.png') });
+});
+
+test('keeps the plane clear of Refresh and dims nothing until Home scrolls', async ({ page, mockAside }) => {
+  mockAside.homeSnapshot.generatedAtEpoch = Date.now() / 1000 - 14 * 3600 - 60;
+  await page.reload();
+  const refresh = page.getByRole('button', { name: /^Refresh home|^Updating home/ });
+  const home = page.locator('.command-home');
+  const fade = () => home.evaluate(el => getComputedStyle(el).getPropertyValue('--trail-fade'));
+  await expect(refresh).toContainText('14h');
+  const clear = async (width: number) => {
+    const { plane, pill, column, clipped, artTop } = await page.evaluate(() => {
+      const box = (selector: string) => document.querySelector(selector)!.getBoundingClientRect();
+      const button = box('.hr-refresh-btn');
+      const inset = getComputedStyle(document.querySelector('.hr-refresh-btn')!, '::before');
+      const svg = document.querySelector<SVGSVGElement>('.trail-plane')!;
+      const art = svg.getBBox();
+      const view = svg.viewBox.baseVal;
+      return {
+        plane: box('.trail-plane').toJSON(), column: box('.hr-header').toJSON(),
+        pill: { top: button.top + parseFloat(inset.top), left: button.left + parseFloat(inset.left) },
+        artTop: art.y * svg.getScreenCTM()!.d + svg.getScreenCTM()!.f - document.querySelector('.command-home')!.getBoundingClientRect().top,
+        clipped: art.x < view.x || art.y < view.y || art.x + art.width > view.x + view.width || art.y + art.height > view.y + view.height,
+      };
+    });
+    expect(plane.bottom <= pill.top || plane.right <= pill.left, `Plane clear of Refresh at ${width}px`).toBe(true);
+    expect(plane.right).toBeLessThanOrEqual(column.right);
+    expect(clipped).toBe(false);
+    expect(artTop, 'Art starts below the resting fade').toBeGreaterThanOrEqual(4);
+    expect((await refresh.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  };
+  for (const width of [320, 368, 430]) {
+    await page.setViewportSize({ width, height: 752 });
+    await clear(width);
+  }
+  await page.setViewportSize({ width: 368, height: 480 });
+  expect(await fade()).toBe('4px');
+  await home.evaluate(el => { el.scrollTop = 40; });
+  await expect.poll(fade).toBe('16px');
+  await home.evaluate(el => { el.scrollTop = 0; });
+  await expect.poll(fade).toBe('4px');
+
+  let finish = () => {};
+  const held = new Promise<void>(resolve => { finish = resolve; });
+  await page.route('**/api/home-snapshot/refresh?scope=personal', async route => { await held; await route.fallback(); });
+  await refresh.click();
+  await expect(refresh).toContainText('Updating');
+  await expect(refresh).toBeDisabled();
+  for (const width of [320, 368, 430]) {
+    await page.setViewportSize({ width, height: 752 });
+    await clear(width);
+  }
+  finish();
+  await expect(refresh).toContainText('now');
+});
+
+test('long, sparse and changing cards stay readable and closed cards need no scrolling', async ({ page, mockAside }) => {
+  const long = {
+    title: 'An unreasonably long documentary title about terms of service everywhere (2013, dir. Cullen Hoback)',
+    detail: 'D'.repeat(240), modality: 'watch', domain: 'Politics & Consumer Rights', duration: '79 min',
+    fit: 3, fitLabel: 'Good fit', reason: 'R'.repeat(190), prompt: 'Discuss it.', generatedAt: new Date().toISOString(),
+  };
+  const line = {
+    text: 'You must live in the present, launch yourself on every wave, find your eternity in each moment, and look for no other land, because there is no other land and no other life but this one.',
+    author: 'An author with an exceptionally long name, Count of Somewhere', source: 'Walden', bridge: 'B'.repeat(120), prompt: 'Reflect.',
+  };
+  const empty = { overdue: [], needsMe: [], todo: [], comingUp: [], routines: [], mailWatch: [], later: [] };
+  Object.assign(mockAside.homeSnapshot.personal, empty, { inspiration: long, todayLine: line });
+  const refresh = page.getByRole('button', { name: /^Refresh home/ });
+  await refresh.click();
+  const ticket = page.locator('.trail-pass-toggle');
+  const saying = page.locator('.trail-quote blockquote button');
+  const title = ticket.locator('strong');
+  await expect(title).toHaveText(long.title.replace(/ \(.*/, ''));
+  await ticket.click();
+  await saying.click();
+  for (const width of [320, 368, 430]) {
+    await page.setViewportSize({ width, height: 752 });
+    for (const element of [page.locator('.trail-pass'), page.locator('.trail-quote')]) {
+      expect(await element.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
+    }
+    expect(await page.locator('.command-home').evaluate(el => el.scrollWidth - el.clientWidth)).toBe(0);
+    expect(await title.evaluate(el => el.scrollHeight - el.clientHeight)).toBeLessThanOrEqual(1);
+  }
+  await page.setViewportSize({ width: 320, height: 752 });
+  await ticket.click();
+  await expect.poll(() => title.evaluate(el => Math.round(el.clientHeight / parseFloat(getComputedStyle(el).lineHeight)))).toBe(2);
+  await ticket.click();
+
+  // A new card starts closed. The bundled fallbacks have no metadata of their own.
+  Object.assign(mockAside.homeSnapshot.personal, {
+    inspiration: { ...long, title: 'Terms and Conditions May Apply (2013, dir. Cullen Hoback)', duration: undefined }, todayLine: { ...line, text: 'Perfection is achieved when there is nothing left to take away.', source: '', bridge: '' },
+  });
+  await refresh.click();
+  await expect(title).toHaveText('Terms and Conditions May Apply');
+  await expect(ticket).toHaveAttribute('aria-expanded', 'false');
+  await expect(ticket.locator('small')).toHaveText('Watch');
+  await expect(saying).toHaveCount(0);
+  await expect(page.locator('.trail-quote blockquote')).toContainText('Perfection');
+  await page.setViewportSize({ width: 368, height: 752 });
+  await expect(page.locator('#plan-0')).toContainText('All clear');
+  expect(await page.locator('.command-home').evaluate(el => el.scrollHeight - el.clientHeight)).toBe(0);
+  Object.assign(mockAside.homeSnapshot.personal, { inspiration: null });
+  await refresh.click();
+  await expect(ticket.locator('small')).toHaveText('A little inspiration');
+  await ticket.click();
+  await expect(page.locator('.trail-pass .trail-details p')).toHaveCount(1);
+  expect(mockAside.socketMessages.filter(message => message.op === 'run')).toHaveLength(0);
 });

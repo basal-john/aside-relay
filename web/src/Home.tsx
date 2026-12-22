@@ -1,5 +1,6 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { PlaneArt, PassArt } from './TrailArt';
+import { PlaneArt } from './TrailArt';
+import { InspirationTicket, TodayLine } from './TrailCards';
 import { needsAttention, readAdded, updateAdded, taskPrompt, trailIdea, rememberIdea, availableInspiration, rememberInspiration, advanceInspiration, subscribeInspiration, type AddedTask, type PlanItem } from './trailPlan';
 import './trailDialog.css';
 import { ArrowUpRight, Check, ChevronDown, ChevronRight, RefreshCw, X } from 'lucide-react';
@@ -16,7 +17,6 @@ import {
   personalTiming,
   playbookSetToScope,
   type HomeLaterItem,
-  type HomeInspirationModality,
   type HomeScope,
   type HomeScopeData,
   type HomeSnapshot,
@@ -56,8 +56,6 @@ import { clientProfile } from './profile';
 import { dismissWelcomeBack, isWelcomeBackDismissed, rememberWorkAwayWindow, type WorkAway } from './workAway';
 
 export type StarterCard = { title: string; detail: string; text: string; skill?: string };
-
-const MODALITY_LABELS: Record<HomeInspirationModality, string> = { read: 'Read', watch: 'Watch', do: 'Do' };
 
 /** Desktop starter cards. Prompts that name accounts, channels or people come from the profile. */
 export function workStarters(): StarterCard[] {
@@ -150,8 +148,8 @@ function HeroCheckRow({
           </span>
         )}
         {actionLabel ? (
-          <span className="trail-row-action">{actionLabel}<ChevronRight size={14} aria-hidden="true" /></span>
-        ) : <ArrowUpRight size={16} aria-hidden="true" />}
+          <span className="trail-row-action">{actionLabel}<ChevronRight size={14} strokeWidth={1.8} aria-hidden="true" /></span>
+        ) : <ArrowUpRight size={16} strokeWidth={1.8} aria-hidden="true" />}
       </button>
     </li>
   );
@@ -946,9 +944,6 @@ export function V5Home({
   const totalTasks = items.length + added.length;
   const progress = totalTasks ? Math.round(100 * (items.filter(completed).length + added.filter(task => task.done).length) / totalTasks) : 0;
   const [ideaTitle, ideaDetail] = inspiration ? [inspiration.title, inspiration.detail] : trailIdea(scope, isoDate);
-  const modalityLabel = inspiration && MODALITY_LABELS[inspiration.modality];
-  const nextRotation = [inspiration?.nextModality && MODALITY_LABELS[inspiration.nextModality], inspiration?.nextDomain]
-    .filter(Boolean).join(' · ');
   const dateLabel = new Date(isoDate + 'T12:00:00').toLocaleDateString('en-GB', {
     weekday: 'long', day: 'numeric', month: 'long',
   });
@@ -974,7 +969,7 @@ export function V5Home({
         <button type="button" className="trail-toggle" aria-expanded={open} aria-controls={needs ? 'plan-0' : 'plan-1 plan-tools'}
           onClick={() => setExpanded(prev => ({ ...prev, [scope]: prev[scope].map((v, i) => i === index ? !v : v) }))}>
           <span>{label}<b>{rawScopeData || count ? count : '…'}</b>{subtitle && <small>{subtitle}</small>}</span>
-          <ChevronDown size={15} aria-hidden="true" />
+          <ChevronDown size={15} strokeWidth={1.8} aria-hidden="true" />
         </button>
         <div hidden={!open} id={'plan-' + index}>
           {!needs && meeting && (
@@ -1310,7 +1305,7 @@ export function V5Home({
           <button type="button" className="hr-refresh-btn" data-refreshing={isRefreshing || undefined} aria-busy={isRefreshing}
             aria-label={refreshAriaLabel} title={refreshAriaLabel} disabled={!canFetch || isRefreshing}
             onClick={() => { void handleRefresh(); }}>
-            <RefreshCw size={16} className={'hr-refresh-icon' + (isRefreshing ? ' is-spinning' : '')} aria-hidden="true" />
+            <RefreshCw size={16} strokeWidth={1.8} className={'hr-refresh-icon' + (isRefreshing ? ' is-spinning' : '')} aria-hidden="true" />
             <span>{isRefreshing ? 'Updating' : 'Refresh'}</span>
             <span className="hr-refresh-age">{compactAge}</span>
           </button>
@@ -1326,7 +1321,7 @@ export function V5Home({
             aria-label="Dismiss error"
             onClick={() => setErrorNotice(null)}
           >
-            <X size={13} strokeWidth={2} aria-hidden="true" />
+            <X size={13} strokeWidth={1.8} aria-hidden="true" />
           </button>
         </div>
       )}
@@ -1358,8 +1353,8 @@ export function V5Home({
       <div className="trail-plan" role="region" aria-label={set + ' focus'}>
         {renderPanel(0)}
         {renderPanel(1)}
-        <button type="button" className="trail-pass" data-inspiration={Boolean(inspiration) || undefined}
-          onClick={() => onStart(taskPrompt(scope, isoDate, {
+        <InspirationTicket key={JSON.stringify([scope, inspiration?.id, ideaTitle])} title={ideaTitle} detail={ideaDetail} inspiration={inspiration}
+          onStart={() => onStart(taskPrompt(scope, isoDate, {
             title: ideaTitle, source: 'A little inspiration',
             prefill: inspiration?.prompt ?? (ideaDetail + ' Suggest one concrete way to try this today.'),
           }), () => {
@@ -1369,39 +1364,13 @@ export function V5Home({
             }
             rememberInspiration(scope, isoDate, inspiration);
             void advanceInspiration(request, scope, isoDate, inspiration);
-          })}>
-          <span>
-            <small>A little inspiration{modalityLabel && ` · ${modalityLabel}`} <ArrowUpRight size={16} aria-hidden="true" /></small>
-            <strong>{ideaTitle}</strong><span>{ideaDetail}</span>
-            {inspiration && (
-              <>
-                <span className="trail-pass-reason">{inspiration.reason}</span>
-                <span className="trail-pass-fit">
-                  <span className="trail-fit-bars" role="img" aria-label={`${inspiration.fitLabel}, ${inspiration.fit} of 4`}>
-                    {[1, 2, 3, 4].map(bar => <i key={bar} data-filled={bar <= inspiration.fit || undefined} />)}
-                  </span>
-                  <span>{[inspiration.domain, inspiration.duration].filter(Boolean).join(' · ')}</span>
-                </span>
-              </>
-            )}
-          </span>
-          <PassArt />
-          {modalityLabel && <span className="trail-pass-stub" aria-hidden="true">{modalityLabel.toUpperCase()}</span>}
-        </button>
-        {nextRotation && <p className="trail-next-rotation">Next rotation · {nextRotation}</p>}
+          })} />
         {scope === 'personal' && (
-          <aside className="trail-quote-panel" aria-label="Today's line">
-            <h2>Today's line</h2>
-            <blockquote>
-              <p>“{quote.text}”</p>
-              <footer>{formatQuoteAttribution(quote)}</footer>
-            </blockquote>
-            {todayLine?.bridge && <p className="trail-quote-bridge"><strong>Why today:</strong> {todayLine.bridge}</p>}
-            <button type="button" className="trail-reflect" onClick={() => onStart(taskPrompt(scope, isoDate, {
+          <TodayLine key={quote.text} quote={quote} bridge={todayLine?.bridge}
+            onReflect={() => onStart(taskPrompt(scope, isoDate, {
               title: quote.text, source: "Today's line", displayMeta: formatQuoteAttribution(quote),
               prefill: todayLine?.prompt ?? 'Help me reflect on this line and find one way to apply it today.',
-            }))}>Reflect <ChevronRight size={16} aria-hidden="true" /></button>
-          </aside>
+            }))} />
         )}
         <div hidden={!expanded[scope][1]} id="plan-tools">{renderRail()}</div>
       </div>

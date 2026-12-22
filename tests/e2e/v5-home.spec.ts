@@ -148,7 +148,7 @@ test('Trail Pass expands lists, prefills drafts, checks and restores items, refr
   const booking = { id: 'cal:booking', source: 'Calendar', kind: 'event', title: 'Hotel stay', allDay: true, age: '22–23 Dec' };
   Object.assign(mockAside.homeSnapshot.personal, { overdue: [], needsMe: [], comingUp: [booking], routines: [], mailWatch: [], later: [] });
   await page.getByRole('button', { name: /^Refresh home/ }).click();
-  await expect(personal.getByRole('heading', { name: "Today's line" })).toBeVisible();
+  await expect(personal.getByRole('complementary', { name: "Today's line" })).toBeVisible();
   await expect(personal.locator('#plan-0').getByText('All clear')).toBeVisible();
   await expect(coming.getByRole('heading', { name: 'Coming up' })).toBeVisible();
   await expect(coming.getByRole('checkbox')).toHaveCount(1);

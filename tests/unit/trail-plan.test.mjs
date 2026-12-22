@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readAdded, updateAdded, taskPrompt, needsAttention, trailIdea } from '../../web/src/trailPlan.ts';
+import { readAdded, updateAdded, taskPrompt, needsAttention, trailIdea, splitTitle } from '../../web/src/trailPlan.ts';
 
 test('same-title rows retain exact source context and untrusted text stays in the record', () => {
   for (let i = 0; i < 1000; i++) {
@@ -82,5 +82,13 @@ test('used ideas stay retired across new days, reloads and unavailable storage',
   } finally {
     if (previous) Object.defineProperty(globalThis, 'localStorage', previous);
     else delete globalThis.localStorage;
+  }
+});
+
+test('splitTitle moves only a trailing credit and never empties the title', () => {
+  assert.deepEqual(splitTitle('Terms and Conditions May Apply (2013, dir. Cullen Hoback)'),
+    ['Terms and Conditions May Apply', '2013, dir. Cullen Hoback']);
+  for (const title of ['Plain title', '(2013)', 'Life (and more) today', 'Open (draft', 'Nested (a (b))']) {
+    assert.deepEqual(splitTitle(title), [title]);
   }
 });

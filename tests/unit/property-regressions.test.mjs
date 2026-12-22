@@ -1536,7 +1536,7 @@ test('V5Home renders all 4 Hero Rail states, toggles checkmarks with live progre
     assert.ok(host.textContent.includes('Check mail'))
     assert.equal(host.textContent.includes('Run due items'), false, 'zero-count Run due items should be hidden')
     assert.equal(host.textContent.includes('Evening for Jordan and Leo'), false, 'old Tonight compass card should be removed')
-    assert.ok(host.querySelector('.trail-quote-panel blockquote p')?.textContent, 'daily present-moment quote should show')
+    assert.ok(host.querySelector('.trail-quote blockquote')?.textContent, 'daily present-moment quote should show')
 
     // 2. Personal · Ordinary Day — check off + uncheck updates progress bar & persists via API
     const ordSnap = parseHomeSnapshot({
@@ -1598,8 +1598,8 @@ test('V5Home renders all 4 Hero Rail states, toggles checkmarks with live progre
     })))
     assert.equal(host.querySelector('.hr-home')?.getAttribute('data-hero-mode'), 'quiet')
     assert.ok(host.querySelector('.hr-refresh-btn')?.getAttribute('aria-label').includes('Open day'))
-    assert.equal(host.querySelectorAll('.trail-quote-panel').length, 1, 'quiet day should show one quote')
-    assert.equal(host.querySelector('#plan-tools .trail-quote-panel'), null, 'quote should stay outside Action items')
+    assert.equal(host.querySelectorAll('.trail-quote').length, 1, 'quiet day should show one quote')
+    assert.equal(host.querySelector('#plan-tools .trail-quote'), null, 'quote should stay outside Action items')
 
     // 4. Work · Normal Day — Next up meeting + actions + Slack + Waiting on team, no personal quote
     const workSnap = parseHomeSnapshot({
@@ -1629,7 +1629,7 @@ test('V5Home renders all 4 Hero Rail states, toggles checkmarks with live progre
     assert.ok(host.textContent.includes('Slack to-dos'))
     assert.ok(host.textContent.includes('Waiting on team'))
     assert.ok(host.textContent.includes('Check work mail'))
-    assert.equal(host.querySelector('.trail-quote-panel'), null, 'Work home must not show personal quote')
+    assert.equal(host.querySelector('.trail-quote'), null, 'Work home must not show personal quote')
   } finally {
     await act(() => root.unmount())
   }

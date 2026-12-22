@@ -3,12 +3,12 @@ import './trail.css';
 /** Decorative paper airplane and flight path. */
 export function PlaneArt() {
   return (
-    <svg className="trail-plane" focusable="false" aria-hidden="true" viewBox="0 0 390 130" preserveAspectRatio="none">
+    <svg className="trail-plane" focusable="false" aria-hidden="true" viewBox="214 2 176 110" preserveAspectRatio="xMaxYMid meet">
       <g fill="var(--trail-cloud)" opacity=".8">
         <path d="M220 98q4-15 19-12a22 22 0 0 1 43 0q14-3 19 12Z" />
         <path d="M319 36q2-9 13-8a17 17 0 0 1 33-2q12 0 13 10Z" />
       </g>
-      <path stroke="var(--trail-flight-path)" strokeWidth="1.6" fill="none" strokeDasharray="4 5" d="M195 122C356 146 354 69 293 95S260 148 306 63" />
+      <path stroke="var(--trail-flight-path)" strokeWidth="1.6" fill="none" strokeDasharray="4 5" d="M222 108C252 116 284 108 290 84" />
       <g transform="translate(255 16) rotate(-10 50 34)">
         <path fill="#4777da" d="M0 31L97 8L55 79L40 46Z" />
         <path fill="#1649a6" d="M40 46L35 70L97 8Z" />
