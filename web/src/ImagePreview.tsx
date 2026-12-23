@@ -36,6 +36,7 @@ export function ImagePreview({ src, title = 'Image', url, kind = 'image', onClos
   const y = useMotionValue(0);
   const scale = useMotionValue(MIN_ZOOM);
   const [zoom, setZoom] = useState(MIN_ZOOM * PERCENT_SCALE);
+  const [hasFailed, setFailed] = useState(false);
 
   useLayoutEffect(() => {
     const viewport = viewportRef.current;
@@ -89,7 +90,7 @@ export function ImagePreview({ src, title = 'Image', url, kind = 'image', onClos
           applyTransform(nextScale, current.x - bounds.left - bounds.width / 2 - (gesture.x - bounds.left - bounds.width / 2 - gesture.offsetX) * ratio, current.y - bounds.top - bounds.height / 2 - (gesture.y - bounds.top - bounds.height / 2 - gesture.offsetY) * ratio);
         }} onPointerUp={endGesture} onPointerCancel={endGesture} onLostPointerCapture={endGesture}
       >
-      <header {...stylex.props(styles.header)}><div {...stylex.props(styles.identity)}><h2 {...stylex.props(styles.title)}>{title}</h2>{url && <a href={url} target="_blank" rel="noopener noreferrer external" aria-label={OPEN_IN_BROWSER_LABEL} {...stylex.props(styles.url)}>{url}</a>}</div><IconButton label={`Close ${dialogTitle.toLowerCase()}`} onClick={onClose}><X size={22} strokeWidth={ICON_STROKE} /></IconButton></header>
+      <header {...stylex.props(styles.header)}><div {...stylex.props(styles.identity)}><h2 {...stylex.props(styles.title)}>{title}</h2>{url && <a href={url} target="_blank" rel="noopener noreferrer external" aria-label={OPEN_IN_BROWSER_LABEL} {...stylex.props(styles.url)}>{url}</a>}</div><IconButton label={`Close ${dialogTitle.toLowerCase()}`} isSurface onClick={onClose}><X size={22} strokeWidth={ICON_STROKE} /></IconButton></header>
       <div {...controlInput} role={isBrowser ? 'button' : 'region'} aria-label={isBrowser ? 'Control browser page' : 'Zoomable image'} aria-description={isBrowser ? 'Click to interact, drag or use the wheel to scroll the remote page. Use two fingers or the zoom buttons to zoom. Drag the title to close.' : 'Pinch to zoom, drag to move. Swipe down at 100% or from the title to close. Use plus and minus to zoom, arrow keys to move, or zero to reset.'} tabIndex={0} {...stylex.props(styles.viewport, isBrowser && styles.browserViewport)}
         onKeyDown={event => {
           if (isBrowser) { controlInput.onKeyDown(event); return; }
@@ -100,7 +101,8 @@ export function ImagePreview({ src, title = 'Image', url, kind = 'image', onClos
           else return;
           event.preventDefault(); event.stopPropagation();
         }}>
-        <motion.img ref={imageRef} src={src} alt={isBrowser ? `Current view of ${title}` : 'Expanded attachment'} draggable={false} {...stylex.props(styles.image)} style={{ x, y, scale }} onLoad={() => applyTransform(scale.get(), x.get(), y.get())} />
+        <motion.img ref={imageRef} src={src} alt={isBrowser ? `Current view of ${title}` : 'Expanded attachment'} draggable={false} {...stylex.props(styles.image)} style={{ x, y, scale }} onLoad={() => { setFailed(false); applyTransform(scale.get(), x.get(), y.get()); }} onError={() => { if (!isBrowser) setFailed(true); }} />
+        {hasFailed && <p role="alert" {...stylex.props(styles.failed)}>This image could not be displayed.</p>}
       </div>
       {isBrowser && <div {...stylex.props(styles.browserInput)}>{browserInput}</div>}
       <footer {...stylex.props(styles.controls)}><IconButton label="Zoom out" disabled={zoom === MIN_ZOOM * PERCENT_SCALE} onClick={() => zoomAt(scale.get() / ZOOM_STEP)}><Minus size={22} strokeWidth={ICON_STROKE} /></IconButton><button type="button" aria-label={`Reset zoom, ${zoom}%`} {...stylex.props(styles.reset)} onClick={() => applyTransform(MIN_ZOOM, 0, 0)}>{zoom}%</button><IconButton label="Zoom in" disabled={zoom === MAX_ZOOM * PERCENT_SCALE} onClick={() => zoomAt(scale.get() * ZOOM_STEP)}><Plus size={22} strokeWidth={ICON_STROKE} /></IconButton></footer>
@@ -169,6 +171,7 @@ const styles = stylex.create({
   browserViewport: { cursor: 'crosshair' },
   browserInput: { padding: '8px max(12px, env(safe-area-inset-right)) 0 max(12px, env(safe-area-inset-left))', flexShrink: 0 },
   image: { display: 'block', width: '100%', height: '100%', objectFit: 'contain', touchAction: 'none', pointerEvents: 'none', willChange: 'transform' },
+  failed: { position: 'absolute', inset: 0, display: 'grid', placeItems: 'center', margin: 0, padding: 24, backgroundColor: tokens.canvas, color: tokens.muted, fontSize: '0.875rem', textAlign: 'center' },
   controls: { display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 12, flexShrink: 0, padding: '8px 12px max(12px, env(safe-area-inset-bottom))' },
   reset: { minWidth: 64, minHeight: 44, borderWidth: 0, borderRadius: 22, backgroundColor: tokens.surface, color: tokens.text, fontSize: '0.8125rem', fontVariantNumeric: 'tabular-nums' },
 });

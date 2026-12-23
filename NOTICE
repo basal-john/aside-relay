@@ -23,6 +23,12 @@ web/vendor/remixicon.symbol.svg
   Original symbol paths and view boxes are unchanged.
   The full license is in web/vendor/remixicon.LICENSE.
 
+pdfjs-dist (installed from npm and built into web/dist)
+  PDF.js — Apache License 2.0
+  https://github.com/mozilla/pdf.js
+  Its bundled Foxit and Liberation fonts and image decoders keep their own
+  licenses, included in the npm package.
+
 Wanted Sans is proxied at runtime from jsDelivr and cached locally (SIL Open Font License).
 
 web/src/assets/fonts/D2Coding-Regular.woff2 and D2Coding-Bold.woff2
