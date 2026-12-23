@@ -20,7 +20,6 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 import config
-import home_proactive
 import home_snapshot
 import home_vetting
 
@@ -42,12 +41,6 @@ def main(argv: list[str] | None = None) -> int:
         help="Destination home-snapshot.json path to refresh immediately.",
     )
     parser.add_argument(
-        "--proactive-output",
-        type=lambda value: Path(value).expanduser(),
-        default=config.HOME_PROACTIVE_FILE,
-        help="Destination home-proactive.json path.",
-    )
-    parser.add_argument(
         "--no-snapshot",
         action="store_true",
         help="Skip refreshing home-snapshot.json after vetting.",
@@ -55,7 +48,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--force",
         action="store_true",
-        help="Force fresh Vertex AI vetting and proactive generation.",
+        help="Force fresh Vertex AI vetting.",
     )
     parser.add_argument(
         "--dry-run",
@@ -117,10 +110,7 @@ def main(argv: list[str] | None = None) -> int:
                 f"{prefix}: vetted {len(items)} items via {result.get('model')} "
                 f"(flagged={suppressed})"
             )
-    return 0 if home_proactive.run_offline_pass(
-        output=args.proactive_output, snapshot_path=args.snapshot_output,
-        force=args.force, dry_run=args.dry_run, model=args.model,
-    ) else 1
+    return 0
 
 
 if __name__ == "__main__":

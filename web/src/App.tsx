@@ -269,6 +269,7 @@ export function App() {
     media.addEventListener('change', update);
     return () => media.removeEventListener('change', update);
   }, [themeMode, appearance]);
+  const [homeOpens, setHomeOpens] = useState(0);
   const newChatRef = useRef<() => void>(() => undefined);
   useEffect(() => { newChatRef.current = newChat; });
   useEffect(() => {
@@ -284,7 +285,7 @@ export function App() {
     window.addEventListener('hashchange', openSharedPrompt);
     return () => window.removeEventListener('hashchange', openSharedPrompt);
   }, []);
-  function newChat() { chat.newChat(); setRunOptions(undefined); setProjectName(undefined); setStarter(undefined); setDraft(''); setRevision(value => value + 1); setDrawer(false); setMenuSession(undefined); changeAtBottom(true); }
+  function newChat() { chat.newChat(); setHomeOpens(count => count + 1); setRunOptions(undefined); setProjectName(undefined); setStarter(undefined); setDraft(''); setRevision(value => value + 1); setDrawer(false); setMenuSession(undefined); changeAtBottom(true); }
   async function clearChatMessages() {
     if (!chat.sessionId || isClearing) return;
     setClearing(true);
@@ -599,6 +600,7 @@ export function App() {
             }}
             onStart={(prompt, onStarted, inspiration) => { void composerRef.current?.startTask(prompt, onStarted, inspiration); }}
             onWorkAway={onWorkAway}
+            openKey={homeOpens}
             onChoose={card => setStarter({ ...card, id: Date.now() })}
           />
         </div> : <div {...stylex.props(styles.empty)}><div {...stylex.props(styles.emptyCopy)}><img className="saul-portrait" src={portraitUrl} alt="" width={448} height={448} /><h1 {...stylex.props(styles.emptyTitle)}>What can I help with?</h1><p {...stylex.props(styles.emptySubtitle)}>Tell me what you want me to get done.</p></div>{!chat.authError && <DesktopStarterCards sessions={chat.sessions} onChoose={card => setStarter({ ...card, id: Date.now() })} />}</div>}

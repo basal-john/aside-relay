@@ -9,6 +9,7 @@ import {
   liveAndReady,
   promptTitle,
   parseHomeSnapshot,
+  parseInspiration,
   mergeWorkCommitments,
   mergeNeedsYou,
   splitPersonalItems,
@@ -394,25 +395,25 @@ test('parseHomeSnapshot parses Personal V6 buckets (comingUp, routines, mailWatc
   assert.equal(nextChildDetail([]), 'School & Homework');
 });
 
-test('proactive snapshot cards require usable data and tolerate invalid optional fields', () => {
-  const inspiration = {
-    title: 'Read a page', detail: 'Pick a short essay', modality: 'read', domain: 'Ideas',
-    fit: 3, fitLabel: 'Good fit', reason: 'A short wait', prompt: 'Find an essay',
-    generatedAt: '2026-12-21T12:00:00Z', nextModality: 'watch', nextDomain: 'Nature',
+test('inspiration cards and the daily line require usable data and tolerate invalid optional fields', () => {
+  const card = {
+    title: 'Read a page', detail: 'Pick a short essay', modality: 'read', domain: 'Ideas', reason: 'A short wait',
+    prompt: 'Find an essay', generatedAt: '2026-12-21T12:00:00Z', creator: 'Test Author', link: 'https://example.com/a', source: 'example.com',
   };
+  assert.deepEqual(parseInspiration(card), card);
+  assert.deepEqual(parseInspiration({ ...card, id: 'card-1' }), { ...card, id: 'card-1' });
+  assert.deepEqual(parseInspiration({ ...card, id: 17, duration: 7 }), card);
+  for (const modality of ['watch', 'listen', 'understand', 'do']) assert.equal(parseInspiration({ ...card, modality }).modality, modality);
+  const { link: _link, source: _source, ...plain } = card;
+  assert.deepEqual(parseInspiration({ ...card, link: 'javascript:alert(1)' }), plain);
+  for (const bad of [{ modality: 'dance' }, { reason: ' ' }, { generatedAt: 'last night' }]) assert.equal(parseInspiration({ ...card, ...bad }), null);
+  assert.equal(parseInspiration(null), null);
+
   const todayLine = { text: 'Notice the light', author: 'Test Author', prompt: 'Find one example', bridge: 'A quiet day' };
   const parse = (fields) => parseHomeSnapshot({ version: 5, scope: 'personal', ...fields }).scopes.personal;
-  assert.deepEqual(parse({ inspiration }).inspiration, inspiration);
-  assert.deepEqual(parse({ inspiration: { ...inspiration, id: "card-1" } }).inspiration, { ...inspiration, id: "card-1" });
-  assert.deepEqual(parse({ inspiration: { ...inspiration, id: 17 } }).inspiration, inspiration);
   assert.deepEqual(parse({ todayLine }).todayLine, todayLine);
-  assert.deepEqual(parse({ inspiration: { ...inspiration, duration: 7, nextModality: 'listen' } }).inspiration,
-    Object.fromEntries(Object.entries(inspiration).filter(([key]) => key !== 'nextModality')));
-  assert.equal(parse({ inspiration: { ...inspiration, fit: 2.5 } }).inspiration, null);
-  assert.equal(parse({ inspiration: { ...inspiration, generatedAt: 'last night' } }).inspiration, null);
   assert.equal(parse({ todayLine: { ...todayLine, prompt: '' } }).todayLine, null);
   assert.deepEqual(parse({ todayLine: { ...todayLine, source: [], bridge: null } }).todayLine, { ...todayLine, bridge: '' });
-  assert.equal(parse({}).inspiration, null);
   assert.equal(parse({}).todayLine, null);
 });
 

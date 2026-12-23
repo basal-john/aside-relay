@@ -52,6 +52,7 @@ import devices
 import fonts
 import followups
 import home_proactive
+import inspiration_pool
 import home_snapshot
 import user_profile
 import uploads
@@ -388,6 +389,7 @@ async def _startup() -> None:
     if config.TURN_ALERTS:
         turn_watcher.start()
     _warm_task = asyncio.create_task(_warm_mcp())
+    inspiration_pool.kick()
     log.info("%s up on %s:%s (auth=%s)", config.APP_NAME,
              config.HOST, config.PORT, "on" if config.BEARER else "OFF")
 
@@ -418,6 +420,7 @@ async def _shutdown() -> None:
         with contextlib.suppress(asyncio.CancelledError):
             await _warm_task
         _warm_task = None
+    await inspiration_pool.close()
     await followup_queue.close()
     await turn_watcher.stop()
     await mcp.close()
@@ -751,7 +754,8 @@ def _runtime_ok() -> bool:
 
 @app.get("/api/health")
 async def health():
-    daemon, aside_app = await asyncio.gather(_daemon_health(), asyncio.to_thread(_aside_app_running))
+    daemon, aside_app, inspiration = await asyncio.gather(
+        _daemon_health(), asyncio.to_thread(_aside_app_running), asyncio.to_thread(inspiration_pool.health))
     return {
         "ok": True,
         "runtimeOk": _runtime_ok(),
@@ -765,6 +769,7 @@ async def health():
             "restarts": mcp.restarts,
             "lastOk": mcp.last_ok,
         },
+        "inspiration": inspiration,
         "runningSessions": runner.running_ids(),
     }
 

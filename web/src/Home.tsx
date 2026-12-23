@@ -1,7 +1,8 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { PlaneArt } from './TrailArt';
 import { InspirationTicket, TodayLine } from './TrailCards';
-import { needsAttention, readAdded, updateAdded, taskPrompt, trailIdea, rememberIdea, applyUsed, knowsUsed, shareUsed, availableInspiration, rememberInspiration, advanceInspiration, subscribeInspiration, type AddedTask, type PlanItem } from './trailPlan';
+import { useInspiration } from './useInspiration';
+import { needsAttention, readAdded, updateAdded, taskPrompt, trailIdea, inspirationPrompt, rememberIdea, applyUsed, knowsUsed, shareUsed, subscribeInspiration, type AddedTask, type PlanItem } from './trailPlan';
 import './trailDialog.css';
 import { ArrowUpRight, Check, ChevronDown, ChevronRight, RefreshCw, X } from 'lucide-react';
 import {
@@ -192,6 +193,8 @@ export type V5HomeProps = {
   openSession: (id: string) => void;
   onChoose: (card: StarterCard) => void;
   initialSnapshot?: HomeSnapshot;
+  /** Counts new chats. Each one is a fresh open with its own inspiration. */
+  openKey: number;
   /** Optional clock override for deterministic tests. */
   nowMs?: number;
   /** Called with each snapshot's Work away state (App opens Home on Personal while away). */
@@ -207,6 +210,7 @@ export function V5Home({
   openSession,
   onStart,
   onChoose,
+  openKey,
   initialSnapshot,
   nowMs: nowMsProp,
   onWorkAway,
@@ -638,19 +642,11 @@ export function V5Home({
     () => filterStaleResurrections(syncState, scope, rawScopeData),
     [rawScopeData, scope, syncState],
   );
-  const inspiration = useSyncExternalStore(subscribeInspiration,
-    () => availableInspiration(scope, isoDate, scopeData?.inspiration),
-    () => scopeData?.inspiration ?? null);
-  const nextIdea = () => trailIdea(scope, isoDate).join('\n');
+  const { card: inspiration, pending: awaitingCard, preparing } = useInspiration({ enabled: scope === 'personal', canFetch, request, openKey });
+  const nextIdea = () => trailIdea(isoDate).join('\n');
   const idea = useSyncExternalStore(subscribeInspiration, nextIdea, nextIdea);
   // On a fresh load only the server knows which cards were started, so never flash a used one first.
   const awaitingUsed = canFetch && !rawScopeData && failedScope !== scope && !knowsUsed(scope);
-  const head = rawScopeData?.inspiration;
-  useEffect(() => {
-    if (canFetch && head && !availableInspiration(scope, isoDate, head)) {
-      void advanceInspiration(request, scope, isoDate, head);
-    }
-  }, [canFetch, head, isoDate, request, scope]);
   const compactAge = formatCompactSweepAge(meta.generatedAtEpoch, effectiveNowMs);
   const updatedAge = formatSweepAge(meta.generatedAtEpoch, effectiveNowMs);
 
@@ -953,7 +949,7 @@ export function V5Home({
   const completed = (item: PlanItem) => checkedIds.has(item.id) || clearedLegIds.has(item.id);
   const totalTasks = items.length + added.length;
   const progress = totalTasks ? Math.round(100 * (items.filter(completed).length + added.filter(task => task.done).length) / totalTasks) : 0;
-  const [ideaTitle, ideaDetail] = inspiration ? [inspiration.title, inspiration.detail] : idea.split('\n');
+  const [ideaTitle, ideaDetail] = idea.split('\n');
   const dateLabel = new Date(isoDate + 'T12:00:00').toLocaleDateString('en-GB', {
     weekday: 'long', day: 'numeric', month: 'long',
   });
@@ -1363,18 +1359,22 @@ export function V5Home({
       <div className="trail-plan" role="region" aria-label={set + ' focus'}>
         {renderPanel(0)}
         {renderPanel(1)}
-        <InspirationTicket key={JSON.stringify([scope, inspiration?.id, ideaTitle])} title={ideaTitle} detail={ideaDetail} inspiration={inspiration} pending={awaitingUsed}
-          onStart={() => onStart(taskPrompt(scope, isoDate, {
-            title: ideaTitle, source: 'A little inspiration',
-            prefill: inspiration?.prompt ?? (ideaDetail + ' Suggest one concrete way to try this today.'),
-          }), () => {
-            if (!inspiration) {
-              rememberIdea(scope, ideaTitle);
-              return;
-            }
-            rememberInspiration(scope, isoDate, inspiration);
-            void advanceInspiration(request, scope, isoDate, inspiration);
-          }, { scope, title: ideaTitle, ...(inspiration?.id ? { id: inspiration.id } : {}) })} />
+        {scope === 'work' ? (
+          <InspirationTicket key={ideaTitle} title={ideaTitle} detail={ideaDetail} inspiration={null} pending={awaitingUsed}
+            onStart={() => onStart(taskPrompt(scope, isoDate, {
+              title: ideaTitle, source: 'A little inspiration',
+              prefill: ideaDetail + ' Suggest one concrete way to try this today.',
+            }), () => rememberIdea(scope, ideaTitle), { scope, title: ideaTitle })} />
+        ) : inspiration ? (
+          <InspirationTicket key={inspiration.id ?? inspiration.title} title={inspiration.title} detail={inspiration.detail}
+            inspiration={inspiration} pending={awaitingCard}
+            onStart={() => onStart(inspirationPrompt(inspiration), undefined,
+              { scope, title: inspiration.title, ...(inspiration.id ? { id: inspiration.id } : {}) })} />
+        ) : (
+          <InspirationTicket key="quiet" title={preparing ? 'Looking for something good' : 'Nothing new right now'}
+            detail={preparing ? 'New picks are on their way.' : 'I could not find a pick worth your time. I will keep trying.'}
+            inspiration={null} pending={awaitingCard} />
+        )}
         {scope === 'personal' && (
           <TodayLine key={quote.text} quote={quote} bridge={todayLine?.bridge}
             onReflect={() => onStart(taskPrompt(scope, isoDate, {

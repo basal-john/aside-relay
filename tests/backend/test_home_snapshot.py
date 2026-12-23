@@ -19,21 +19,6 @@ FIXED_NOW = dt.datetime(2026, 12, 15, 9, 30, 0, tzinfo=dt.timezone(dt.timedelta(
 
 
 class HomeSnapshotTests(support.IsolatedBackendTest):
-    async def test_advance_requires_auth_scope_and_bounded_card_identity(self):
-        url = "/api/home-snapshot/inspiration/advance"
-        with patch("home_proactive.advance_inspiration") as advance:
-            async with support.api_client() as client:
-                for body in ({}, {"id": ""}, {"title": " "}, {"id": "x" * 65}, {"title": "x" * 91}, {"id": 1}):
-                    response = await client.post(url, params={"scope": "personal"}, json=body)
-                    self.assertEqual(response.status_code, 400)
-                for params in ({}, {"scope": "invalid"}):
-                    response = await client.post(url, params=params, json={"id": "fixture"})
-                    self.assertIn(response.status_code, (400, 422))
-                del client.headers["Authorization"]
-                response = await client.post(url, params={"scope": "work"}, json={"id": "fixture"})
-                self.assertIn(response.status_code, (401, 403))
-            advance.assert_not_called()
-
     def setUp(self):
         super().setUp()
         self.snapshot_file = self.root / "state" / "home-snapshot.json"

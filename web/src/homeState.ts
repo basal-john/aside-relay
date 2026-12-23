@@ -178,7 +178,6 @@ export type HomeScopeData = {
   briefingLine?: string;
   activeProject?: HomeActiveProject | null;
   compass?: HomeCompass | null;
-  inspiration?: HomeInspiration | null;
   /** Titles of every card already started, on any device. Absent when the server could not read them. */
   usedInspirations?: string[];
   todayLine?: HomeTodayLine | null;
@@ -187,7 +186,7 @@ export type HomeScopeData = {
   oneOnOne?: string;
 };
 
-export type HomeInspirationModality = 'read' | 'watch' | 'do';
+export type HomeInspirationModality = 'read' | 'watch' | 'listen' | 'understand' | 'do';
 
 export type HomeInspiration = {
   id?: string;
@@ -196,13 +195,14 @@ export type HomeInspiration = {
   modality: HomeInspirationModality;
   domain: string;
   duration?: string;
-  fit: number;
-  fitLabel: string;
   reason: string;
   prompt: string;
   generatedAt: string;
-  nextModality?: HomeInspirationModality;
-  nextDomain?: string;
+  /** Author, channel or show of a named work. */
+  creator?: string;
+  /** Checked address of a named work, and the site it opens. */
+  link?: string;
+  source?: string;
 };
 
 export type HomeTodayLine = {
@@ -432,7 +432,7 @@ function parseTodoItem(raw: unknown, index: number): HomeTodoItem | undefined {
 }
 
 function parseModality(raw: unknown): HomeInspirationModality | undefined {
-  if (raw === 'read' || raw === 'watch' || raw === 'do') return raw;
+  if (raw === 'read' || raw === 'watch' || raw === 'listen' || raw === 'understand' || raw === 'do') return raw;
 }
 
 export function parseInspiration(raw: unknown): HomeInspiration | null {
@@ -443,22 +443,20 @@ export function parseInspiration(raw: unknown): HomeInspiration | null {
   const modality = parseModality(row.modality);
   const domain = asString(row.domain).trim();
   const duration = asString(row.duration).trim();
-  const { fit } = row;
-  const fitLabel = asString(row.fitLabel).trim();
   const reason = asString(row.reason).trim();
   const prompt = asString(row.prompt).trim();
   const generatedAt = asString(row.generatedAt).trim();
-  if (!title || !detail || !modality || !domain || !fitLabel || !reason || !prompt
-    || typeof fit !== 'number' || !Number.isInteger(fit) || fit < 1 || fit > 4
+  if (!title || !detail || !modality || !domain || !reason || !prompt
     || !/^\d{4}-\d{2}-\d{2}T/.test(generatedAt) || !Number.isFinite(Date.parse(generatedAt))) return null;
-  const nextModality = parseModality(row.nextModality);
-  const nextDomain = asString(row.nextDomain).trim();
+  const creator = asString(row.creator).trim();
+  const source = asString(row.source).trim();
+  const link = asString(row.link).trim();
   return {
     ...(typeof row.id === 'string' && row.id.trim() ? { id: row.id.trim() } : {}),
-    title, detail, modality, domain, fit, fitLabel, reason, prompt, generatedAt,
+    title, detail, modality, domain, reason, prompt, generatedAt,
     ...(duration ? { duration } : {}),
-    ...(nextModality ? { nextModality } : {}),
-    ...(nextDomain ? { nextDomain } : {}),
+    ...(creator ? { creator } : {}),
+    ...(link.startsWith('https://') ? { link, ...(source ? { source } : {}) } : {}),
   };
 }
 
@@ -716,7 +714,6 @@ function parseScopeData(raw: unknown): HomeScopeData | undefined {
     ...(briefingLine ? { briefingLine } : {}),
     activeProject,
     ...(compass ? { compass } : {}),
-    inspiration: parseInspiration(data.inspiration),
     ...(usedInspirations ? { usedInspirations } : {}),
     todayLine: parseTodayLine(data.todayLine),
     todo,
@@ -725,7 +722,7 @@ function parseScopeData(raw: unknown): HomeScopeData | undefined {
   };
 }
 
-function parseStringList(raw: unknown): string[] | undefined {
+export function parseStringList(raw: unknown): string[] | undefined {
   if (!Array.isArray(raw)) return undefined;
   const out: string[] = [];
   for (const entry of raw) {

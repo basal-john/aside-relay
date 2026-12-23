@@ -651,12 +651,10 @@ class HomeVettingTests(support.IsolatedBackendTest):
             "items": {"fu-1": {"decision": "handled"}},
         })
         save_mock = AsyncMock(return_value={"ok": True})
-        proactive_mock = MagicMock(return_value=True)
         out = io.StringIO()
         with (
             patch.object(home_vetting, "vet_home_snapshot", vet_mock),
             patch.object(home_snapshot, "collect_and_save", save_mock),
-            patch.object(vet_cli.home_proactive, "run_offline_pass", proactive_mock),
             redirect_stdout(out),
         ):
             rc = vet_cli.main([
@@ -668,10 +666,6 @@ class HomeVettingTests(support.IsolatedBackendTest):
         self.assertEqual(rc, 0)
         vet_mock.assert_awaited_once()
         save_mock.assert_awaited_once_with(self.snapshot_file)
-        proactive_mock.assert_called_once_with(
-            output=config.HOME_PROACTIVE_FILE, snapshot_path=self.snapshot_file,
-            force=True, dry_run=False, model=None,
-        )
         self.assertIn("vetted 1 items", out.getvalue())
 
     def test_vet_cli_exits_nonzero_on_error_without_refreshing_snapshot(self):

@@ -43,7 +43,6 @@ if str(ROOT) not in sys.path:
 import config
 from home_time import local_now as _local_now
 import home_freshness
-import home_proactive
 import home_snapshot
 import home_vetting
 import user_profile
@@ -1821,12 +1820,6 @@ def main(argv: list[str] | None = None) -> int:
         help="Destination home-vetting.json path for Vertex AI vetting.",
     )
     parser.add_argument(
-        "--proactive-output",
-        type=lambda value: Path(value).expanduser(),
-        default=config.HOME_PROACTIVE_FILE,
-        help="Destination home-proactive.json path.",
-    )
-    parser.add_argument(
         "--no-snapshot",
         action="store_true",
         help="Skip refreshing home-snapshot.json after writing the Slack cache.",
@@ -1834,17 +1827,17 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--no-vet",
         action="store_true",
-        help="Skip Vertex AI vetting and proactive generation.",
+        help="Skip Vertex AI vetting.",
     )
     parser.add_argument(
         "--force-vet",
         action="store_true",
-        help="Force fresh Vertex AI vetting and proactive generation.",
+        help="Force fresh Vertex AI vetting.",
     )
     parser.add_argument(
         "--skip-slack",
         action="store_true",
-        help="Skip the Ego Lite Slack scan and run vetting, snapshot refresh, and proactive generation.",
+        help="Skip the Ego Lite Slack scan and run vetting and snapshot refresh.",
     )
     parser.add_argument(
         "--force",
@@ -1941,7 +1934,7 @@ def main(argv: list[str] | None = None) -> int:
     # 6. Hash-gated Vertex AI vetting pass (Work + Personal) BEFORE snapshot refresh
     vet_result: dict[str, Any] | None = None
     if args.no_vet:
-        print("SKIP: home vetting and proactive generation (--no-vet)", file=sys.stderr)
+        print("SKIP: home vetting (--no-vet)", file=sys.stderr)
     else:
         try:
             vet_result = _run_vetting_pass(
@@ -1971,13 +1964,6 @@ def main(argv: list[str] | None = None) -> int:
             )
         except Exception as exc:
             print(f"ERROR: home snapshot refresh failed: {type(exc).__name__}", file=sys.stderr)
-            return 1
-
-    if not args.no_vet:
-        proactive_ok = home_proactive.run_offline_pass(
-            output=args.proactive_output, snapshot_path=args.snapshot_output, force=args.force_vet,
-        )
-        if not proactive_ok and args.skip_slack:
             return 1
 
     if not args.stdout:

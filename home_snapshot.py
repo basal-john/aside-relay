@@ -53,6 +53,7 @@ import compass
 import work_away
 import home_freshness
 import home_proactive
+import inspiration_pool
 import home_vetting
 import user_profile
 
@@ -6626,21 +6627,18 @@ def format_response(
         if not isinstance(personal, dict):
             personal = _empty_snapshot(now_dt)["scopes"]["personal"]
         scopes = {**scopes, "personal": {**personal, "compass": compass.compass_for_personal(personal, now_dt)}}
-    proactive = home_proactive.read_proactive_sync(now_dt=local_now)
-    for name in VALID_SCOPES if scope is None else (scope,):
-        if name in proactive:
-            baseline = scopes.get(name)
-            if not isinstance(baseline, dict):
-                baseline = _empty_snapshot(now_dt)["scopes"][name]
-            fields = proactive[name]
-            used = fields.get("usedInspirations")
-            if name == "work" and redact_work:
-                # Generated cards carry an id and can name work topics. The built-in ones are public.
-                fields = {"inspiration": None}
-                used = [row for row in used if "id" not in row] if used is not None else None
-            if used is not None:
-                fields = {**fields, "usedInspirations": [row["title"] for row in used]}
-            scopes = {**scopes, name: {**baseline, **fields}}
+    try:
+        started = home_proactive.read_used()
+    except (OSError, ValueError):
+        started = {}  # Unknown, not empty: the client then keeps the last list it saw.
+    for name, used in started.items():
+        if scope not in (None, name):
+            continue
+        if name == "work" and redact_work:
+            # Cards with an id were generated and can name work topics. The built-in ones are public.
+            used = [row for row in used if "id" not in row]
+        baseline = scopes.get(name) if isinstance(scopes.get(name), dict) else _empty_snapshot(now_dt)["scopes"][name]
+        scopes = {**scopes, name: {**baseline, "usedInspirations": [row["title"] for row in used]}}
     if scope in VALID_SCOPES:
         empty = _empty_snapshot(now_dt)["scopes"][scope]
         scoped = scopes.get(scope) if isinstance(scopes.get(scope), dict) else empty
@@ -7218,39 +7216,20 @@ def attach(
         normalized = _validate_scope(scope)
         return await store.get(normalized)
 
-    refill_tasks: set[asyncio.Task] = set()
-
-    async def run_refill(scope, now, path):
-        try:
-            await home_proactive.refill_inspiration(scope, now, path)
-        except Exception as exc:
-            log.warning("Home inspiration refill failed (%s)", type(exc).__name__)
-
-    @router.post("/api/home-snapshot/inspiration/advance", dependencies=[Depends(auth_dependency)])
-    async def api_advance_inspiration(request: Request, response: Response, scope: str = Query(...)):
+    @router.post("/api/home-snapshot/inspiration/open", dependencies=[Depends(auth_dependency)])
+    async def api_open_inspiration(request: Request, response: Response):
+        """The Personal card for one Home open. Repeating an open repeats its card."""
         response.headers["Cache-Control"] = "private, no-store"
-        normalized = _validate_scope(scope)
-        body = await _parse_json_body(request)
-        limits = {"id": 64, "title": 90}
-        if not normalized or not body or any(
-            key not in limits or not isinstance(value, str) or not value.strip() or len(value) > limits[key]
-            for key, value in body.items()
-        ):
-            raise HTTPException(status_code=400, detail="A scope and valid card id or title are required")
-        now = _local_now()
-        path = config.HOME_PROACTIVE_FILE.expanduser()
-        result = await asyncio.to_thread(home_proactive.advance_inspiration, normalized, now_dt=now,
-                                         output=path, card_id=body.get("id"), title=body.get("title"))
-        snapshot = await store.get(normalized)
-        if result["remaining"] == 0:
-            try:
-                if await asyncio.to_thread(home_proactive.reserve_refill, normalized, now, path):
-                    task = asyncio.create_task(run_refill(normalized, now, path))
-                    refill_tasks.add(task)
-                    task.add_done_callback(refill_tasks.discard)
-            except OSError as exc:
-                log.warning("Home inspiration refill reservation failed (%s)", type(exc).__name__)
-        return snapshot
+        open_id = (await _parse_json_body(request)).get("open")
+        if not isinstance(open_id, str) or not re.fullmatch(r"[\w-]{8,64}", open_id):
+            raise HTTPException(status_code=400, detail="A valid open id is required")
+        try:
+            result = await asyncio.to_thread(inspiration_pool.open_card, open_id)
+        except OSError as exc:
+            log.error("Inspiration pool could not be saved (%s)", type(exc).__name__)
+            raise HTTPException(status_code=503, detail="Inspiration is unavailable") from exc
+        return {"inspiration": result["card"], "usedInspirations": result["used"],
+                "preparing": inspiration_pool.kick(result["fresh"])}
 
     @router.post("/api/home-snapshot/inspiration/used", dependencies=[Depends(auth_dependency)])
     async def api_used_inspirations(request: Request, response: Response, scope: str = Query(...)):

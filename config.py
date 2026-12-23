@@ -111,6 +111,10 @@ VET_FALLBACK_MODEL = _env("ASIDE_RELAY_VET_FALLBACK_MODEL") or _env("ASIDE_RELAY
 VET_TOKEN_BIN = str(Path(_env("ASIDE_RELAY_VERTEX_TOKEN_BIN", str(HOME / ".local/bin/vertex-token"))).expanduser())
 VET_TTL_SEC = max(60.0, float(_env("ASIDE_RELAY_VET_TTL", "21600")))
 VET_TIMEOUT_SEC = max(10.0, float(_env("ASIDE_RELAY_VET_TIMEOUT", "90")))
+# In a comparison on 23 Dec 2026 the lighter model wrote better cards, faster, at half the price.
+INSPIRATION_MODEL = _env("ASIDE_RELAY_INSPIRATION_MODEL") or VET_FALLBACK_MODEL or VET_MODEL
+# Safety ceiling for inspiration cards. A batch needs 4 calls and makes about 5 cards.
+INSPIRATION_DAILY_CALLS = max(0, int(_env("ASIDE_RELAY_INSPIRATION_DAILY_CALLS", "120")))
 SLACK_SWEEP_CACHE_FILE = Path(_env(
     "ASIDE_RELAY_SLACK_SWEEP_FILE", str(HOME / ".local/state/aside-relay/slack-sweep-cache.json")
 )).expanduser()

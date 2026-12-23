@@ -1,6 +1,5 @@
 """A started inspiration card stays used, whatever happens to the page that started it."""
 import asyncio
-import datetime as dt
 import json
 import multiprocessing
 from types import SimpleNamespace
@@ -188,28 +187,9 @@ class InspirationUsedTests(support.IsolatedBackendTest):
             del client.headers["Authorization"]
             self.assertIn((await client.post(url, params={"scope": "work"}, json={"titles": ["A"]})).status_code, (401, 403))
 
-    async def test_generated_card_is_skipped_at_once_and_advanced_when_started(self):
-        now = dt.datetime.now().astimezone()
-        cards = [home_proactive._inspiration({
-            "title": title, "detail": "Detail", "modality": "read", "domain": "Ideas", "fit": 3, "fitLabel": "Good fit",
-            "reason": "Reason", "prompt": "Prompt"}, now.isoformat()) for title in ("First essay", "Second essay")]
-        self.output.parent.mkdir(parents=True)
-        self.output.write_text(json.dumps({"version": 1, "scopes": {scope: {"queue": cards} for scope in home_proactive.SCOPES}}))
-
-        def head(scope="personal"):
-            return home_proactive.read_proactive_sync(now_dt=now)[scope]["inspiration"]["title"]
-
-        first = {"scope": "personal", "title": cards[0]["title"], "id": cards[0]["id"]}
-        claim = home_proactive.claim_card(first)
-        self.assertEqual(head(), "Second essay")
-        home_proactive.release_card(first, claim)
-        self.assertEqual(head(), "First essay")
-        self.assertNotIn("consumed", json.loads(self.output.read_text())["scopes"]["personal"])
+    async def test_generated_work_cards_stay_hidden_while_work_is_away(self):
+        first = {"scope": "work", "title": "First essay", "id": "generated-card"}
         await self.run_card(first)
-        self.assertEqual((head(), head("work")), ("Second essay", "First essay"))
-        self.assertEqual(json.loads(self.output.read_text())["scopes"]["personal"]["consumed"][0]["id"], cards[0]["id"])
-
-        await self.run_card({**first, "scope": "work"})
         await self.run_card({"scope": "work", "title": "Try a double tap"})
         self.assertEqual(await self.used("work"), ["First essay", "Try a double tap"])
         with patch.object(work_away, "work_away", return_value={"state": "away"}):

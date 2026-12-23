@@ -1,6 +1,6 @@
 import type { HomeInspiration, HomeLaterItem, HomeScope, HomeTodoItem, WorkNeedsYouItem } from './homeState.ts';
 import type { InspirationRef } from './types.ts';
-import { isPromoted, parseHomeSnapshot, parseInspiration } from './homeState.ts';
+import { isPromoted } from './homeState.ts';
 
 export type PlanItem = HomeTodoItem | WorkNeedsYouItem | HomeLaterItem;
 export type AddedTask = { id: string; title: string; done: boolean };
@@ -41,36 +41,32 @@ export function taskPrompt(scope: HomeScope, date: string, item: { id?: string; 
   ].join('\n');
 }
 
-/** Rotate small, actionable ideas without a network request or a background model run. */
-export function trailIdea(scope: HomeScope, date: string) {
-  const ideas = scope === 'personal' ? [
-    ['Take the scenic route', 'Turn a familiar walk into a 20-minute detour.'],
-    ['Make a photo walk', 'Look for one colour on your next walk.'],
-    ['Revisit a favourite', 'Pick a song you loved ten years ago.'],
-    ['Change the view', 'Find a quiet spot for a screen-free coffee.'],
-  ] : [
+/** What starting a card says in the chat. The bridge recognises the last line and never learns from it. */
+export function inspirationPrompt({ prompt, title, creator, link }: HomeInspiration) {
+  return [
+    prompt,
+    ...(link ? [`${title}${creator ? ' by ' + creator : ''}: ${link}`] : []),
+    '(From my inspiration card. Just talk it through with me. Ask before you send, buy, book or change anything.)',
+  ].join('\n\n');
+}
+
+/** Rotate small, actionable Work ideas without a network request or a background model run. */
+export function trailIdea(date: string) {
+  const ideas = [
     ['Try a double tap', 'What happens if someone taps Pay twice?'],
     ['Start with the edge', 'Try the smallest screen and the longest name.'],
     ['Test the interruption', 'Pause midway. What survives a restart?'],
     ['Question a default', 'Try the first run with notifications off.'],
   ];
-  const used = usedKeys(scope);
+  const used = usedKeys('work');
   const day = Math.floor(Date.parse(date + 'T00:00:00Z') / 86400000) || 0;
   for (let i = 0; i < ideas.length; i++) {
     const idea = ideas[Math.abs(day + i) % ideas.length];
     if (!used.has(titleKey(idea[0]))) return idea;
   }
 
-  const subjects = scope === 'personal'
-    ? ['your street', 'the kitchen', 'a local park', 'a favourite café', 'the market', 'your window', 'a bookshop']
-    : ['checkout', 'search', 'sign-in', 'the basket', 'returns', 'wish lists', 'order tracking'];
-  const challenges = scope === 'personal' ? [
-    ['Sounds of', 'Close your eyes and pick out three sounds.'],
-    ['Colours of', 'Build a palette from three things you spot.'],
-    ['A postcard from', 'Describe the scene to a friend in two lines.'],
-    ['Light in', 'Catch an interesting shadow in one photo.'],
-    ['A story about', 'Turn one tiny detail into a six-word story.'],
-  ] : [
+  const subjects = ['checkout', 'search', 'sign-in', 'the basket', 'returns', 'wish lists', 'order tracking'];
+  const challenges = [
     ['Offline in', 'Drop the connection mid-step. Can you recover?'],
     ['Zoom into', 'Double the text size. Is every action reachable?'],
     ['Race through', 'Try the same action from two open tabs.'],
@@ -84,20 +80,14 @@ export function trailIdea(scope: HomeScope, date: string) {
     if (!used.has(titleKey(title))) return [title, detail];
   }
 
-  const prompts = scope === 'personal' ? [
-    'Pick one photo from then and write its backstory.',
-    'Recreate a meal you enjoyed that day.',
-    'Find a song that brings that day back.',
-    'Recall a place you visited and plan a new route there.',
-  ] : [
+  const prompts = [
     'Pick one change from then and find an untested path.',
     'Revisit a decision and check its assumptions.',
     'Look for a manual check you could automate.',
     'Find a bug from then and propose a regression test.',
   ];
   for (let days = 1; ; days++) {
-    const ago = days === 1 ? 'yesterday' : days + ' days ago';
-    const title = (scope === 'personal' ? 'A memory from ' : 'A change from ') + ago;
+    const title = 'A change from ' + (days === 1 ? 'yesterday' : days + ' days ago');
     if (!used.has(titleKey(title))) return [title, prompts[(days - 1) % prompts.length]];
   }
 }
@@ -126,6 +116,8 @@ function usedIdeas(scope: HomeScope) {
 }
 
 const serverUsed = new Map<HomeScope, string[]>();
+/** Cards this page is starting. The server has not listed them yet. */
+const assumed = new Map<HomeScope, string[]>();
 
 /** Compare titles the way the bridge does, ignoring case, spacing and punctuation. */
 function titleKey(title: string) {
@@ -141,6 +133,7 @@ function usedKeys(scope: HomeScope) {
 /** Replace the server's list. It decides whether a start this page never saw settle was real. */
 export function applyUsed(scope: HomeScope, titles: string[]) {
   serverUsed.set(scope, titles);
+  assumed.delete(scope);
   try { localStorage.setItem('relay.used.' + scope, JSON.stringify(titles)); }
   catch { /* The in-memory list lasts for this page. */ }
   inspirationChanges.dispatchEvent(new Event('change'));
@@ -148,7 +141,19 @@ export function applyUsed(scope: HomeScope, titles: string[]) {
 
 /** Hide a card as its start is sent. The next server list keeps it hidden or offers it again. */
 export function assumeUsed({ scope, title }: InspirationRef) {
+  const starting = [...assumed.get(scope) ?? [], title];
   applyUsed(scope, [...serverUsed.get(scope) ?? readTitles('relay.used.' + scope), title]);
+  assumed.set(scope, starting);
+}
+
+/** Whether to hide a card: started on any device, or being started on this one. */
+export function isUsed(scope: HomeScope, title: string) {
+  return usedKeys(scope).has(titleKey(title));
+}
+
+/** Whether the start is settled. A start still in flight can fail and give its card back. */
+export function startedAnywhere(scope: HomeScope, title: string) {
+  return isUsed(scope, title) && !(assumed.get(scope) ?? []).some(name => titleKey(name) === titleKey(title));
 }
 
 /** Whether the server's list has arrived since this page loaded. */
@@ -186,9 +191,6 @@ export function rememberIdea(scope: HomeScope, title: string) {
   catch { return; }
 }
 
-const sessionCards = new Map<HomeScope, { date: string; keys: Set<string> }>();
-const advancedCards = new Map<HomeScope, { date: string; card: HomeInspiration | null }>();
-
 /** Subscribe across Home remounts and across tabs while a chat is opening. */
 export function subscribeInspiration(listener: () => void) {
   inspirationChanges.addEventListener('change', listener);
@@ -197,86 +199,4 @@ export function subscribeInspiration(listener: () => void) {
     inspirationChanges.removeEventListener('change', listener);
     window.removeEventListener('storage', listener);
   };
-}
-
-function cardKeys(card: HomeInspiration) {
-  const title = 'title:' + titleKey(card.title);
-  return card.id ? ['id:' + card.id, title] : [title];
-}
-
-function consumedKeys(scope: HomeScope, date: string) {
-  const session = sessionCards.get(scope);
-  const keys = new Set(session?.date === date ? session.keys : []);
-  try {
-    const saved = JSON.parse(localStorage.getItem('relay.inspiration.' + scope) ?? 'null');
-    if (saved?.date === date && Array.isArray(saved.keys)) {
-      for (const key of saved.keys) if (typeof key === 'string') keys.add(key);
-    }
-  } catch { /* The in-memory record survives navigation when storage is unavailable. */ }
-  return keys;
-}
-
-/** Hide an accepted ticket immediately, even if posting its receipt fails. */
-export function rememberInspiration(scope: HomeScope, date: string, card: HomeInspiration) {
-  const keys = consumedKeys(scope, date);
-  for (const key of cardKeys(card)) keys.add(key);
-  sessionCards.set(scope, { date, keys });
-  try { localStorage.setItem('relay.inspiration.' + scope, JSON.stringify({ date, keys: [...keys] })); }
-  catch { /* Use the in-memory record. */ }
-  inspirationChanges.dispatchEvent(new Event('change'));
-}
-
-/** Keep the acknowledged head available when navigation races an earlier snapshot. */
-export function commitInspiration(scope: HomeScope, date: string, card: HomeInspiration | null) {
-  advancedCards.set(scope, { date, card });
-  try { sessionStorage.setItem('relay.inspiration.next.' + scope, JSON.stringify({ date, card })); }
-  catch { /* The next card remains available in memory. */ }
-  inspirationChanges.dispatchEvent(new Event('change'));
-}
-
-export function availableInspiration(scope: HomeScope, date: string, head?: HomeInspiration | null) {
-  if (!head) return null;
-  const used = consumedKeys(scope, date);
-  for (const key of usedKeys(scope)) used.add('title:' + key);
-  if (!cardKeys(head).some(key => used.has(key))) return head;
-  let next = advancedCards.get(scope);
-  if (!next) {
-    try {
-      const saved = JSON.parse(sessionStorage.getItem('relay.inspiration.next.' + scope) ?? 'null');
-      if (saved?.date === date) {
-        next = { date, card: parseInspiration(saved.card) };
-        advancedCards.set(scope, next);
-      }
-    } catch { /* Use the fallback idea if the saved receipt is unavailable. */ }
-  }
-  if (next?.date === date && next.card && !cardKeys(next.card).some(key => used.has(key))) return next.card;
-  return null;
-}
-
-const advancesInFlight = new Set<string>();
-
-/** Send an accepted ticket once per in-flight request, including across Home remounts. */
-export async function advanceInspiration(
-  request: (path: string, init?: RequestInit) => Promise<Response>,
-  scope: HomeScope,
-  date: string,
-  card: HomeInspiration,
-) {
-  const key = JSON.stringify([scope, date, cardKeys(card)[0]]);
-  if (advancesInFlight.has(key)) return;
-  advancesInFlight.add(key);
-  try {
-    const response = await request(`/api/home-snapshot/inspiration/advance?scope=${scope}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ id: card.id, title: card.title }),
-    });
-    if (!response.ok) return;
-    const updated = parseHomeSnapshot(await response.json())?.scopes[scope];
-    if (updated) commitInspiration(scope, date, updated.inspiration ?? null);
-  } catch {
-    // Home retries when it receives a snapshot still showing the consumed ticket.
-  } finally {
-    advancesInFlight.delete(key);
-  }
 }

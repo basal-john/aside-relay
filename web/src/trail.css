@@ -403,6 +403,9 @@
   }
 
   .trail-pass .trail-pass-start {
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
     align-items: center;
     gap: 2px;
     padding: 10px 4px;
@@ -448,6 +451,17 @@
 
   .trail-details .trail-pass-facts {
     font-size: 12px;
+  }
+
+  .trail-details .trail-pass-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    min-height: 44px;
+    margin: -7px 14px 2px;
+    color: inherit;
+    font-weight: 650;
+    text-underline-offset: 3px;
   }
 
   .trail-quote {

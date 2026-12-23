@@ -66,8 +66,15 @@ export class MockAside {
   loseRuns = false;
   /** Cards the server recorded as used. It claims a card when a run arrives and frees it if the start fails. */
   usedInspirations: Record<'work' | 'personal', string[]> = { work: [], personal: [] };
-  /** Generated cards. The server offers the first unused one. */
-  inspirationDeck?: Record<string, unknown>[];
+  /** The ready pool. Each new open gets the next unshown card. */
+  inspirationDeck: Record<string, unknown>[] = ['read', 'watch', 'listen', 'understand'].map((modality, index) => ({
+    id: 'card-' + modality, title: `A synthetic idea to ${modality}`, detail: 'One surprising thing.', modality, domain: 'History',
+    reason: 'It fits a quiet evening.', prompt: `Ask me what I would guess about idea ${index + 1}.`, generatedAt: '2026-12-21T09:00:00Z',
+    ...(modality === 'understand' ? {} : { creator: 'Test Author', link: 'https://example.com/' + modality, source: 'example.com', duration: '20 min' }),
+  }));
+  inspirationPreparing = false;
+  private inspirationOpens = new Map<string, string>();
+  private inspirationShown = new Set<string>();
   workspace: Record<string, unknown> = { status: 'idle', summary: 'Two files changed.', agents: [], todos: [], outputs: [] };
   preferences: Record<string, unknown> = { followUpBehavior: 'queue', sidebarRecentChatLimit: 3, defaultProjectId: null };
   tabs = [{ targetId: BROWSER_TAB_ID, title: BROWSER_TAB_TITLE, url: BROWSER_TAB_URL, active: true, loaded: true, lastAccessed: Date.now() }];
@@ -381,6 +388,16 @@ export class MockAside {
     }
   }
 
+  private openInspiration(open: string) {
+    const ready = this.inspirationDeck.filter(card => !this.usedInspirations.personal.includes(String(card.title)));
+    const known = ready.find(card => card.title === this.inspirationOpens.get(open));
+    const card = known ?? ready.find(row => !this.inspirationShown.has(String(row.title))) ?? ready.at(-1);
+    if (!card) return null;
+    this.inspirationOpens.set(open, String(card.title));
+    this.inspirationShown.add(String(card.title));
+    return card;
+  }
+
   private claimInspiration(payload: Record<string, unknown>) {
     const card = payload.inspiration as { scope: 'work' | 'personal'; title: string } | undefined;
     if (card && !this.usedInspirations[card.scope].includes(card.title)) this.usedInspirations[card.scope].push(card.title);
@@ -391,7 +408,10 @@ export class MockAside {
     if (this.failNextSend) {
       this.failNextSend = false;
       const card = payload.inspiration as { scope: 'work' | 'personal'; title: string } | undefined;
-      if (card) this.usedInspirations[card.scope] = this.usedInspirations[card.scope].filter(title => title !== card.title);
+      if (card) {
+        this.usedInspirations[card.scope] = this.usedInspirations[card.scope].filter(title => title !== card.title);
+        this.inspirationShown.delete(card.title);
+      }
       this.socket?.send(JSON.stringify({ op: 'error', requestId, message: 'Synthetic delivery failure.' }));
       return;
     }
@@ -468,6 +488,10 @@ export class MockAside {
     if (method === 'GET' && url.pathname === '/api/models') return json(route, { items: [{ id: 'claude-opus-5-6', name: 'Claude Opus 5.6', provider: 'claude-code', thinkingLevels: ['low', 'high'], supportsFastMode: false }, { id: 'gpt-6.1-sol', name: 'GPT-6.1 Sol', provider: 'openai-codex', thinkingLevels: ['low', 'high'], supportsFastMode: true }, { id: 'gpt-6-luna', name: 'GPT-6 Luna', provider: 'openai-codex', thinkingLevels: ['low'], supportsFastMode: true }], current: { provider: 'openai-codex', modelId: 'gpt-6.1-sol', thinkingLevel: 'high', fastMode: false } });
     if (method === 'PUT' && /^\/api\/sessions\/[^/]+\/model$/.test(url.pathname)) return json(route, body);
     if (method === 'GET' && url.pathname === '/api/usage') return json(route, { providerId: url.searchParams.get('provider'), state: 'ok', windows: [] });
+    if (method === 'POST' && url.pathname === '/api/home-snapshot/inspiration/open') {
+      return json(route, { inspiration: this.openInspiration((body as { open: string }).open),
+        usedInspirations: this.usedInspirations.personal, preparing: this.inspirationPreparing });
+    }
     if (method === 'POST' && url.pathname === '/api/home-snapshot/inspiration/used') {
       const scope = url.searchParams.get('scope') === 'personal' ? 'personal' : 'work';
       const titles = (body as { titles: string[] }).titles;
@@ -512,9 +536,6 @@ export class MockAside {
           todo: keep([...this.homeSnapshot.personal.overdue, ...this.homeSnapshot.personal.needsMe]),
         };
       Object.assign(data, { usedInspirations: this.usedInspirations[scope] });
-      if (this.inspirationDeck && scope === 'personal') {
-        Object.assign(data, { inspiration: this.inspirationDeck.find(card => !this.usedInspirations.personal.includes(String(card.title))) ?? null });
-      }
       const counts = scope === 'work'
         ? {
           followups: (data as typeof this.homeSnapshot.work).followups.filter(f => !f.away).length,
@@ -678,3 +699,13 @@ export function isPhoneLayout(page: Page) {
 }
 
 export { expect };
+
+/** Tap New chat: in the header of a conversation, or in the drawer on Home. */
+export async function newChat(page: Page) {
+  if (await page.locator('.command-home').count()) {
+    await page.getByRole('button', { name: 'Open conversations' }).click();
+    const drawer = page.getByRole('dialog', { name: 'Conversation menu' });
+    await drawer.getByRole('button', { name: 'New chat', exact: true }).click();
+    await expect(drawer).toHaveCount(0);
+  } else await page.locator('#header').getByRole('button', { name: 'New chat' }).click();
+}

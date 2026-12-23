@@ -897,16 +897,11 @@ class RefreshSlackSweepCacheTests(support.IsolatedBackendTest):
             events.append(("snapshot", output_path))
             return {"ok": True}
 
-        def fake_proactive(*, output, snapshot_path, force):
-            events.append(("proactive", snapshot_path, force))
-            return True
-
         out = io.StringIO()
         with (
             patch.object(feeder, "fetch_raw_slack_state", return_value=raw),
             patch.object(feeder, "_run_vetting_pass", side_effect=fake_vet),
             patch.object(home_snapshot, "collect_and_save", side_effect=fake_save),
-            patch.object(feeder.home_proactive, "run_offline_pass", side_effect=fake_proactive),
             redirect_stdout(out),
         ):
             rc = feeder.main([
@@ -929,7 +924,6 @@ class RefreshSlackSweepCacheTests(support.IsolatedBackendTest):
             [
                 ("vet", True, True),
                 ("snapshot", self.snapshot_file),
-                ("proactive", self.snapshot_file, True),
             ],
         )
         self.assertEqual(opted_out, 0)
@@ -947,16 +941,11 @@ class RefreshSlackSweepCacheTests(support.IsolatedBackendTest):
             events.append(("snapshot", output_path))
             return {"ok": True}
 
-        def fake_proactive(*, output, snapshot_path, force):
-            events.append(("proactive", snapshot_path, force))
-            return True
-
         out = io.StringIO()
         with (
             patch.object(feeder, "fetch_raw_slack_state", fetch_mock),
             patch.object(feeder, "_run_vetting_pass", side_effect=fake_vet),
             patch.object(home_snapshot, "collect_and_save", side_effect=fake_save),
-            patch.object(feeder.home_proactive, "run_offline_pass", side_effect=fake_proactive),
             redirect_stdout(out),
         ):
             rc = feeder.main([
@@ -968,7 +957,7 @@ class RefreshSlackSweepCacheTests(support.IsolatedBackendTest):
         self.assertEqual(rc, 0)
         fetch_mock.assert_not_called()
         self.assertEqual(events, [
-            ("vet", False), ("snapshot", self.snapshot_file), ("proactive", self.snapshot_file, False),
+            ("vet", False), ("snapshot", self.snapshot_file),
         ])
 
     def test_recent_activity_sent_and_channel_messages_bounded_and_sanitized(self):
