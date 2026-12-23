@@ -61,7 +61,13 @@ test('model choice is persisted through the session model API', async ({ page, m
   await page.getByRole('button', { name: 'Model, GPT-6.1 Sol · High', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: 'Models' });
   await expect(dialog).toBeVisible();
-  await dialog.getByRole('button', { name: 'GPT-6 Luna, openai-codex' }).click();
+  await dialog.getByRole('button', { name: /All models/ }).click();
+  const allDialog = page.getByRole('dialog', { name: 'All models' });
+  await allDialog.getByRole('searchbox', { name: 'Search models or providers' }).fill('GPT-6 Luna');
+  await allDialog.getByRole('button', { name: /^GPT-6 Luna/ }).click();
+  // Selecting returns to the main Models sheet and stays open until dismissed.
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole('button', { name: 'Done', exact: true }).click();
   await expect(dialog).toHaveCount(0);
 
   await expect(page.getByRole('button', { name: 'Model, GPT-6 Luna · Low', exact: true })).toContainText('GPT-6 Luna');

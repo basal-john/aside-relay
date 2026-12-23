@@ -15,9 +15,15 @@ import {
 
 const invalidResponse = { message: 'Invalid server response.' }
 
-test('model responses require complete typed configuration and at least one thinking level', () => {
+test('model responses require complete typed configuration, optional removed list, and at least one thinking level', () => {
   assert.deepEqual(parseModelConfig({ provider: 'openai', modelId: 'gpt-6.1', thinkingLevel: 'high', fastMode: false }), {
     provider: 'openai', modelId: 'gpt-6.1', thinkingLevel: 'high', fastMode: false,
+  })
+  const baseModel = { id: 'gpt', name: 'GPT', provider: 'openai', thinkingLevels: ['low', 'high'], supportsFastMode: true }
+  const current = { provider: 'openai', modelId: 'gpt', thinkingLevel: 'high', fastMode: false }
+  assert.deepEqual(parseModels({ items: [baseModel], current }), { items: [baseModel], current, removed: [] })
+  assert.deepEqual(parseModels({ items: [baseModel], current, removed: ['old-1', '', 42, 'old-2'] }), {
+    items: [baseModel], current, removed: ['old-1', 'old-2'],
   })
 
   assert.throws(() => parseModelConfig({ provider: 'openai', modelId: 'gpt-6.1', thinkingLevel: 'high', fastMode: 'false' }), invalidResponse)

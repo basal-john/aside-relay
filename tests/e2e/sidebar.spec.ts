@@ -219,44 +219,120 @@ test('phone Chats keeps Mac status and Home, Tabs and Settings in the header', a
   expect(await sidebar.evaluate(element => element.scrollWidth - element.clientWidth)).toBe(0);
 });
 
-test('model picker prioritizes everyday models, preserves the current choice and supports arrow keys', async ({ page, mockAside }) => {
-  const names = ['Preview', 'Claude Opus 5.6', 'Other selected', 'Gemini 3.8 Flash', 'Gemini 4 Neon'];
+test('model picker unifies active controls, editable favorites, All models search/filter, and arrow-key effort', async ({ page, mockAside }) => {
   const items = [
-    ...names.map((name, index) => ({
-      id: 'catalog-' + index, provider: 'aside', name, thinkingLevels: ['low', 'high'], supportsFastMode: false,
-    })),
-    { id: 'auto', provider: 'cursor', name: 'Auto', thinkingLevels: ['off', 'high'], supportsFastMode: false },
+    { id: 'claude-opus-5-6', provider: 'claude-code', name: 'Claude Opus 5.6', thinkingLevels: ['low', 'medium', 'high', 'xhigh', 'max'], supportsFastMode: false },
+    { id: 'claude-sonnet-5-6', provider: 'claude-code', name: 'Claude Sonnet 5.6', thinkingLevels: ['low', 'high'], supportsFastMode: false },
+    { id: 'claude-fable-5-2', provider: 'claude-code', name: 'Claude Fable 5.2', thinkingLevels: ['low', 'high'], supportsFastMode: true },
+    { id: 'gemini-4-neon', provider: 'vertex-AI', name: 'Gemini 4 Neon', thinkingLevels: ['low', 'medium', 'high', 'xhigh'], supportsFastMode: false },
+    { id: 'gpt-6.3-astra', provider: 'openai-codex', name: 'GPT-6.3 Astra', thinkingLevels: ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'], supportsFastMode: true },
+    { id: 'gpt-6.2-sol', provider: 'openai-codex', name: 'GPT-6.2 Sol', thinkingLevels: ['low', 'medium', 'high'], supportsFastMode: true },
+    { id: 'gpt-6.1-sol', provider: 'openai-codex', name: 'GPT-6.1 Sol', thinkingLevels: ['low', 'high'], supportsFastMode: true },
+    { id: 'gemini-3-flash-preview', provider: 'google', name: 'Gemini 3 Flash Preview', thinkingLevels: ['low', 'high'], supportsFastMode: false },
   ];
   await page.route('**/api/models?session_id=' + SESSION_A, route => route.fulfill({ json: {
-    items, current: { provider: 'aside', modelId: 'catalog-2', thinkingLevel: 'retired', fastMode: false },
+    items,
+    removed: ['gpt-6.1-sol'],
+    current: { provider: 'claude-code', modelId: 'claude-opus-5-6', thinkingLevel: 'low', fastMode: false },
   } }));
   await page.setViewportSize({ width: 320, height: 640 });
   await page.reload();
-  await page.getByRole('button', { name: /Model, Other selected/ }).click();
+  await page.getByRole('button', { name: /Model, Claude Opus 5\.6/ }).click();
   const models = page.getByRole('dialog', { name: 'Models' });
-  const pinned = models.getByRole('region', { name: 'Pinned / Everyday' });
-  await expect(pinned.getByRole('button')).toHaveText([
-    'Gemini 4 NeonDaily default', 'Claude Opus 5.6Deep reasoning & judgment',
-    'Gemini 3.8 FlashFast lightweight tasks', 'AutoCursor Auto', 'Other selectedCurrent selection',
-  ]);
-  await expect(pinned.getByRole('button', { name: /Other selected/ })).toHaveAttribute('aria-pressed', 'true');
-  const more = models.getByRole('button', { name: 'Preview, aside' });
-  await expect(more).toBeHidden();
-  await models.getByText('All models & previews').click();
-  await expect(more).toBeVisible();
+
+  // Active model card shows active model, clean provider label, effort radiogroup, and hides Fast mode when unsupported.
+  const activeCard = models.getByRole('region', { name: 'Active model' });
+  await expect(activeCard).toContainText('Claude Opus 5.6');
+  await expect(activeCard).toContainText('Claude Code');
+  await expect(activeCard.getByRole('switch', { name: 'Fast mode' })).toHaveCount(0);
+
+  // Favorites seeded in priority order with clean provider subtitles.
+  const favorites = models.getByRole('region', { name: 'Favorites' });
+  await expect(favorites.getByRole('button', { name: /Claude Opus 5\.6/ })).toHaveAttribute('aria-pressed', 'true');
+  await expect(favorites.getByRole('button', { name: /Gemini 4 Neon/ })).toContainText('Vertex AI');
+  await expect(favorites.getByRole('button', { name: /GPT-6\.3 Astra/ })).toContainText('OpenAI Codex');
+  await expect(favorites.getByRole('button', { name: /GPT-6\.2 Sol/ })).toContainText('OpenAI Codex');
+
+  // Arrow-key navigation on Reasoning effort respects in-flight lock and keeps focus.
   const effort = models.getByRole('radiogroup', { name: 'Reasoning effort' });
   const low = effort.getByRole('radio', { name: 'Low' });
-  const high = effort.getByRole('radio', { name: 'High' });
+  const med = effort.getByRole('radio', { name: 'Med' });
   await expect(low).toHaveAttribute('tabindex', '0');
   const release = mockAside.holdNextRequest('PUT', `/api/sessions/${SESSION_A}/model`);
   try {
     await low.press('ArrowRight');
-    await expect(high).toHaveAttribute('aria-disabled', 'true');
-    await expect(high).toBeFocused();
+    await expect(med).toHaveAttribute('aria-disabled', 'true');
+    await expect(med).toBeFocused();
   } finally { release(); }
-  await expect(high).toBeEnabled();
-  await expect(high).toBeChecked();
-  await high.press('ArrowLeft');
-  await expect(effort.getByRole('radio', { name: 'Low' })).toBeChecked();
+  await expect(med).toBeEnabled();
+  await expect(med).toBeChecked();
+  await med.press('ArrowLeft');
+  await expect(low).toBeChecked();
+
+  // Tapping a fast-capable favorite stays open, shows Fast mode switch, and remembers effort + Fast mode.
+  await favorites.getByRole('button', { name: /GPT-6\.3 Astra/ }).click();
+  await expect(models).toBeVisible();
+  await expect(activeCard).toContainText('GPT-6.3 Astra');
+  const fastSwitch = activeCard.getByRole('switch', { name: 'Fast mode' });
+  await expect(fastSwitch).toBeVisible();
+  await expect(fastSwitch).toHaveAttribute('aria-checked', 'false');
+  await fastSwitch.click();
+  await expect(fastSwitch).toHaveAttribute('aria-checked', 'true');
+  await effort.getByRole('radio', { name: 'X-High' }).click();
+  await expect(activeCard).toContainText('Extra high');
+  await expect(favorites.getByRole('button', { name: /GPT-6\.3 Astra/ })).toContainText('OpenAI Codex · Fast');
+  await expect(favorites.getByRole('button', { name: /GPT-6\.3 Astra/ })).toContainText('X-High');
+
+  // Switching away and back restores GPT-6.3 Astra's remembered X-High + Fast mode.
+  await favorites.getByRole('button', { name: /Claude Opus 5\.6/ }).click();
+  await expect(activeCard.getByRole('switch', { name: 'Fast mode' })).toHaveCount(0);
+  await favorites.getByRole('button', { name: /GPT-6\.3 Astra/ }).click();
+  await expect(activeCard.getByRole('switch', { name: 'Fast mode' })).toHaveAttribute('aria-checked', 'true');
+  await expect(effort.getByRole('radio', { name: 'X-High' })).toBeChecked();
+
+  // Edit mode reorders and removes favorites cleanly.
+  await favorites.getByRole('button', { name: 'Edit', exact: true }).click();
+  await favorites.getByRole('button', { name: 'Move Gemini 4 Neon up' }).click();
+  await favorites.getByRole('button', { name: 'Remove GPT-6.2 Sol from favorites' }).click();
+  await favorites.getByRole('button', { name: 'Done', exact: true }).click();
+  await expect(favorites.getByRole('button', { name: /GPT-6\.2 Sol/ })).toHaveCount(0);
+
+  // Zero horizontal overflow on main sheet at 320px.
   expect(await models.evaluate(element => element.scrollWidth - element.clientWidth)).toBe(0);
+
+  // Dedicated All models sub-view: provider chips, collapsed legacy/removed, 1-tap star, and search.
+  await models.getByRole('button', { name: /All models/ }).click();
+  const allView = page.getByRole('dialog', { name: 'All models' });
+  await expect(allView).toBeVisible();
+  await expect(allView.getByRole('button', { name: 'Claude Fable 5.2' })).toHaveCount(0);
+  await expect(allView.getByRole('button', { name: /Show older, preview & hidden models \(3\)/ })).toBeVisible();
+
+  // Starring Claude Sonnet 5.6 adds it to Favorites without changing the active model.
+  await allView.getByRole('button', { name: 'Add Claude Sonnet 5.6 to favorites' }).click();
+  await expect(allView.getByRole('button', { name: 'Remove Claude Sonnet 5.6 from favorites' })).toHaveAttribute('aria-pressed', 'true');
+
+  // Filtering by provider chip shows only that provider.
+  await allView.getByRole('group', { name: 'Filter by provider' }).getByRole('button', { name: 'Claude Code' }).click();
+  await expect(allView.getByRole('button', { name: /^Claude Sonnet 5\.6/ })).toBeVisible();
+  await expect(allView.getByRole('button', { name: /^Gemini 4 Neon/ })).toHaveCount(0);
+  await allView.getByRole('group', { name: 'Filter by provider' }).getByRole('button', { name: 'All' }).click();
+
+  // Searching reaches removed/preview models directly.
+  const search = allView.getByRole('searchbox', { name: 'Search models or providers' });
+  await search.fill('preview');
+  await expect(allView.getByRole('button', { name: /^Gemini 3 Flash Preview/ })).toBeVisible();
+  await allView.getByRole('button', { name: 'Clear search' }).click();
+
+  // Expanding older/preview/removed reveals hidden models.
+  await allView.getByRole('button', { name: /Show older, preview & hidden models \(3\)/ }).click();
+  await expect(allView.getByRole('button', { name: /^GPT-6\.1 Sol/ })).toBeVisible();
+
+  expect(await allView.evaluate(element => element.scrollWidth - element.clientWidth)).toBe(0);
+
+  // Navigating back shows starred Claude Sonnet 5.6 in Favorites and GPT-6.3 Astra still active.
+  await allView.getByRole('button', { name: 'Models', exact: true }).click();
+  await expect(models.getByRole('region', { name: 'Active model' })).toContainText('GPT-6.3 Astra');
+  await expect(models.getByRole('region', { name: 'Favorites' }).getByRole('button', { name: /Claude Sonnet 5\.6/ })).toBeVisible();
+  await models.getByRole('button', { name: 'Done', exact: true }).click();
+  await expect(models).toHaveCount(0);
 });

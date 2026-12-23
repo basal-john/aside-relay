@@ -8,7 +8,7 @@ import { IconButton, ICON_STROKE, resolveDialogReturnFocus, styles as ui } from 
 import { tokens } from './tokens.stylex';
 import { TabBar, TabContext, useIsPhone } from './TabBar';
 
-export function Dialog({ title, description, back, headerMeta, children, onClose, initialFocus }: { title: string; description?: string; back?: { label: string; onClick: () => void }; headerMeta?: ReactNode; children: ReactNode; onClose: () => void; initialFocus?: BaseDialog.Popup.Props['initialFocus'] }) {
+export function Dialog({ title, description, back, headerMeta, closeLabel, children, onClose, initialFocus }: { title: string; description?: string; back?: { label: string; onClick: () => void }; headerMeta?: ReactNode; closeLabel?: string; children: ReactNode; onClose: () => void; initialFocus?: BaseDialog.Popup.Props['initialFocus'] }) {
   const [isPresent, safeToRemove] = usePresence();
   const [portalContainer, setPortalContainer] = useState<HTMLElement | undefined>(findPortalContainer);
   const [returnFocus] = useState(() => document.activeElement instanceof HTMLElement ? document.activeElement : null);
@@ -123,7 +123,9 @@ export function Dialog({ title, description, back, headerMeta, children, onClose
               {description && <BaseDialog.Description {...stylex.props(styles.subtitle)}>{description}</BaseDialog.Description>}
             </div>
             {isPage && headerMeta}
-            <BaseDialog.Close render={<IconButton label="Close"><X size={22} strokeWidth={ICON_STROKE} aria-hidden="true" /></IconButton>} />
+            {closeLabel
+              ? <BaseDialog.Close render={<button type="button" {...stylex.props(styles.closePill)}>{closeLabel}</button>} />
+              : <BaseDialog.Close render={<IconButton label="Close"><X size={22} strokeWidth={ICON_STROKE} aria-hidden="true" /></IconButton>} />}
           </div>
           <div key={title} data-app-dialog-body="" {...stylex.props(styles.body, isPage && styles.pageBody)}><TabContext.Provider value={undefined}>{children}</TabContext.Provider></div>
           {isPage && <TabBar />}
@@ -164,4 +166,5 @@ const styles = stylex.create({
   pagePopup: { position: 'relative', width: '100%', maxWidth: 'none', height: '100%', maxHeight: 'none', borderRadius: 0, borderWidth: 0, boxShadow: 'none', backgroundColor: tokens.canvas },
   pageBody: { flex: 1, padding: '0 max(14px, var(--safe-right)) 16px max(14px, var(--safe-left))' },
   actions: { display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'flex-end', gap: 8, marginTop: 20 },
+  closePill: { flexShrink: 0, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', minWidth: 44, minHeight: 36, padding: '0 16px', borderWidth: 0, borderRadius: 999, backgroundColor: { default: tokens.accentSoft, ':hover': tokens.hover }, color: tokens.indicator, fontSize: '0.875rem', fontWeight: 600, lineHeight: 1 },
 });

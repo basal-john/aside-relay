@@ -1,4 +1,4 @@
-import type { AvailableModel, ChatMessage, ChatSession, MessageBlock, ModelConfig, UploadAttachment } from './types';
+import type { AvailableModel, ChatMessage, ChatSession, MessageBlock, ModelConfig, ModelsResponse, UploadAttachment } from './types';
 
 const INVALID_RESPONSE = 'Invalid server response.';
 const MESSAGE_ROLES: ChatMessage['role'][] = ['user', 'assistant', 'toolResult', 'system'];
@@ -62,7 +62,7 @@ export function parseModelConfig(value: unknown): ModelConfig {
   return { provider: text(item.provider), modelId: text(item.modelId), thinkingLevel: text(item.thinkingLevel), fastMode: boolean(item.fastMode) };
 }
 
-export function parseModels(value: unknown) {
+export function parseModels(value: unknown): ModelsResponse {
   const item = record(value);
   const items = array(item.items).map((value): AvailableModel => {
     const model = record(value);
@@ -70,7 +70,10 @@ export function parseModels(value: unknown) {
     if (!thinkingLevels.length) throw new Error(INVALID_RESPONSE);
     return { id: text(model.id), name: text(model.name), provider: text(model.provider), thinkingLevels, supportsFastMode: boolean(model.supportsFastMode) };
   });
-  return { items, current: parseModelConfig(item.current) };
+  const removed = Array.isArray(item.removed)
+    ? item.removed.filter((entry): entry is string => typeof entry === 'string' && entry.length > 0)
+    : [];
+  return { items, current: parseModelConfig(item.current), removed };
 }
 
 function block(value: unknown): MessageBlock {

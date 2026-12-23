@@ -120,10 +120,12 @@ export type UploadAttachment = {
 }
 
 export type ModelConfig = { provider: string; modelId: string; thinkingLevel: string; fastMode: boolean }
+export type FavoriteModel = { provider: string; modelId: string; thinkingLevel?: string; fastMode?: boolean }
 /** The inspiration card a run starts. The bridge marks it used when it takes the run. */
 export type InspirationRef = { scope: 'work' | 'personal'; title: string; id?: string }
 export type RunOptions = { mode?: 'default' | 'incognito'; projectId?: string; inspiration?: InspirationRef }
 export type AvailableModel = { id: string; name: string; provider: string; thinkingLevels: string[]; supportsFastMode: boolean }
+export type ModelsResponse = { items: AvailableModel[]; current: ModelConfig; removed: string[] }
 
 export type QueuedMessage = {
   id: string

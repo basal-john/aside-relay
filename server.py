@@ -286,10 +286,18 @@ async def api_models(session_id: str | None = None):
             current = model_to_client(session["model"])
         else:
             current = model_to_client(await daemon.call("settings.get", {"accountId": ACCOUNT_ID, "key": "defaultModel"}))
+        removed_ids: list[str] = []
+        try:
+            catalog = await daemon.call("settings.get", {"accountId": ACCOUNT_ID, "key": "asideModelCatalog"})
+            if isinstance(catalog, dict) and isinstance(catalog.get("removed"), list):
+                removed_ids = [str(item) for item in catalog["removed"] if isinstance(item, str) and item]
+        except Exception:
+            log.debug("asideModelCatalog lookup failed; defaulting removed to empty", exc_info=True)
         return {"items": [{"id": model["id"], "name": model["name"], "provider": model["provider"],
                            "thinkingLevels": model["availableThinkingLevels"],
                            "supportsFastMode": model["supportsFastMode"]} for model in available],
-                "current": current}
+                "current": current,
+                "removed": removed_ids}
     except HTTPException:
         raise
     except Exception:
@@ -301,6 +309,9 @@ async def api_models(session_id: str | None = None):
 async def api_select_model(session_id: str, payload: dict):
     if not isinstance(payload.get("provider"), str) or not isinstance(payload.get("modelId"), str):
         raise HTTPException(400, "invalid model")
+    fast_mode_payload = payload.get("fastMode")
+    if fast_mode_payload is not None and not isinstance(fast_mode_payload, bool):
+        raise HTTPException(400, "invalid fast mode")
     try:
         available = await daemon.call("models.listAvailable", {"accountId": ACCOUNT_ID})
         selected = next((model for model in available if model["id"] == payload["modelId"]
@@ -316,11 +327,12 @@ async def api_select_model(session_id: str, payload: dict):
                 raise HTTPException(404, "unknown session")
             session = await daemon.call("sessions.get", {"accountId": ACCOUNT_ID, "sessionId": session_id})
             current = model_to_client(session["model"])
+            requested_fast = current["fastMode"] if fast_mode_payload is None else fast_mode_payload
             model = {"provider": selected["provider"], "modelId": selected["id"],
                      "thinkingLevel": thinking_level if thinking_level is not None
                          else current["thinkingLevel"] if current["thinkingLevel"] in levels
                          else "high" if "high" in levels else levels[0],
-                     "fastMode": bool(current["fastMode"] and selected["supportsFastMode"])}
+                     "fastMode": bool(requested_fast and selected["supportsFastMode"])}
             updated = await daemon.call("sessions.update", {"accountId": ACCOUNT_ID,
                 "sessionId": session_id, "model": model_to_daemon(model)}, mutation=True)
         return model_to_client(updated["model"])
