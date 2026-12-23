@@ -702,10 +702,15 @@ export { expect };
 
 /** Tap New chat: in the header of a conversation, or in the drawer on Home. */
 export async function newChat(page: Page) {
-  if (await page.locator('.command-home').count()) {
+  const home = page.locator('.command-home');
+  const button = page.locator('#header').getByRole('button', { name: 'New chat' });
+  await expect(home.or(button).first()).toBeVisible();
+  if (await home.count()) {
     await page.getByRole('button', { name: 'Open conversations' }).click();
     const drawer = page.getByRole('dialog', { name: 'Conversation menu' });
+    // A tap during the slide can press one button and release on another.
+    await expect.poll(async () => (await drawer.locator('[data-dialog-surface]').boundingBox())?.x).toBe(0);
     await drawer.getByRole('button', { name: 'New chat', exact: true }).click();
     await expect(drawer).toHaveCount(0);
-  } else await page.locator('#header').getByRole('button', { name: 'New chat' }).click();
+  } else await button.click();
 }

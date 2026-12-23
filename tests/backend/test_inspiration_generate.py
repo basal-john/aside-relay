@@ -14,7 +14,7 @@ import inspiration_verify as verify
 ESSAY = "https://example.com/essay"
 PAGE = "<html><head><title>{title} | Example</title></head><body><p>By {creator}</p><p>" + "word " * 700 + "</p></body></html>"
 REAL_PUBLIC = verify._public
-HISTORY = {"started": [], "skipped": [], "suggested": ["Known Essay"]}
+HISTORY = {"started": [], "skipped": [], "suggested": ["Known Essay"], "full": ["Full Show"], "prompts": []}
 
 
 def web(routes):
@@ -45,6 +45,10 @@ class VerifyTests(support.IsolatedBackendTest):
         self.assertIsNone(self.article(urls=["https://example.com/gone"]), "dead link")
         self.assertIsNone(self.article(urls=[]), "the model's claim alone proves nothing")
         self.assertIsNone(self.article(page="<title>The Quiet Machine</title> By Ada Example"), "stub page")
+        paywalled = "<html><head><title>The Quiet Machine</title></head><body><p>By Ada Example</p><article><p>Subscribe to continue reading. " + "word " * 700 + "</p></article></body></html>"
+        self.assertIsNone(self.article(page=paywalled), "paywalled page")
+        with_bio = "<html><head><title>The Quiet Machine</title></head><body><p>Author bio text.</p><article><p>By Ada Example. Real essay opening. " + "word " * 700 + "</p></article></body></html>"
+        self.assertTrue(self.article(page=with_bio)["about"].startswith("By Ada Example. Real essay opening."))
 
     def test_article_never_follows_a_redirect_to_a_private_address(self):
         page = httpx.Response(302, headers={"location": "http://127.0.0.1/"})
@@ -101,13 +105,13 @@ class MakeCardsTests(support.IsolatedBackendTest):
                 {"slot": 1, "evidence": "PRIVATE", "insight": "i", "title": "", "kind": "article",
                  "works": [{"title": "The Invented Machine", "creator": "Ada Example"}, {"title": "The Quiet Machine", "creator": "Ada Example"}]},
                 {"slot": 2, "evidence": "PRIVATE", "insight": "i", "title": "", "kind": "article", "works": [{"title": "Fake Essay", "creator": "Bob Nobody"}]},
-                {"slot": 3, "evidence": "PRIVATE", "insight": "i", "title": "A fence with a reason", "kind": "none", "works": []},
+                {"slot": 3, "evidence": getattr(self, "quote", "PRIVATE"), "insight": "i", "title": "A fence with a reason", "kind": "none", "works": []},
                 {"slot": 4, "evidence": "PRIVATE", "insight": "i", "title": "", "kind": "article", "works": [{"title": "Known Essay", "creator": "Ada Example"}]},
             ]
         elif "works" in data:
             return self.reply("\n".join(f"{work['number']}. {ESSAY}" for work in data["works"]))
         elif "cards" in data:
-            answer = [{"id": row["id"], "accurate": True, "private": False, "fresh": 4, "useful": 4, "warm": 4, **self.marks} for row in data["cards"]]
+            answer = [{"id": row["id"], "accurate": True, "domainFit": True, "grounded": True, "private": False, "fresh": 4, "useful": 4, "warm": 4, **self.marks} for row in data["cards"]]
         else:
             answer = [{"id": idea["id"], "keep": True, "title": idea["title"], "detail": "A plain fact.", "reason": "It fits this week.",
                        "prompt": "Ask me first.", **self.edits} for idea in data["ideas"]]
@@ -147,7 +151,8 @@ class MakeCardsTests(support.IsolatedBackendTest):
     def test_a_second_model_drops_wrong_stale_or_private_cards(self):
         self.make()
         self.assertIn("/backup:", self.sent[-1][0], "the editor is not the writer")
-        for marks in ({"accurate": False}, {"private": True}, {"fresh": 2}, {"fresh": 3, "useful": 3}, {"warm": None}, {"id": 99}):
+        self.assertIn('"domain": "History"', self.sent[-1][1]["contents"][0]["parts"][0]["text"])
+        for marks in ({"accurate": False}, {"domainFit": False}, {"grounded": False}, {"private": True}, {"fresh": 2}, {"fresh": 3, "useful": 3, "warm": 3}, {"warm": None}, {"id": 99}):
             with self.subTest(marks=marks):
                 self.marks = marks
                 cards, rejected = self.make()
@@ -157,8 +162,32 @@ class MakeCardsTests(support.IsolatedBackendTest):
     def test_the_editor_can_correct_an_overstated_detail(self):
         self.marks = {"accurate": False, "fix": "A modest fact."}
         self.assertEqual({card["detail"] for card in self.make()[0]}, {"A modest fact."})
+        self.marks = {"grounded": False, "reasonFix": "It is a good story."}
+        self.assertEqual({card["reason"] for card in self.make()[0]}, {"It is a good story."})
         self.marks = {"accurate": False, "fix": "You seem anxious this week."}
         self.assertEqual(self.make()[0], [])
+
+    def test_only_literal_words_count_as_evidence(self):
+        slot = [{"slot": 3, "domain": "history", "modality": "understand", "basis": "gap"}]
+        for said, kept in (("a PRIVATE note", ""), ("I baked rye bread with my new oven", "baked rye bread with")):
+            self.quote = "baked rye bread with"
+            idea, = generate._ideas(lambda *_, **__: None, {"chats": [{"said": [said]}], "notes": []}, slot, HISTORY)
+            self.assertEqual(idea["evidence"], kept)
+
+    def test_ideas_limit_books_to_one_per_batch(self):
+        slots = [{"slot": 1, "domain": "history", "modality": "read", "basis": "gap"},
+                 {"slot": 2, "domain": "science", "modality": "read", "basis": "surprise"}]
+        rows = [
+            {"slot": 1, "evidence": "", "insight": "i", "title": "", "kind": "book", "works": [{"title": "Book One", "creator": "Ada Example"}]},
+            {"slot": 2, "evidence": "", "insight": "i", "title": "", "kind": "book", "works": [{"title": "Book Two", "creator": "Ada Example"}]},
+        ]
+        with patch.object(generate, "_ask", return_value=(rows, {})):
+            ideas = generate._ideas(lambda *_, **__: None, {"chats": [], "notes": []}, slots, HISTORY)
+        self.assertEqual([idea["slot"] for idea in ideas], [1])
+
+    def test_a_show_with_enough_cards_is_not_used_again(self):
+        with patch.dict(HISTORY, {"full": ["Ada Example"]}):
+            self.assertEqual([card["title"] for card in self.make()[0]], ["A fence with a reason"])
 
     def test_fallback_model_and_failed_search(self):
         self.broken = ("primary",)
@@ -177,5 +206,9 @@ class EvidenceTests(support.IsolatedBackendTest):
         self.assertEqual(said("Start this personal task for 2026-12-21."), "")
         self.assertEqual(said("x " * 1000), "")
         self.assertEqual(said("Check my credit card bill"), "")
+        self.assertEqual(said("My insurance policy number is 12345"), "")
+        self.assertEqual(said("Why is the sky blue? One short sentence, no tools."), "")
+        self.assertEqual(said("In one short line, how long is a pretend canoe?"), "")
+        self.assertEqual(said("Just the filename"), "")
         self.assertEqual(said("Move the Jira ticket to the next sprint"), "")
         self.assertNotIn("someone@", said("Bread notes for someone@example.com"))

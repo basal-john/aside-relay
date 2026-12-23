@@ -31,6 +31,37 @@ _STOP = frozenset("a an and at by for from in is it of on or the to with".split(
 _DERIVED = frozenset("reaction reacting reacts summary summarized review explained parody trailer audiobook shorts clip".split())
 
 
+# Where readers' comments begin.
+_COMMENTS = re.compile(r"""<(?:div|section|ol|ul|h\d)\b[^>]*\b(?:id|class)=["'][^"'>]*\b(?:comments?|commentlist|respond|disqus_thread)\b""",
+                       re.IGNORECASE)
+_PAYWALL = re.compile(
+    r"\b(?:subscribe to (?:continue|keep) reading|member-only story|this post is for paid subscribers|"
+    r"create a free account to continue reading|unlock this (?:article|story) with a subscription)\b",
+    re.IGNORECASE,
+)
+_CHROME = re.compile(r"<(script|style|nav|header|footer|aside)\b.*?</\1>", re.IGNORECASE | re.DOTALL)
+
+
+def _plain(html: str) -> str:
+    return " ".join(unescape(re.sub(r"<[^>]+>", " ", html)).split())
+
+
+def _article_text(html: str) -> tuple[str, str]:
+    """Return (whole_body_text, best_article_text), preferring <article> or <main> over site chrome."""
+    body = _CHROME.sub(" ", html)
+    whole = _plain(body)
+    best = ""
+    for tag in ("article", "main"):
+        for match in re.finditer(rf"<{tag}\b[^>]*>(.*?)</{tag}>", html, re.IGNORECASE | re.DOTALL):
+            candidate = _plain(_COMMENTS.split(_CHROME.sub(" ", match.group(1)), maxsplit=1)[0])
+            if len(candidate.split()) > len(best.split()):
+                best = candidate
+        if len(best.split()) >= MIN_WORDS:
+            return whole, best
+    fallback = _plain(_COMMENTS.split(body, maxsplit=1)[0])
+    return whole, fallback if len(fallback.split()) >= len(best.split()) else best
+
+
 def words(text: str) -> list[str]:
     folded = unicodedata.normalize("NFKD", text.replace("’", "").replace("'", "")).casefold()
     return re.findall(r"[^\W_]+", "".join(char for char in folded if not unicodedata.combining(char)))
@@ -82,6 +113,14 @@ def _minutes(value: float) -> str:
 
 
 def find_book(client: httpx.Client, title: str, creator: str) -> dict | None:
+    """Apple Books first, because its page opens on the phone. Open Library knows older books."""
+    query = f"https://itunes.apple.com/search?media=ebook&limit=10&term={quote(f'{title} {creator}')}"
+    for row in _json(client, query).get("results", []):
+        link = str(row.get("trackViewUrl") or "")
+        if (link.startswith("https://books.apple.com/") and same_title(title, str(row.get("trackName") or ""))
+                and same_creator(creator, str(row.get("artistName") or "")) and _get(client, link)):
+            about = re.sub(r"<[^>]+>", " ", unescape(str(row.get("description") or "")))
+            return {"link": link, "source": "Apple Books", "duration": "Book", "about": about}
     query = f"https://openlibrary.org/search.json?limit=5&title={quote(title)}&author={quote(creator)}&fields=key,title,subtitle,author_name"
     for row in _json(client, query).get("docs", []):
         found = f"{row.get('title', '')} {row.get('subtitle', '')}"
@@ -209,14 +248,15 @@ def find_article(client: httpx.Client, title: str, creator: str, urls: list[str]
             continue
         heads = re.findall(r"<(?:title|h1)\b[^>]*>(.*?)</(?:title|h1)>", html, re.IGNORECASE | re.DOTALL)
         heads += [tag for tag in re.findall(r"<meta\b[^>]*>", html, re.IGNORECASE) if re.search(r"(og|twitter):title", tag)]
-        body = re.sub(r"<(script|style|nav|header|footer)\b.*?</\1>", " ", html, flags=re.IGNORECASE | re.DOTALL)
-        text = " ".join(unescape(re.sub(r"<[^>]+>", " ", body)).split())
+        whole, text = _article_text(html)
         if not any(same_title(title, unescape(re.sub(r"</?\w[^>]*>", " ", head) if not head.startswith("<meta") else head)) for head in heads):
             continue
-        if not same_creator(creator, html[:400_000]) or len(text.split()) < MIN_WORDS:
+        length = len(text.split())
+        if not same_creator(creator, html[:400_000]) or len(whole.split()) < MIN_WORDS or _PAYWALL.search(text[:4000]):
             continue
         return {"link": link, "source": urlsplit(link).hostname.removeprefix("www."),
-                "duration": _minutes(min(len(text.split()) / 230, 60)), "about": text[:4000]}
+                # Without a clear end of the article, an honest card names no reading time.
+                "duration": _minutes(min(length / 230, 60)) if length >= MIN_WORDS else "", "about": text[:4000]}
     return None
 
 

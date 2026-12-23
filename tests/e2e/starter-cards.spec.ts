@@ -1,5 +1,5 @@
 import type { Page } from '@playwright/test';
-import { test, expect, SESSION_A, type MockAside } from './fixture';
+import { test, expect, SESSION_A, newChat as newChatAnywhere, type MockAside } from './fixture';
 
 const CARD_MODEL = /^Model, Claude Opus \d\.\d · High$/;
 const SAVED_MODEL = 'Model, GPT-6.1 Sol · High';
@@ -8,18 +8,21 @@ const PRESS = { delay: 80 };
 const model = (page: Page) => page.getByRole('button', { name: /^Model,/ });
 const draft = (page: Page) => page.getByRole('textbox', { name: 'Message' });
 const newChat = (page: Page) => page.locator('#header').getByRole('button', { name: 'New chat' }).click();
-/** The phone home has no New chat button in its header, so repeat it from the chats drawer. */
-async function newChatFromDrawer(page: Page) {
-  await page.getByRole('button', { name: 'Open conversations' }).click();
-  await page.getByRole('dialog', { name: 'Conversation menu' }).getByRole('button', { name: 'New chat', exact: true }).click();
-  await expect(page.getByRole('dialog', { name: 'Conversation menu' })).toHaveCount(0);
-}
 const runs = (mock: MockAside) => mock.socketMessages.filter(message => message.op === 'run');
 
-async function pickModel(page: Page, name: RegExp) {
+async function pickModel(page: Page, name: RegExp, search?: string) {
   await model(page).click();
   const sheet = page.getByRole('dialog', { name: 'Models' });
-  await sheet.getByRole('button', { name }).first().click();
+  const favorite = sheet.getByRole('button', { name });
+  if (await favorite.count()) {
+    await favorite.first().click();
+  } else {
+    await sheet.getByRole('button', { name: /All models/ }).click();
+    const allDialog = page.getByRole('dialog', { name: 'All models' });
+    if (search) await allDialog.getByRole('searchbox', { name: 'Search models or providers' }).fill(search);
+    await allDialog.getByRole('button', { name }).first().click();
+    await expect(sheet).toBeVisible();
+  }
   await page.keyboard.press('Escape');
   await expect(sheet).toBeHidden();
 }
@@ -54,7 +57,7 @@ test.describe('wide layout', () => {
     await newChat(page);
     await cards(page).first().click(PRESS);
     await expect(model(page)).toHaveAccessibleName(CARD_MODEL);
-    await pickModel(page, /GPT-6\.1 Sol/);
+    await pickModel(page, /GPT-6\.1 Sol/, 'GPT-6.1 Sol');
     await expect(model(page)).toHaveAccessibleName(SAVED_MODEL);
     await draft(page).fill('Edited by hand');
     await expect(model(page)).toHaveAccessibleName(SAVED_MODEL);
@@ -73,7 +76,7 @@ test.describe('phone layout', () => {
     await expect(page.getByRole('article', { name: 'Response' })).toContainText('Hello from the assistant.');
     await newChat(page);
     for (const [name, text] of [[/^Slack to-dos/, '/slack-sweep'], [/^Check work mail/, 'Check work mail for urgent messages and follow-ups']] as const) {
-      await newChatFromDrawer(page);
+      await newChatAnywhere(page);
       const actions = page.getByRole('button', { name: /^Action items/ });
       if (await actions.getAttribute('aria-expanded') !== 'true') await actions.click();
       await expect(model(page)).toHaveAccessibleName(SAVED_MODEL);
@@ -88,7 +91,7 @@ test.describe('phone layout', () => {
 
   test('Start on the inspiration ticket sends with the model the picker shows', async ({ page, mockAside }) => {
     await page.goto('/');
-    await newChatFromDrawer(page);
+    await newChatAnywhere(page);
     await pickModel(page, /Claude Opus/);
     await expect(model(page)).toHaveAccessibleName(CARD_MODEL);
     await page.getByRole('button', { name: /^Start: / }).click(PRESS);

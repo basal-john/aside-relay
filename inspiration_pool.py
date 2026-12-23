@@ -31,6 +31,8 @@ RETURN_GAP = 40
 RETURN_AFTER_SEC = 7 * 86_400
 SKIPPED_KEPT = 60
 OPENS_KEPT = 50
+# Unseen cards from one show, channel or author.
+SHOW_LIMIT = 2
 SERVED_KEPT = 40
 PAST_KEPT = 3000
 CLAIM_STALE_SEC = 86_400
@@ -162,10 +164,12 @@ def _pick(state: dict, used: list[dict], now: float) -> dict | None:
     recent = state["served"][::-1]
 
     def repeats(key: str, card: dict, last: int) -> bool:
-        return len(recent) >= last and all(row.get(key) == card[key] for row in recent[:last])
+        wanted = str(card[key]).casefold()
+        return len(recent) >= last and all(str(row.get(key) or "").casefold() == wanted for row in recent[:last])
 
     def closeness(card: dict) -> float:
-        return sum((2 * (row.get("domain") == card["domain"]) + (row.get("modality") == card["modality"])) / (age + 1)
+        domain, modality = str(card["domain"]).casefold(), str(card["modality"]).casefold()
+        return sum((2 * (str(row.get("domain") or "").casefold() == domain) + (str(row.get("modality") or "").casefold() == modality)) / (age + 1)
                    for age, row in enumerate(recent[:10]))
 
     return min(ready, default=None, key=lambda card: (
@@ -219,8 +223,8 @@ def _share(counts: dict[str, float], weights: dict[str, float]) -> str:
 def plan(state: dict, size: int) -> list[dict]:
     """Decide the subject and form of each new card from what the pool and recent opens lack."""
     seen = [*state["served"], *(card for card in state["cards"] if not card["shows"])]
-    domains = {name: float(sum(row.get("domain") == name for row in seen)) for name in DOMAINS}
-    modalities = {name: float(sum(row.get("modality") == name for row in seen)) for name in MODALITY_WEIGHTS}
+    domains = {name: float(sum(str(row.get("domain") or "").casefold() == name for row in seen)) for name in DOMAINS}
+    modalities = {name: float(sum(str(row.get("modality") or "").casefold() == name for row in seen)) for name in MODALITY_WEIGHTS}
     slots = []
     for index in range(size):
         domain = _share(domains, DOMAINS)
@@ -330,7 +334,13 @@ async def refill() -> None:
 
 def _history(state: dict, used: list[dict]) -> dict:
     past = state["past"]
+    shows: dict[str, int] = {}
+    for card in state["cards"]:
+        if not card["shows"] and card.get("creator"):
+            shows[card["creator"]] = shows.get(card["creator"], 0) + 1
     return {
+        "full": [name for name, count in shows.items() if count >= SHOW_LIMIT],
+        "prompts": [card["prompt"] for card in state["cards"]][-10:],
         "started": [row["title"] for row in used][-40:],
         "skipped": [row["title"] for row in [*past, *state["cards"]]
                     if row.get("outcome") == "skipped" or row.get("shows")][-40:],

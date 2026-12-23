@@ -137,8 +137,11 @@ class RotationTests(PoolCase):
         self.assertEqual(set(forms), set(pool.MODALITY_WEIGHTS))
         self.assertLessEqual(forms["do"], 10)
         self.assertTrue(all(s["domain"] in pool.DO_DOMAINS for s in slots if s["modality"] == "do"))
-        stocked = {"served": [{"domain": "history", "modality": "read"}] * 9, "cards": []}
-        self.assertNotIn(("history", "read"), {(s["domain"], s["modality"]) for s in pool.plan(stocked, 5)})
+        stocked = {"served": [{"domain": "History", "modality": "read"}] * 9,
+                   "cards": [{**card("Filled", "Personal growth", "watch"), "shows": 0}] * 9}
+        planned = {(s["domain"], s["modality"]) for s in pool.plan(stocked, 5)}
+        self.assertNotIn(("history", "read"), planned)
+        self.assertNotIn(("personal growth", "watch"), planned)
 
     def test_damaged_pool_is_set_aside(self):
         self.fill(card("Card"))
@@ -159,11 +162,13 @@ class RefillTests(PoolCase):
         self.assertTrue(pool.kick(0), "a second open joins the running refill")
         await self.settle()
         self.assertGreaterEqual(len(pool._fresh(self.state(), [])), pool.TARGET)
-        self.assertEqual(self.batches, 2)
+        self.assertEqual(self.batches, 3)
         self.assertIsNotNone(self.title("open-one"))
         self.assertFalse(pool.kick(), "a full pool asks for nothing")
         domains = Counter(row["domain"] for row in self.state()["cards"])
         self.assertLessEqual(max(domains.values()), 5)
+        self.assertIn("Politics", domains)
+        self.assertIn("do", {row["modality"] for row in self.state()["cards"]})
 
     async def test_low_pool_refills_before_it_is_empty(self):
         self.fill(*(card(f"Card {n}") for n in range(pool.LOW_WATER)))
@@ -171,7 +176,7 @@ class RefillTests(PoolCase):
         opened = pool.open_card("open-one")
         self.assertTrue(pool.kick(opened["fresh"]))
         await self.settle()
-        self.assertEqual(self.batches, 1)
+        self.assertEqual(self.batches, 2)
 
     async def test_failure_keeps_the_last_card_backs_off_and_recovers(self):
         self.fill(card("Last good"))
