@@ -149,6 +149,8 @@ Click any image to view it at full size.
 - Interactive HTML visuals with preview/source switching, image zoom/pan, and
   file attachments. Browse conversation outputs and project files, preview
   documents and source, and rename or delete files within the permitted roots.
+  In the iPhone app and the Home Screen app, file links open above the chat with
+  a close button, and Download opens the iOS share sheet.
 - Model, provider, and reasoning-effort selection.
 - Follow-up queue with **Edit message**, **Steer instead**, and **Cancel message**.
   It shares Aside's native queue and follows its queue/steer preference.

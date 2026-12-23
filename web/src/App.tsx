@@ -25,6 +25,9 @@ import { Dialog, DialogActions, DialogDescription } from './Dialog';
 import { BrowserLive } from './BrowserLive';
 import { BrowserPanel } from './BrowserPanel';
 import { ImagePreview } from './ImagePreview';
+import { FileViewer, describeError } from './FileViewer';
+import { fileFromLink, isImageFile, replacesChatWithLinks, shareFile, type RelayFile } from './fileLinks';
+import { useOverlayHistory } from './useOverlayHistory';
 import { Settings } from './Settings';
 import { ModelSheet, modelLabel, modelName, useModelSelection } from './ModelPicker';
 import { TabContext, type Tab, useIsPhone } from './TabBar';
@@ -103,6 +106,8 @@ export function App() {
   const [clearConfirm, setClearConfirm] = useState(false);
   const [isClearing, setClearing] = useState(false);
   const [zoom, setZoom] = useState<string>();
+  const [openFile, setOpenFile] = useState<RelayFile>();
+  const closeViewer = useOverlayHistory(!!zoom || !!openFile, () => { setZoom(undefined); setOpenFile(undefined); });
   const [draft, setDraft] = useState(() => readComposerDraft(chat.sessionId));
   const draftBootRef = useRef({ sessionId: chat.sessionId, ready: false });
   useLayoutEffect(() => {
@@ -341,6 +346,22 @@ export function App() {
     announcedRunRef.current = { sessionId: chat.sessionId, isRunning: chat.isRunning };
   }, [chat.isRunning, chat.sessionId]);
   useEffect(() => {
+    if (!replacesChatWithLinks()) return;
+    const openLinkedFile = (event: MouseEvent) => {
+      if (event.defaultPrevented || event.button !== 0 || !(event.target instanceof Element)) return;
+      const link = event.target.closest<HTMLAnchorElement>('a[href]');
+      const file = link && fileFromLink(link);
+      if (!file) return;
+      event.preventDefault();
+      if (link.hasAttribute('download')) {
+        void shareFile(file, chat.request).then(result => { if (result === 'tap-again') notify('The file is ready. Tap Download again.'); }, error => notify(describeError(error), 'error'));
+      } else if (isImageFile(file.name)) setZoom(file.url);
+      else setOpenFile(file);
+    };
+    window.addEventListener('click', openLinkedFile);
+    return () => window.removeEventListener('click', openLinkedFile);
+  }, [chat.request, notify]);
+  useEffect(() => {
     const preventZoom = (event: Event) => event.preventDefault();
     ZOOM_GESTURE_EVENTS.forEach(event => document.addEventListener(event, preventZoom, { passive: false }));
     return () => ZOOM_GESTURE_EVENTS.forEach(event => document.removeEventListener(event, preventZoom));
@@ -440,7 +461,7 @@ export function App() {
       const sessionId = target.pathname.slice(3);
       if (target.origin !== location.origin || !target.pathname.startsWith('/c/') || !validSessionId(sessionId)) return;
       if (location.pathname !== target.pathname) history.pushState({}, '', target.pathname);
-      setPanel(undefined); setBrowserTarget(undefined); setDrawer(false); setMenuSession(undefined); setRenameTarget(undefined); setDeleteTarget(undefined); setZoom(undefined);
+      setPanel(undefined); setBrowserTarget(undefined); setDrawer(false); setMenuSession(undefined); setRenameTarget(undefined); setDeleteTarget(undefined); setZoom(undefined); setOpenFile(undefined);
       openSession(sessionId);
       event.ports[0]?.postMessage(target.pathname);
     }
@@ -617,7 +638,8 @@ export function App() {
     <AnimatePresence>{renameTarget && <RenameConversation key={renameTarget.id} session={renameTarget} chat={chat} onClose={() => setRenameTarget(undefined)} />}</AnimatePresence>
     <AnimatePresence>{clearConfirm && <Dialog key="clear-chat" title="Clear chat?" initialFocus={() => document.querySelector<HTMLElement>('[data-app-dialog] button[data-cancel]')} onClose={() => { if (!isClearing) setClearConfirm(false); }}><DialogDescription>This will permanently delete all messages in this chat.</DialogDescription><DialogActions><Button data-cancel="" disabled={isClearing} onClick={() => setClearConfirm(false)}>Cancel</Button><Button variant="danger" disabled={isClearing} onClick={() => { void clearChatMessages(); }}>{isClearing ? 'Clearing…' : 'Clear'}</Button></DialogActions></Dialog>}</AnimatePresence>
     <AnimatePresence>{deleteTarget && <Dialog key={deleteTarget.id} title={DELETE_CONVERSATION_TITLE} initialFocus={() => document.querySelector<HTMLElement>('[data-app-dialog] button[data-cancel]')} onClose={() => setDeleteTarget(undefined)}><p {...stylex.props(styles.deleteTitle)}>{deleteTarget.title}</p><DialogDescription>This also deletes the original conversation and its files in Aside. This cannot be undone.</DialogDescription><DialogActions><Button data-cancel="" onClick={() => setDeleteTarget(undefined)}>Cancel</Button><Button variant="danger" onClick={() => { setDeleteTarget(undefined); setDrawer(false); void chat.deleteSession(deleteTarget.id); }}>Delete</Button></DialogActions></Dialog>}</AnimatePresence>
-    <AnimatePresence>{zoom && <ImagePreview key={zoom} src={zoom} onClose={() => setZoom(undefined)} />}</AnimatePresence>
+    <AnimatePresence>{zoom && <ImagePreview key={zoom} src={zoom} onClose={closeViewer} />}</AnimatePresence>
+    <AnimatePresence>{openFile && <FileViewer key={openFile.url} file={openFile} request={chat.request} notify={notify} onClose={closeViewer} />}</AnimatePresence>
     <ToastStack toasts={toasts} onDismiss={dismissToast} />
   </div></MotionConfig>;
 }

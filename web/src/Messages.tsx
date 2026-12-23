@@ -16,6 +16,7 @@ import { tokens } from './tokens.stylex';
 import { CITATION_TITLE_PREFIX, formatCitations } from './citations';
 import { ICON_STROKE, IconButton, styles as ui } from './ui';
 import { VISUAL_FRAME_URL, VISUAL_MESSAGE_PREFIX, visualDocument, visualFrameHeight, visualTheme } from './visual';
+import { isFilePath } from './fileLinks';
 import { parseUrl } from './browser';
 import { useIsPhone } from './TabBar';
 import { Activity } from './Activity';
@@ -449,7 +450,7 @@ const markdownComponents: Components = {
     const { sessionId } = useContext(MarkdownContext);
     const citation = title?.startsWith(CITATION_TITLE_PREFIX);
     const local = !citation && href && !/^[#?]/.test(href) ? parseUrl(href, location.href) : undefined;
-    const file = local?.origin === location.origin && (/^\/api\/(?:upload\/|sessions\/[^/]+\/file\/|native\/files\/sessions\/[^/]+\/artifacts\/)/.test(local.pathname) || /\.(?:zip|pdf|docx?|xlsx?|pptx?|csv|txt|md)$/i.test(local.pathname));
+    const file = local?.origin === location.origin && isFilePath(local.pathname);
     const url = file && href && sessionId && !/^(?:[a-z][a-z\d+.-]*:|[/#?])/i.test(href) ? `/api/sessions/${encodeURIComponent(sessionId)}/file/${href}` : href;
     return <a href={url} title={title} aria-label={citation ? title : undefined} {...stylex.props(citation && styles.citation, !!file && styles.fileAttachment, !!file && styles.fullWidthAttachment)} target="_blank" rel="noopener noreferrer">
       {file && <FileText size={20} strokeWidth={ICON_STROKE} aria-hidden="true" />}{children}
