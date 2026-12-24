@@ -330,7 +330,10 @@ test('a live reply uses the selected provider while history keeps its own', asyn
   });
   await page.goto(`/c/${SESSION_A}`);
   await page.getByRole('button', { name: 'Model, GPT-6.1 Sol · High', exact: true }).click();
-  await page.getByRole('button', { name: 'Claude Opus 5.6, claude-code' }).click();
+  const models = page.getByRole('dialog', { name: 'Models' });
+  await models.getByRole('region', { name: 'Favorites' }).getByRole('button', { name: /^Claude Opus 5\.6 Claude Code/ }).click();
+  await models.getByRole('button', { name: 'Done', exact: true }).click();
+  await expect(models).toHaveCount(0);
   await expect(page.getByRole('button', { name: /Model, Claude Opus/ })).toBeVisible();
   stream!();
   const history = page.getByRole('region', { name: 'Conversation', exact: true });
